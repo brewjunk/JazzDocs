@@ -1,4 +1,4 @@
-use jazzdocs_lib::core::{AppCore, CoreError, DocumentKind, Theme};
+use jazzdocs_lib::core::{AppCore, CoreError, DocumentKind, SessionState, Theme};
 use std::fs;
 use tempfile::TempDir;
 
@@ -113,10 +113,10 @@ fn reopen_last_session_defaults_to_false_and_persists_with_session_tabs() {
 
     let first_str = first_path.to_string_lossy().to_string();
     let second_str = second_path.to_string_lossy().to_string();
-    core.save_session(
-        vec![first_str.clone(), second_str.clone()],
-        Some(second_str.clone()),
-    )
+    core.save_session(SessionState {
+        open_paths: vec![first_str.clone(), second_str.clone()],
+        active_path: Some(second_str.clone()),
+    })
     .expect("save session");
 
     // Simulate app restart with a fresh AppCore instance
@@ -162,8 +162,16 @@ fn detects_external_markdown_changes_without_false_positives_on_self_save() {
     // Polling again without further edits reports nothing
     assert!(core.poll_external_changes().is_empty());
 
-    // Unwatching stops further notifications
+    // Unwatching stops further notifications once all references are released
+    core.open_markdown_document(&doc_path)
+        .expect("second window opens same doc");
     core.unwatch_markdown_document(&doc_path);
-    fs::write(&doc_path, "# After Unwatch").expect("write after unwatch");
+    fs::write(&doc_path, "# Still Watched By Second Window").expect("write while second open");
+    let still_watched = core.poll_external_changes();
+    assert_eq!(still_watched.len(), 1);
+    assert_eq!(still_watched[0].content, "# Still Watched By Second Window");
+
+    core.unwatch_markdown_document(&doc_path);
+    fs::write(&doc_path, "# After Final Unwatch").expect("write after final unwatch");
     assert!(core.poll_external_changes().is_empty());
 }

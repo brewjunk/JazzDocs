@@ -6,6 +6,7 @@
   import type {
     ExternalMarkdownChange,
     JazzDocsIpc,
+    MarkdownDocument,
     RecentDocument,
     Theme,
   } from "./lib/ipc";
@@ -15,7 +16,7 @@
     path: string | null;
     title: string;
     content: string;
-    savedContent: string;
+    diskContent: string;
     externalChangeContent: string | null;
   }
 
@@ -42,12 +43,34 @@
     openTabs.map((t) => ({
       id: t.id,
       title: t.title,
-      isDirty: t.content !== t.savedContent,
+      isDirty: t.content !== t.diskContent,
     })),
   );
 
   function pathsEqual(a: string, b: string): boolean {
     return a.toLowerCase() === b.toLowerCase();
+  }
+
+  function appendTab(doc: MarkdownDocument): string {
+    const id = `tab-${nextTabSeq++}`;
+    openTabs.push({
+      id,
+      path: doc.path,
+      title: doc.title,
+      content: doc.content,
+      diskContent: doc.content,
+      externalChangeContent: null,
+    });
+    return id;
+  }
+
+  function unwatchIfUnused(path: string | null) {
+    if (
+      path &&
+      !openTabs.some((t) => t.path !== null && pathsEqual(t.path, path))
+    ) {
+      void ipc.unwatchMarkdownDocument(path);
+    }
   }
 
   function formatError(err: unknown): string {
@@ -65,13 +88,13 @@
   }
 
   function persistSession() {
-    if (ipc.isSecondaryWindow()) return;
     const openPaths = openTabs
       .map((t) => t.path)
       .filter((p): p is string => p !== null);
+    if (ipc.isSecondaryWindow() && openPaths.length === 0) return;
     const current = openTabs.find((t) => t.id === activeTabId) ?? null;
     const activePath = current?.path ?? null;
-    void ipc.saveSession(openPaths, activePath);
+    void ipc.saveSession({ openPaths, activePath });
   }
 
   async function handleToggleTheme() {
@@ -104,16 +127,7 @@
     openMenu = null;
     errorMessage = null;
     const doc = await ipc.createMarkdownDocument();
-    const id = `tab-${nextTabSeq++}`;
-    openTabs.push({
-      id,
-      path: doc.path,
-      title: doc.title,
-      content: doc.content,
-      savedContent: doc.content,
-      externalChangeContent: null,
-    });
-    activeTabId = id;
+    activeTabId = appendTab(doc);
   }
 
   async function openMarkdownByPath(path: string) {
@@ -129,16 +143,7 @@
         return;
       }
       const doc = await ipc.openMarkdownDocument(path);
-      const id = `tab-${nextTabSeq++}`;
-      openTabs.push({
-        id,
-        path: doc.path,
-        title: doc.title,
-        content: doc.content,
-        savedContent: doc.content,
-        externalChangeContent: null,
-      });
-      activeTabId = id;
+      activeTabId = appendTab(doc);
       persistSession();
       await refreshRecent();
     } catch (err) {
@@ -162,14 +167,10 @@
       tab.path = saved.path;
       tab.title = saved.title;
       tab.content = saved.content;
-      tab.savedContent = saved.content;
+      tab.diskContent = saved.content;
       tab.externalChangeContent = null;
-      if (
-        previousPath &&
-        !pathsEqual(previousPath, targetPath) &&
-        !openTabs.some((t) => t.path !== null && pathsEqual(t.path, previousPath))
-      ) {
-        void ipc.unwatchMarkdownDocument(previousPath);
+      if (previousPath && !pathsEqual(previousPath, targetPath)) {
+        unwatchIfUnused(previousPath);
       }
       persistSession();
       await refreshRecent();
@@ -207,12 +208,7 @@
     const idx = openTabs.findIndex((t) => t.id === id);
     if (idx < 0) return;
     const [closed] = openTabs.splice(idx, 1);
-    if (
-      closed.path &&
-      !openTabs.some((t) => t.path !== null && pathsEqual(t.path, closed.path!))
-    ) {
-      void ipc.unwatchMarkdownDocument(closed.path);
-    }
+    unwatchIfUnused(closed.path);
     if (activeTabId === id) {
       const next = openTabs[Math.min(idx, openTabs.length - 1)] ?? null;
       activeTabId = next ? next.id : null;
@@ -227,10 +223,10 @@
     for (const tab of openTabs) {
       if (tab.path === null || !pathsEqual(tab.path, change.path)) continue;
       const isClean =
-        tab.content === tab.savedContent && tab.externalChangeContent === null;
+        tab.content === tab.diskContent && tab.externalChangeContent === null;
       if (isClean) {
         tab.content = change.content;
-        tab.savedContent = change.content;
+        tab.diskContent = change.content;
       } else {
         tab.externalChangeContent = change.content;
       }
@@ -240,14 +236,24 @@
   function handleReloadExternal() {
     if (!activeTab || activeTab.externalChangeContent === null) return;
     activeTab.content = activeTab.externalChangeContent;
-    activeTab.savedContent = activeTab.externalChangeContent;
+    activeTab.diskContent = activeTab.externalChangeContent;
     activeTab.externalChangeContent = null;
   }
 
   function handleKeepMine() {
     if (!activeTab || activeTab.externalChangeContent === null) return;
-    activeTab.savedContent = activeTab.externalChangeContent;
+    activeTab.diskContent = activeTab.externalChangeContent;
     activeTab.externalChangeContent = null;
+  }
+
+  function handleCloseWindow() {
+    persistSession();
+    for (const tab of openTabs) {
+      if (tab.path) {
+        void ipc.unwatchMarkdownDocument(tab.path);
+      }
+    }
+    void ipc.closeWindow();
   }
 
   function handleCloseDocument() {
@@ -341,15 +347,7 @@
           try {
             const doc = await ipc.openMarkdownDocument(path);
             if (disposed) return;
-            const id = `tab-${nextTabSeq++}`;
-            openTabs.push({
-              id,
-              path: doc.path,
-              title: doc.title,
-              content: doc.content,
-              savedContent: doc.content,
-              externalChangeContent: null,
-            });
+            const id = appendTab(doc);
             if (
               session.activePath &&
               doc.path &&
@@ -358,7 +356,7 @@
               activeRestoredId = id;
             }
           } catch {
-            // Skip files that were moved or deleted since last session
+            // Skip Documents that were moved or deleted since last session
           }
         }
         if (openTabs.length > 0) {
@@ -404,10 +402,7 @@
     onToggleTheme={() => void handleToggleTheme()}
     onMinimize={() => void ipc.minimizeWindow()}
     onToggleMaximize={() => void ipc.toggleMaximizeWindow()}
-    onCloseWindow={() => {
-      persistSession();
-      void ipc.closeWindow();
-    }}
+    onCloseWindow={handleCloseWindow}
   />
 
   {#if errorMessage}

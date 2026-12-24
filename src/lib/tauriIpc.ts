@@ -27,8 +27,8 @@ export function createTauriIpc(): JazzDocsIpc {
     getSession() {
       return invoke<SessionState>("get_session");
     },
-    saveSession(openPaths: string[], activePath: string | null) {
-      return invoke<SessionState>("save_session", { openPaths, activePath });
+    saveSession(session: SessionState) {
+      return invoke<SessionState>("save_session", { session });
     },
     listRecentDocuments() {
       return invoke<RecentDocument[]>("list_recent_documents");

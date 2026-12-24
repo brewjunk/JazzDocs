@@ -36,11 +36,9 @@ fn get_session(core: State<'_, Arc<AppCore>>) -> Result<SessionState, String> {
 #[tauri::command]
 fn save_session(
     core: State<'_, Arc<AppCore>>,
-    open_paths: Vec<String>,
-    active_path: Option<String>,
+    session: SessionState,
 ) -> Result<SessionState, String> {
-    core.save_session(open_paths, active_path)
-        .map_err(|e| e.to_string())
+    core.save_session(session).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

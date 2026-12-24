@@ -75,6 +75,7 @@ struct WatchedMarkdown {
     path: PathBuf,
     path_str: String,
     last_known_content: String,
+    ref_count: usize,
 }
 
 pub struct AppCore {
@@ -142,15 +143,7 @@ impl AppCore {
         self.read_json_or_default(&self.session_path())
     }
 
-    pub fn save_session(
-        &self,
-        open_paths: Vec<String>,
-        active_path: Option<String>,
-    ) -> Result<SessionState, CoreError> {
-        let session = SessionState {
-            open_paths,
-            active_path,
-        };
+    pub fn save_session(&self, session: SessionState) -> Result<SessionState, CoreError> {
         self.write_json(&self.session_path(), &session)?;
         Ok(session)
     }
@@ -188,7 +181,7 @@ impl AppCore {
         ensure_markdown_extension(path)?;
         let content = fs::read_to_string(path)?;
         self.record_recent_document(path, DocumentKind::Markdown)?;
-        self.track_watched_markdown(path, &content);
+        self.track_watched_markdown(path, &content, true);
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
             title: document_title(path),
@@ -207,9 +200,14 @@ impl AppCore {
                 fs::create_dir_all(parent)?;
             }
         }
-        fs::write(path, content)?;
+        // Update watched baseline before writing so background polling never
+        // observes JazzDocs's own save as an external modification.
+        let prev_entry = self.track_watched_markdown(path, content, false);
+        if let Err(err) = fs::write(path, content) {
+            self.restore_watched_markdown(path, prev_entry);
+            return Err(err.into());
+        }
         self.record_recent_document(path, DocumentKind::Markdown)?;
-        self.track_watched_markdown(path, content);
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
             title: document_title(path),
@@ -217,25 +215,61 @@ impl AppCore {
         })
     }
 
-    fn track_watched_markdown(&self, path: &Path, content: &str) {
+    fn track_watched_markdown(
+        &self,
+        path: &Path,
+        content: &str,
+        increment_ref: bool,
+    ) -> Option<WatchedMarkdown> {
         let path_str = path.to_string_lossy().to_string();
         let key = normalize_path_key(&path_str);
         if let Ok(mut watched) = self.watched_markdown.lock() {
-            watched.insert(
-                key,
-                WatchedMarkdown {
-                    path: path.to_path_buf(),
-                    path_str,
-                    last_known_content: content.to_string(),
-                },
-            );
+            let previous = watched.get(&key).cloned();
+            if let Some(entry) = watched.get_mut(&key) {
+                entry.last_known_content = content.to_string();
+                if increment_ref {
+                    entry.ref_count += 1;
+                }
+            } else {
+                watched.insert(
+                    key,
+                    WatchedMarkdown {
+                        path: path.to_path_buf(),
+                        path_str,
+                        last_known_content: content.to_string(),
+                        ref_count: 1,
+                    },
+                );
+            }
+            return previous;
+        }
+        None
+    }
+
+    fn restore_watched_markdown(&self, path: &Path, previous: Option<WatchedMarkdown>) {
+        let key = normalize_path_key(&path.to_string_lossy());
+        if let Ok(mut watched) = self.watched_markdown.lock() {
+            match previous {
+                Some(entry) => {
+                    watched.insert(key, entry);
+                }
+                None => {
+                    watched.remove(&key);
+                }
+            }
         }
     }
 
     pub fn unwatch_markdown_document(&self, path: &Path) {
         let key = normalize_path_key(&path.to_string_lossy());
         if let Ok(mut watched) = self.watched_markdown.lock() {
-            watched.remove(&key);
+            if let Some(entry) = watched.get_mut(&key) {
+                if entry.ref_count > 1 {
+                    entry.ref_count -= 1;
+                } else {
+                    watched.remove(&key);
+                }
+            }
         }
     }
 

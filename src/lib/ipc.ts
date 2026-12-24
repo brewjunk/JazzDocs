@@ -32,7 +32,7 @@ export interface JazzDocsIpc {
   setTheme(theme: Theme): Promise<AppPreferences>;
   setReopenLastSession(enabled: boolean): Promise<AppPreferences>;
   getSession(): Promise<SessionState>;
-  saveSession(openPaths: string[], activePath: string | null): Promise<SessionState>;
+  saveSession(session: SessionState): Promise<SessionState>;
   listRecentDocuments(): Promise<RecentDocument[]>;
   createMarkdownDocument(): Promise<MarkdownDocument>;
   openMarkdownDocument(path: string): Promise<MarkdownDocument>;

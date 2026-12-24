@@ -238,10 +238,7 @@
       <div
         role="tablist"
         aria-label="Open Documents"
-        tabindex="-1"
         class="flex max-w-full items-center gap-1 overflow-x-auto"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => e.stopPropagation()}
       >
         {#each tabs as tab (tab.id)}
           <div

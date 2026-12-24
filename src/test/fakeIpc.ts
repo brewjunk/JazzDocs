@@ -115,13 +115,19 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         activePath: session.activePath,
       };
     },
-    async saveSession(
-      openPaths: string[],
-      activePath: string | null,
-    ): Promise<SessionState> {
-      session = { openPaths: [...openPaths], activePath };
-      sessionSaves.push({ openPaths: [...openPaths], activePath });
-      return { openPaths: [...openPaths], activePath };
+    async saveSession(nextSession: SessionState): Promise<SessionState> {
+      session = {
+        openPaths: [...nextSession.openPaths],
+        activePath: nextSession.activePath,
+      };
+      sessionSaves.push({
+        openPaths: [...nextSession.openPaths],
+        activePath: nextSession.activePath,
+      });
+      return {
+        openPaths: [...nextSession.openPaths],
+        activePath: nextSession.activePath,
+      };
     },
     async listRecentDocuments(): Promise<RecentDocument[]> {
       return [...recent];
