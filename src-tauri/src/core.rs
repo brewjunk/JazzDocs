@@ -11,7 +11,8 @@ use thiserror::Error;
 
 pub use crate::pdf::{
     OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
-    PdfNormalizedRect, PdfPageDimension, PdfSearchMatch, PdfTextSpan, RenderedPdfPage,
+    PdfNormalizedPoint, PdfNormalizedRect, PdfPageDimension, PdfSearchMatch, PdfTextSpan,
+    RenderedPdfPage,
 };
 
 const MAX_RECENT_DOCUMENTS: usize = 10;

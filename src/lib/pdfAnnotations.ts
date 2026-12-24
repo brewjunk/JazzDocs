@@ -1,6 +1,7 @@
 import type {
   PdfAnnotation,
   PdfAnnotationKind,
+  PdfNormalizedPoint,
   PdfNormalizedRect,
   PdfTextSpan,
 } from "./ipc";
@@ -24,6 +25,35 @@ export const DEFAULT_HIGHLIGHT_COLOR = HIGHLIGHT_PALETTE[0].hex;
 export const DEFAULT_UNDERLINE_COLOR = "#3B82F6";
 export const DEFAULT_STRIKETHROUGH_COLOR = "#DC2626";
 export const DEFAULT_NOTE_COLOR = "#F4D06F";
+export const DEFAULT_TEXT_BOX_COLOR = "#18181B";
+export const DEFAULT_TEXT_BOX_FONT_SIZE = 12;
+export const DEFAULT_TEXT_BOX_WIDTH_NORM = 0.28;
+export const DEFAULT_TEXT_BOX_HEIGHT_NORM = 0.08;
+export const MIN_TEXT_BOX_WIDTH_NORM = 0.08;
+export const MIN_TEXT_BOX_HEIGHT_NORM = 0.04;
+
+export const INK_PALETTE: readonly HighlightColorSwatch[] = [
+  { id: "charcoal", name: "Charcoal", hex: "#18181B" },
+  { id: "crimson", name: "Crimson", hex: "#DC2626" },
+  { id: "cobalt", name: "Cobalt", hex: "#2563EB" },
+  { id: "forest", name: "Forest", hex: "#16A34A" },
+  { id: "amber", name: "Amber", hex: "#D97706" },
+] as const;
+
+export interface InkThicknessOption {
+  id: string;
+  label: string;
+  widthPt: number;
+}
+
+export const INK_THICKNESS_OPTIONS: readonly InkThicknessOption[] = [
+  { id: "thin", label: "Thin", widthPt: 1.5 },
+  { id: "medium", label: "Medium", widthPt: 3 },
+  { id: "thick", label: "Thick", widthPt: 5 },
+] as const;
+
+export const DEFAULT_INK_COLOR = INK_PALETTE[0].hex;
+export const DEFAULT_INK_STROKE_WIDTH = INK_THICKNESS_OPTIONS[1].widthPt;
 
 export const NOTE_PIN_SIZE_NORM = 0.032;
 
@@ -54,6 +84,13 @@ export function cloneAnnotations(annotations: PdfAnnotation[]): PdfAnnotation[] 
   return annotations.map((a) => ({
     ...a,
     rects: a.rects.map((r) => ({ ...r })),
+    ...(a.inkStrokes !== undefined
+      ? {
+          inkStrokes: a.inkStrokes.map((stroke) =>
+            stroke.map((pt) => ({ ...pt })),
+          ),
+        }
+      : {}),
   }));
 }
 
@@ -65,6 +102,8 @@ export function annotationsEqual(
   for (let i = 0; i < a.length; i += 1) {
     const x = a[i];
     const y = b[i];
+    const xStrokes = x.inkStrokes ?? [];
+    const yStrokes = y.inkStrokes ?? [];
     if (
       x.id !== y.id ||
       x.kind !== y.kind ||
@@ -72,7 +111,10 @@ export function annotationsEqual(
       !sameHexColor(x.color, y.color) ||
       x.quotedText !== y.quotedText ||
       x.note !== y.note ||
-      x.rects.length !== y.rects.length
+      x.rects.length !== y.rects.length ||
+      xStrokes.length !== yStrokes.length ||
+      Math.abs((x.strokeWidth ?? 0) - (y.strokeWidth ?? 0)) > RECT_EPSILON ||
+      Math.abs((x.fontSize ?? 0) - (y.fontSize ?? 0)) > RECT_EPSILON
     ) {
       return false;
     }
@@ -86,6 +128,19 @@ export function annotationsEqual(
         Math.abs(rx.height - ry.height) > RECT_EPSILON
       ) {
         return false;
+      }
+    }
+    for (let s = 0; s < xStrokes.length; s += 1) {
+      const sx = xStrokes[s];
+      const sy = yStrokes[s];
+      if (sx.length !== sy.length) return false;
+      for (let p = 0; p < sx.length; p += 1) {
+        if (
+          Math.abs(sx[p].x - sy[p].x) > RECT_EPSILON ||
+          Math.abs(sx[p].y - sy[p].y) > RECT_EPSILON
+        ) {
+          return false;
+        }
       }
     }
   }
@@ -134,7 +189,77 @@ export function annotationKindLabel(kind: PdfAnnotationKind): string {
       return "Strikethrough";
     case "note":
       return "Note";
+    case "textBox":
+      return "Text Box";
+    case "ink":
+      return "Freehand Ink";
   }
+}
+
+export function clampTextBoxRect(rect: PdfNormalizedRect): PdfNormalizedRect {
+  const width = Math.max(MIN_TEXT_BOX_WIDTH_NORM, Math.min(0.96, rect.width));
+  const height = Math.max(MIN_TEXT_BOX_HEIGHT_NORM, Math.min(0.96, rect.height));
+  const left = Math.max(0.01, Math.min(0.99 - width, rect.left));
+  const top = Math.max(0.01, Math.min(0.99 - height, rect.top));
+  return { left, top, width, height };
+}
+
+export function computeInkBounds(
+  strokes: PdfNormalizedPoint[][],
+): PdfNormalizedRect | null {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const stroke of strokes) {
+    for (const pt of stroke) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+    return null;
+  }
+  const pad = 0.008;
+  const left = Math.max(0, minX - pad);
+  const top = Math.max(0, minY - pad);
+  const right = Math.min(1, maxX + pad);
+  const bottom = Math.min(1, maxY + pad);
+  return {
+    left,
+    top,
+    width: Math.max(0.016, right - left),
+    height: Math.max(0.016, bottom - top),
+  };
+}
+
+export function buildSmoothSvgPath(
+  points: PdfNormalizedPoint[],
+  pageWidth: number,
+  pageHeight: number,
+): string {
+  if (points.length === 0) return "";
+  const sx = (x: number) => (x * pageWidth).toFixed(2);
+  const sy = (y: number) => (y * pageHeight).toFixed(2);
+  if (points.length === 1) {
+    const x = sx(points[0].x);
+    const y = sy(points[0].y);
+    return `M ${x} ${y} L ${x} ${y}`;
+  }
+  if (points.length === 2) {
+    return `M ${sx(points[0].x)} ${sy(points[0].y)} L ${sx(points[1].x)} ${sy(points[1].y)}`;
+  }
+  let d = `M ${sx(points[0].x)} ${sy(points[0].y)}`;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const midX = ((points[i].x + points[i + 1].x) / 2) * pageWidth;
+    const midY = ((points[i].y + points[i + 1].y) / 2) * pageHeight;
+    d += ` Q ${sx(points[i].x)} ${sy(points[i].y)} ${midX.toFixed(2)} ${midY.toFixed(2)}`;
+  }
+  const last = points[points.length - 1];
+  d += ` L ${sx(last.x)} ${sy(last.y)}`;
+  return d;
 }
 
 export function annotationScrollTop(

@@ -106,6 +106,12 @@
     if (annot.kind === "note") {
       return annot.note.trim() || "Empty Note";
     }
+    if (annot.kind === "textBox") {
+      return annot.note.trim() || "Empty Text Box";
+    }
+    if (annot.kind === "ink") {
+      return "Freehand Ink";
+    }
     return annot.quotedText.trim() || annotationKindLabel(annot.kind);
   }
 
@@ -355,7 +361,7 @@
                     <p class="mt-0.5 truncate text-xs text-zinc-800 dark:text-zinc-100">
                       {annotationSummaryLabel(annot)}
                     </p>
-                    {#if annot.kind !== "note" && annot.note.trim().length > 0}
+                    {#if annot.kind !== "note" && annot.kind !== "textBox" && annot.note.trim().length > 0}
                       <p class="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                         {annot.note}
                       </p>
@@ -363,11 +369,11 @@
                   </button>
 
                   <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    {#if annot.kind === "highlight" || annot.kind === "note"}
+                    {#if annot.kind === "highlight" || annot.kind === "note" || annot.kind === "textBox"}
                       <button
                         type="button"
                         aria-label={`Edit Note for ${annotationSummaryLabel(annot)}`}
-                        title="Edit Note"
+                        title={annot.kind === "textBox" ? "Edit Text Box" : "Edit Note"}
                         onclick={() => void startNoteEdit(annot)}
                         class="rounded px-1 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-300/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
                       >

@@ -720,4 +720,162 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Markup & Dua
       note: "Updated figure note",
     });
   });
+
+  it("creates, edits, moves, resizes, and deletes Text Box annotations and draws, selects, and deletes Freehand Ink strokes with Undo/Redo and Ctrl+S save", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/sketch.pdf": {
+          pages: [
+            { text: "Architecture overview on page 1." },
+            { text: "Diagram canvas on page 2." },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/sketch.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("img", { name: /Page 1 of 2/i });
+
+    // Open contextual PDF annotation strip
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Annotate PDF/i }),
+    );
+    expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
+
+    // 1. Place a Text Box on page 1 and type text into it
+    await user.click(screen.getByRole("button", { name: "Text Box" }));
+    const page1 = document.querySelector(
+      '[data-testid="pdf-page"][data-page-index="0"]',
+    ) as HTMLElement;
+    expect(page1).not.toBeNull();
+    page1.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1000);
+    await fireEvent.click(page1, { clientX: 160, clientY: 200 });
+
+    const textBoxInput = await screen.findByRole("textbox", {
+      name: "Text Box content",
+    });
+    await user.type(textBoxInput, "Latency budget: 16ms");
+    await fireEvent.blur(textBoxInput);
+
+    // 2. Move the Text Box via its move handle (+160px right, +100px down => +0.20, +0.10)
+    const moveHandle = await screen.findByRole("button", {
+      name: "Move Text Box",
+    });
+    await fireEvent.mouseDown(moveHandle, { clientX: 200, clientY: 205 });
+    await fireEvent.mouseMove(window, { clientX: 360, clientY: 305 });
+    await fireEvent.mouseUp(window, { clientX: 360, clientY: 305 });
+
+    // 3. Resize the Text Box via its resize handle (+80px wider, +60px taller => +0.10, +0.06)
+    const resizeHandle = await screen.findByRole("button", {
+      name: "Resize Text Box",
+    });
+    await fireEvent.mouseDown(resizeHandle, { clientX: 400, clientY: 380 });
+    await fireEvent.mouseMove(window, { clientX: 480, clientY: 440 });
+    await fireEvent.mouseUp(window, { clientX: 480, clientY: 440 });
+
+    // Delete Text Box and immediately undo deletion to verify delete + Undo/Redo on Text Box
+    await user.click(screen.getByRole("button", { name: "Delete Text Box" }));
+    expect(
+      document.querySelector('[data-annotation-kind="textBox"]'),
+    ).toBeNull();
+    await user.keyboard("{Control>}z{/Control}");
+    expect(
+      document.querySelector('[data-annotation-kind="textBox"]'),
+    ).not.toBeNull();
+
+    // 4. Switch to Freehand Ink, pick Crimson color & Thick stroke, and draw two strokes on page 2
+    await user.click(screen.getByRole("button", { name: "Freehand Ink" }));
+    await user.click(screen.getByRole("button", { name: "Ink color Crimson" }));
+    await user.click(screen.getByRole("button", { name: "Ink thickness Thick" }));
+
+    const page2 = document.querySelector(
+      '[data-testid="pdf-page"][data-page-index="1"]',
+    ) as HTMLElement;
+    expect(page2).not.toBeNull();
+    page2.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1000);
+
+    // Draw stroke 1
+    await fireEvent.mouseDown(page2, { clientX: 160, clientY: 300 });
+    await fireEvent.mouseMove(window, { clientX: 280, clientY: 420 });
+    await fireEvent.mouseMove(window, { clientX: 480, clientY: 550 });
+    await fireEvent.mouseUp(window, { clientX: 480, clientY: 550 });
+
+    // Draw stroke 2
+    await fireEvent.mouseDown(page2, { clientX: 200, clientY: 600 });
+    await fireEvent.mouseMove(window, { clientX: 360, clientY: 650 });
+    await fireEvent.mouseUp(window, { clientX: 360, clientY: 650 });
+
+    // Exit ink drawing mode to select and delete stroke 2
+    await user.click(screen.getByRole("button", { name: "Freehand Ink" }));
+    const inkAnnotations = await screen.findAllByRole("button", {
+      name: /Freehand Ink on page 2/i,
+    });
+    expect(inkAnnotations).toHaveLength(2);
+    expect(inkAnnotations[0]).toHaveAttribute("data-annotation-color", "#DC2626");
+    expect(inkAnnotations[0]).toHaveAttribute("data-stroke-width", "5");
+
+    await user.click(inkAnnotations[1]);
+    await user.click(
+      await screen.findByRole("button", { name: "Delete annotation" }),
+    );
+    expect(
+      screen.getAllByRole("button", { name: /Freehand Ink on page 2/i }),
+    ).toHaveLength(1);
+
+    // 5. Multi-step Ctrl+Z / Ctrl+Y Undo and Redo
+    // Undo #1 restores deleted ink stroke 2
+    await user.keyboard("{Control>}z{/Control}");
+    expect(
+      screen.getAllByRole("button", { name: /Freehand Ink on page 2/i }),
+    ).toHaveLength(2);
+
+    // Undo #2 removes ink stroke 2 creation
+    await user.keyboard("{Control>}z{/Control}");
+    expect(
+      screen.getAllByRole("button", { name: /Freehand Ink on page 2/i }),
+    ).toHaveLength(1);
+
+    // Redo #1 brings stroke 2 back, Redo #2 reapplies deletion of stroke 2
+    await user.keyboard("{Control>}y{/Control}");
+    expect(
+      screen.getAllByRole("button", { name: /Freehand Ink on page 2/i }),
+    ).toHaveLength(2);
+    await user.keyboard("{Control>}y{/Control}");
+    expect(
+      screen.getAllByRole("button", { name: /Freehand Ink on page 2/i }),
+    ).toHaveLength(1);
+
+    // 6. Save with Ctrl+S and verify persisted Text Box + Freehand Ink payload
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfAnnotations).toHaveLength(1);
+    });
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+
+    const persisted = fake.savedPdfAnnotations[0].annotations;
+    expect(persisted).toHaveLength(2);
+
+    const savedTextBox = persisted.find((a) => a.kind === "textBox");
+    expect(savedTextBox).toBeDefined();
+    expect(savedTextBox!.pageIndex).toBe(0);
+    expect(savedTextBox!.note).toBe("Latency budget: 16ms");
+    expect(savedTextBox!.rects[0].left).toBeCloseTo(0.4, 2);
+    expect(savedTextBox!.rects[0].top).toBeCloseTo(0.3, 2);
+    expect(savedTextBox!.rects[0].width).toBeCloseTo(0.38, 2);
+    expect(savedTextBox!.rects[0].height).toBeCloseTo(0.14, 2);
+
+    const savedInk = persisted.find((a) => a.kind === "ink");
+    expect(savedInk).toBeDefined();
+    expect(savedInk!.pageIndex).toBe(1);
+    expect(savedInk!.color).toBe("#DC2626");
+    expect(savedInk!.strokeWidth).toBe(5);
+    expect(savedInk!.inkStrokes).toHaveLength(1);
+    expect(savedInk!.inkStrokes![0].length).toBeGreaterThanOrEqual(3);
+  });
 });

@@ -3,7 +3,7 @@ mod common;
 use common::pdf_fixtures::{write_test_pdf, write_test_pdf_with_outlines, OutlineSpec, PageSpec};
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind,
-    PdfBookmarkItem, PdfNormalizedRect, Theme,
+    PdfBookmarkItem, PdfNormalizedPoint, PdfNormalizedRect, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::path::{Path, PathBuf};
@@ -582,6 +582,9 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             color: "#A8D5BA".to_string(),
             quoted_text: "Important passage".to_string(),
             note: "Key thesis — verify citation.".to_string(),
+            ink_strokes: Vec::new(),
+            stroke_width: None,
+            font_size: None,
         },
         PdfAnnotation {
             id: "ann-ul-1".to_string(),
@@ -591,6 +594,9 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             color: "#3B82F6".to_string(),
             quoted_text: "underline cleanly".to_string(),
             note: String::new(),
+            ink_strokes: Vec::new(),
+            stroke_width: None,
+            font_size: None,
         },
         PdfAnnotation {
             id: "ann-st-1".to_string(),
@@ -600,6 +606,9 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             color: "#DC2626".to_string(),
             quoted_text: "Outdated line".to_string(),
             note: String::new(),
+            ink_strokes: Vec::new(),
+            stroke_width: None,
+            font_size: None,
         },
         PdfAnnotation {
             id: "ann-note-1".to_string(),
@@ -614,6 +623,9 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             color: "#F4D06F".to_string(),
             quoted_text: String::new(),
             note: "Standalone margin note — check figure 2.".to_string(),
+            ink_strokes: Vec::new(),
+            stroke_width: None,
+            font_size: None,
         },
     ];
 
@@ -702,4 +714,151 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
     };
     assert_eq!(reopened_after_delete.annotations.len(), 1);
     assert_eq!(reopened_after_delete.annotations[0].kind, PdfAnnotationKind::Note);
+}
+
+#[test]
+fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfium() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("freeform.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[
+            PageSpec::letter(vec!["Page 1 architecture overview.".to_string()]),
+            PageSpec::letter(vec!["Page 2 sketch area.".to_string()]),
+        ],
+        None,
+    );
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open pdf for freeform annotations")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert!(doc.annotations.is_empty());
+
+    let annotations = vec![
+        PdfAnnotation {
+            id: "ann-tb-1".to_string(),
+            kind: PdfAnnotationKind::TextBox,
+            page_index: 0,
+            rects: vec![PdfNormalizedRect {
+                left: 0.15,
+                top: 0.20,
+                width: 0.35,
+                height: 0.12,
+            }],
+            color: "#1D4ED8".to_string(),
+            quoted_text: String::new(),
+            note: "Callout — check latency budget".to_string(),
+            ink_strokes: Vec::new(),
+            stroke_width: None,
+            font_size: Some(14.0),
+        },
+        PdfAnnotation {
+            id: "ann-ink-1".to_string(),
+            kind: PdfAnnotationKind::Ink,
+            page_index: 1,
+            rects: vec![PdfNormalizedRect {
+                left: 0.20,
+                top: 0.30,
+                width: 0.40,
+                height: 0.25,
+            }],
+            color: "#DC2626".to_string(),
+            quoted_text: String::new(),
+            note: String::new(),
+            ink_strokes: vec![vec![
+                PdfNormalizedPoint { x: 0.20, y: 0.30 },
+                PdfNormalizedPoint { x: 0.35, y: 0.42 },
+                PdfNormalizedPoint { x: 0.60, y: 0.55 },
+            ]],
+            stroke_width: Some(3.5),
+            font_size: None,
+        },
+    ];
+
+    let saved = core
+        .save_pdf_annotations(&doc.doc_id, &annotations)
+        .expect("embed text box and ink annotations");
+    assert_eq!(saved.len(), 2);
+
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen fresh with real PDFium and verify standard FreeText and Ink annotations round-tripped
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen freeform pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    assert_eq!(reopened.annotations.len(), 2);
+
+    let tb = reopened
+        .annotations
+        .iter()
+        .find(|a| a.kind == PdfAnnotationKind::TextBox)
+        .expect("text box annotation");
+    assert_eq!(tb.page_index, 0);
+    assert_eq!(tb.color, "#1D4ED8");
+    assert_eq!(tb.note, "Callout — check latency budget");
+    assert_eq!(tb.rects.len(), 1);
+    assert!((tb.rects[0].left - 0.15).abs() < 0.01);
+    assert!((tb.rects[0].top - 0.20).abs() < 0.01);
+    assert!((tb.rects[0].width - 0.35).abs() < 0.01);
+    assert!((tb.rects[0].height - 0.12).abs() < 0.01);
+    assert!((tb.font_size.unwrap_or(0.0) - 14.0).abs() < 0.5);
+
+    let ink = reopened
+        .annotations
+        .iter()
+        .find(|a| a.kind == PdfAnnotationKind::Ink)
+        .expect("ink annotation");
+    assert_eq!(ink.page_index, 1);
+    assert_eq!(ink.color, "#DC2626");
+    assert_eq!(ink.ink_strokes.len(), 1);
+    assert_eq!(ink.ink_strokes[0].len(), 3);
+    assert!((ink.ink_strokes[0][0].x - 0.20).abs() < 0.01);
+    assert!((ink.ink_strokes[0][0].y - 0.30).abs() < 0.01);
+    assert!((ink.ink_strokes[0][2].x - 0.60).abs() < 0.01);
+    assert!((ink.ink_strokes[0][2].y - 0.55).abs() < 0.01);
+    assert!((ink.stroke_width.unwrap_or(0.0) - 3.5).abs() < 0.25);
+
+    // Move/resize/edit Text Box and delete Ink stroke, then verify round-trip
+    let mut moved_tb = tb.clone();
+    moved_tb.rects = vec![PdfNormalizedRect {
+        left: 0.40,
+        top: 0.50,
+        width: 0.45,
+        height: 0.18,
+    }];
+    moved_tb.note = "Moved & resized callout".to_string();
+
+    let after_edit = core
+        .save_pdf_annotations(&reopened.doc_id, &[moved_tb])
+        .expect("save updated text box and deleted ink");
+    assert_eq!(after_edit.len(), 1);
+    core.close_pdf_document(&reopened.doc_id);
+
+    let reopened_after = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen after update")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert_eq!(reopened_after.annotations.len(), 1);
+    let updated_tb = &reopened_after.annotations[0];
+    assert_eq!(updated_tb.kind, PdfAnnotationKind::TextBox);
+    assert_eq!(updated_tb.note, "Moved & resized callout");
+    assert!((updated_tb.rects[0].left - 0.40).abs() < 0.01);
+    assert!((updated_tb.rects[0].top - 0.50).abs() < 0.01);
+    assert!((updated_tb.rects[0].width - 0.45).abs() < 0.01);
+    assert!((updated_tb.rects[0].height - 0.18).abs() < 0.01);
 }

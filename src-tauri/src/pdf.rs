@@ -12,6 +12,9 @@ const MIN_RENDER_WIDTH_PX: u32 = 64;
 const MAX_RENDER_WIDTH_PX: u32 = 4096;
 const MAX_RENDER_HEIGHT_PX: u32 = 4096;
 const DEFAULT_ANNOTATION_COLOR: &str = "#F4D06F";
+const DEFAULT_TEXT_BOX_COLOR: &str = "#18181B";
+const DEFAULT_TEXT_BOX_FONT_SIZE: f32 = 12.0;
+const DEFAULT_INK_STROKE_WIDTH: f32 = 2.5;
 
 #[derive(Debug, Clone, Copy)]
 struct PageBox {
@@ -54,6 +57,15 @@ pub enum PdfAnnotationKind {
     Underline,
     Strikethrough,
     Note,
+    TextBox,
+    Ink,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfNormalizedPoint {
+    pub x: f32,
+    pub y: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,6 +80,12 @@ pub struct PdfAnnotation {
     pub quoted_text: String,
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub ink_strokes: Vec<Vec<PdfNormalizedPoint>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -568,9 +586,165 @@ fn read_page_text_spans(
     Ok(spans)
 }
 
-fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
+#[derive(Debug, Default)]
+struct LopdfAnnotationExtra {
+    ink_strokes: Vec<Vec<PdfNormalizedPoint>>,
+    stroke_width: Option<f32>,
+    font_size: Option<f32>,
+    da_color: Option<String>,
+}
+
+fn parse_da_appearance(da: &str) -> (Option<f32>, Option<String>) {
+    let tokens: Vec<&str> = da.split_whitespace().collect();
+    let mut font_size = None;
+    let mut color = None;
+    for i in 0..tokens.len() {
+        if tokens[i] == "Tf" && i >= 1 {
+            if let Ok(sz) = tokens[i - 1].parse::<f32>() {
+                if sz.is_finite() && sz > 0.0 {
+                    font_size = Some(sz);
+                }
+            }
+        } else if tokens[i] == "rg" && i >= 3 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                tokens[i - 3].parse::<f64>(),
+                tokens[i - 2].parse::<f64>(),
+                tokens[i - 1].parse::<f64>(),
+            ) {
+                let clamp_u8 = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                color = Some(format!(
+                    "#{:02X}{:02X}{:02X}",
+                    clamp_u8(r),
+                    clamp_u8(g),
+                    clamp_u8(b)
+                ));
+            }
+        }
+    }
+    (font_size, color)
+}
+
+fn resolve_lopdf_dict<'a>(
+    doc: &'a lopdf::Document,
+    obj: &'a lopdf::Object,
+) -> Option<&'a lopdf::Dictionary> {
+    match obj {
+        lopdf::Object::Dictionary(d) => Some(d),
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok()?.as_dict().ok(),
+        _ => None,
+    }
+}
+
+fn resolve_lopdf_array<'a>(
+    doc: &'a lopdf::Document,
+    obj: &'a lopdf::Object,
+) -> Option<&'a Vec<lopdf::Object>> {
+    match obj {
+        lopdf::Object::Array(a) => Some(a),
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok()?.as_array().ok(),
+        _ => None,
+    }
+}
+
+fn read_lopdf_annotation_extras(
+    path: &Path,
+) -> HashMap<(usize, usize), LopdfAnnotationExtra> {
+    let mut extras = HashMap::new();
+    let Ok(doc) = lopdf::Document::load(path) else {
+        return extras;
+    };
+    if doc.is_encrypted() {
+        return extras;
+    }
+
+    for (&page_num, &page_id) in &doc.get_pages() {
+        let page_index = (page_num - 1) as usize;
+        let page_box = resolve_lopdf_page_box(&doc, page_id);
+        if page_box.width <= 0.0 || page_box.height <= 0.0 {
+            continue;
+        }
+        let Some(page_dict) = doc.get_object(page_id).ok().and_then(|o| o.as_dict().ok()) else {
+            continue;
+        };
+        let Some(annots_obj) = page_dict.get(b"Annots").ok() else {
+            continue;
+        };
+        let Some(items) = resolve_lopdf_array(&doc, annots_obj) else {
+            continue;
+        };
+
+        for (annot_idx, entry) in items.iter().enumerate() {
+            let Some(dict) = resolve_lopdf_dict(&doc, entry) else {
+                continue;
+            };
+            let Ok(subtype) = dict.get(b"Subtype").and_then(lopdf::Object::as_name) else {
+                continue;
+            };
+            if !matches!(subtype, b"FreeText" | b"Ink") {
+                continue;
+            }
+
+            let mut extra = LopdfAnnotationExtra::default();
+
+            if let Some(bs_obj) = dict.get(b"BS").ok() {
+                if let Some(bs_dict) = resolve_lopdf_dict(&doc, bs_obj) {
+                    if let Some(w) = bs_dict.get(b"W").ok().and_then(lopdf_object_to_f64) {
+                        if w.is_finite() && w > 0.0 {
+                            extra.stroke_width = Some(w as f32);
+                        }
+                    }
+                }
+            }
+
+            if subtype == b"FreeText" {
+                if let Ok(lopdf::Object::String(bytes, _)) = dict.get(b"DA") {
+                    let da_str = String::from_utf8_lossy(bytes);
+                    let (font_size, da_color) = parse_da_appearance(&da_str);
+                    extra.font_size = font_size;
+                    extra.da_color = da_color;
+                }
+            }
+
+            if subtype == b"Ink" {
+                if let Some(ink_list_obj) = dict.get(b"InkList").ok() {
+                    if let Some(paths) = resolve_lopdf_array(&doc, ink_list_obj) {
+                        for path_obj in paths {
+                            let Some(coords) = resolve_lopdf_array(&doc, path_obj) else {
+                                continue;
+                            };
+                            let mut stroke = Vec::with_capacity(coords.len() / 2);
+                            for pair in coords.chunks_exact(2) {
+                                let (Some(px), Some(py)) = (
+                                    lopdf_object_to_f64(&pair[0]),
+                                    lopdf_object_to_f64(&pair[1]),
+                                ) else {
+                                    continue;
+                                };
+                                let x = ((px - page_box.origin_x) / page_box.width)
+                                    .clamp(0.0, 1.0) as f32;
+                                let y = (1.0 - ((py - page_box.origin_y) / page_box.height))
+                                    .clamp(0.0, 1.0) as f32;
+                                stroke.push(PdfNormalizedPoint { x, y });
+                            }
+                            if !stroke.is_empty() {
+                                extra.ink_strokes.push(stroke);
+                            }
+                        }
+                    }
+                }
+            }
+
+            extras.insert((page_index, annot_idx), extra);
+        }
+    }
+
+    extras
+}
+
+fn read_annotations(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfAnnotation> {
     let mut result = Vec::new();
     let page_count = doc.pages().len() as usize;
+    let mut lopdf_extras = read_lopdf_annotation_extras(path);
 
     for page_index in 0..page_count {
         let Ok(page) = doc.pages().get(page_index as PdfPageIndex) else {
@@ -589,11 +763,22 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
                 PdfPageAnnotationType::Underline => PdfAnnotationKind::Underline,
                 PdfPageAnnotationType::Strikeout => PdfAnnotationKind::Strikethrough,
                 PdfPageAnnotationType::Text => PdfAnnotationKind::Note,
+                PdfPageAnnotationType::FreeText => PdfAnnotationKind::TextBox,
+                PdfPageAnnotationType::Ink => PdfAnnotationKind::Ink,
                 _ => continue,
             };
 
+            let extra = lopdf_extras
+                .remove(&(page_index, annot_idx))
+                .unwrap_or_default();
+
             let mut rects = Vec::new();
-            if kind != PdfAnnotationKind::Note {
+            if matches!(
+                kind,
+                PdfAnnotationKind::Highlight
+                    | PdfAnnotationKind::Underline
+                    | PdfAnnotationKind::Strikethrough
+            ) {
                 for qp in annot.attachment_points().iter() {
                     if let Some(r) = normalize_pdf_rect(qp.to_rect(), page_box) {
                         rects.push(r);
@@ -607,15 +792,21 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
                     }
                 }
             }
-            if rects.is_empty() {
+            if rects.is_empty() && extra.ink_strokes.is_empty() {
                 continue;
             }
 
+            let default_color = match kind {
+                PdfAnnotationKind::TextBox => DEFAULT_TEXT_BOX_COLOR,
+                _ => DEFAULT_ANNOTATION_COLOR,
+            };
             let color = annot
                 .stroke_color()
                 .or_else(|_| annot.fill_color())
                 .map(format_hex_color)
-                .unwrap_or_else(|_| DEFAULT_ANNOTATION_COLOR.to_string());
+                .ok()
+                .or(extra.da_color)
+                .unwrap_or_else(|| default_color.to_string());
 
             let note = annot.contents().unwrap_or_default();
             let id = annot
@@ -623,7 +814,12 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("annot-p{page_index}-{annot_idx}"));
 
-            let quoted_text = if kind != PdfAnnotationKind::Note {
+            let quoted_text = if matches!(
+                kind,
+                PdfAnnotationKind::Highlight
+                    | PdfAnnotationKind::Underline
+                    | PdfAnnotationKind::Strikethrough
+            ) {
                 let text_ref = page_text_opt.get_or_insert_with(|| page.text().ok());
                 text_ref
                     .as_ref()
@@ -634,6 +830,17 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
                 String::new()
             };
 
+            let stroke_width = if kind == PdfAnnotationKind::Ink {
+                Some(extra.stroke_width.unwrap_or(DEFAULT_INK_STROKE_WIDTH))
+            } else {
+                None
+            };
+            let font_size = if kind == PdfAnnotationKind::TextBox {
+                Some(extra.font_size.unwrap_or(DEFAULT_TEXT_BOX_FONT_SIZE))
+            } else {
+                None
+            };
+
             result.push(PdfAnnotation {
                 id,
                 kind,
@@ -642,6 +849,13 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
                 color,
                 quoted_text,
                 note,
+                ink_strokes: if kind == PdfAnnotationKind::Ink {
+                    extra.ink_strokes
+                } else {
+                    Vec::new()
+                },
+                stroke_width,
+                font_size,
             });
         }
     }
@@ -731,7 +945,10 @@ fn is_managed_annotation_subtype(doc: &lopdf::Document, obj: &lopdf::Object) -> 
     let Ok(subtype) = dict.get(b"Subtype").and_then(lopdf::Object::as_name) else {
         return false;
     };
-    matches!(subtype, b"Highlight" | b"Underline" | b"StrikeOut" | b"Text")
+    matches!(
+        subtype,
+        b"Highlight" | b"Underline" | b"StrikeOut" | b"Text" | b"FreeText" | b"Ink"
+    )
 }
 
 fn embed_annotations_in_pdf(
@@ -792,42 +1009,82 @@ fn embed_annotations_in_pdf(
 
         if let Some(page_annots) = by_page.get(&page_index) {
             for annot in page_annots {
-                if annot.rects.is_empty() {
-                    continue;
-                }
-
                 let mut min_llx = f64::INFINITY;
                 let mut min_lly = f64::INFINITY;
                 let mut max_urx = f64::NEG_INFINITY;
                 let mut max_ury = f64::NEG_INFINITY;
                 let mut quad_points: Vec<lopdf::Object> = Vec::new();
+                let mut ink_list: Vec<lopdf::Object> = Vec::new();
 
-                for r in &annot.rects {
-                    let left = f64::from(r.left).clamp(0.0, 1.0);
-                    let top = f64::from(r.top).clamp(0.0, 1.0);
-                    let width = f64::from(r.width).clamp(0.0, 1.0 - left);
-                    let height = f64::from(r.height).clamp(0.0, 1.0 - top);
+                if annot.kind == PdfAnnotationKind::Ink {
+                    let stroke_w = f64::from(
+                        annot
+                            .stroke_width
+                            .filter(|w| w.is_finite() && *w > 0.0)
+                            .unwrap_or(DEFAULT_INK_STROKE_WIDTH),
+                    );
+                    for stroke in &annot.ink_strokes {
+                        if stroke.is_empty() {
+                            continue;
+                        }
+                        let mut coords = Vec::with_capacity(stroke.len() * 2);
+                        for pt in stroke {
+                            let nx = f64::from(pt.x).clamp(0.0, 1.0);
+                            let ny = f64::from(pt.y).clamp(0.0, 1.0);
+                            let px = page_box.origin_x + nx * page_box.width;
+                            let py = page_box.origin_y + (1.0 - ny) * page_box.height;
+                            min_llx = min_llx.min(px - stroke_w);
+                            min_lly = min_lly.min(py - stroke_w);
+                            max_urx = max_urx.max(px + stroke_w);
+                            max_ury = max_ury.max(py + stroke_w);
+                            coords.push(lopdf::Object::Real(px));
+                            coords.push(lopdf::Object::Real(py));
+                        }
+                        ink_list.push(lopdf::Object::Array(coords));
+                    }
+                    if ink_list.is_empty() {
+                        continue;
+                    }
+                    min_llx = min_llx.max(page_box.origin_x);
+                    min_lly = min_lly.max(page_box.origin_y);
+                    max_urx = max_urx.min(page_box.origin_x + page_box.width);
+                    max_ury = max_ury.min(page_box.origin_y + page_box.height);
+                } else {
+                    if annot.rects.is_empty() {
+                        continue;
+                    }
+                    for r in &annot.rects {
+                        let left = f64::from(r.left).clamp(0.0, 1.0);
+                        let top = f64::from(r.top).clamp(0.0, 1.0);
+                        let width = f64::from(r.width).clamp(0.0, 1.0 - left);
+                        let height = f64::from(r.height).clamp(0.0, 1.0 - top);
 
-                    let llx = page_box.origin_x + left * page_box.width;
-                    let urx = page_box.origin_x + (left + width) * page_box.width;
-                    let ury = page_box.origin_y + (1.0 - top) * page_box.height;
-                    let lly = page_box.origin_y + (1.0 - (top + height)) * page_box.height;
+                        let llx = page_box.origin_x + left * page_box.width;
+                        let urx = page_box.origin_x + (left + width) * page_box.width;
+                        let ury = page_box.origin_y + (1.0 - top) * page_box.height;
+                        let lly = page_box.origin_y + (1.0 - (top + height)) * page_box.height;
 
-                    min_llx = min_llx.min(llx);
-                    min_lly = min_lly.min(lly);
-                    max_urx = max_urx.max(urx);
-                    max_ury = max_ury.max(ury);
+                        min_llx = min_llx.min(llx);
+                        min_lly = min_lly.min(lly);
+                        max_urx = max_urx.max(urx);
+                        max_ury = max_ury.max(ury);
 
-                    if annot.kind != PdfAnnotationKind::Note {
-                        // ISO 32000-1 Table 179 QuadPoints: top-left, top-right, bottom-left, bottom-right
-                        quad_points.push(lopdf::Object::Real(llx));
-                        quad_points.push(lopdf::Object::Real(ury));
-                        quad_points.push(lopdf::Object::Real(urx));
-                        quad_points.push(lopdf::Object::Real(ury));
-                        quad_points.push(lopdf::Object::Real(llx));
-                        quad_points.push(lopdf::Object::Real(lly));
-                        quad_points.push(lopdf::Object::Real(urx));
-                        quad_points.push(lopdf::Object::Real(lly));
+                        if matches!(
+                            annot.kind,
+                            PdfAnnotationKind::Highlight
+                                | PdfAnnotationKind::Underline
+                                | PdfAnnotationKind::Strikethrough
+                        ) {
+                            // ISO 32000-1 Table 179 QuadPoints: top-left, top-right, bottom-left, bottom-right
+                            quad_points.push(lopdf::Object::Real(llx));
+                            quad_points.push(lopdf::Object::Real(ury));
+                            quad_points.push(lopdf::Object::Real(urx));
+                            quad_points.push(lopdf::Object::Real(ury));
+                            quad_points.push(lopdf::Object::Real(llx));
+                            quad_points.push(lopdf::Object::Real(lly));
+                            quad_points.push(lopdf::Object::Real(urx));
+                            quad_points.push(lopdf::Object::Real(lly));
+                        }
                     }
                 }
 
@@ -840,6 +1097,8 @@ fn embed_annotations_in_pdf(
                     PdfAnnotationKind::Underline => b"Underline",
                     PdfAnnotationKind::Strikethrough => b"StrikeOut",
                     PdfAnnotationKind::Note => b"Text",
+                    PdfAnnotationKind::TextBox => b"FreeText",
+                    PdfAnnotationKind::Ink => b"Ink",
                 };
                 let (r, g, b) = parse_hex_color_rgb(&annot.color);
 
@@ -857,6 +1116,9 @@ fn embed_annotations_in_pdf(
                 );
                 if !quad_points.is_empty() {
                     dict.set("QuadPoints", lopdf::Object::Array(quad_points));
+                }
+                if !ink_list.is_empty() {
+                    dict.set("InkList", lopdf::Object::Array(ink_list));
                 }
                 dict.set(
                     "C",
@@ -881,6 +1143,30 @@ fn embed_annotations_in_pdf(
                 }
                 if annot.kind == PdfAnnotationKind::Note {
                     dict.set("Name", lopdf::Object::Name(b"Comment".to_vec()));
+                }
+                if annot.kind == PdfAnnotationKind::TextBox {
+                    let font_size = annot
+                        .font_size
+                        .filter(|s| s.is_finite() && *s > 0.0)
+                        .unwrap_or(DEFAULT_TEXT_BOX_FONT_SIZE);
+                    let da = format!("/Helv {font_size:.1} Tf {r:.4} {g:.4} {b:.4} rg");
+                    dict.set("DA", encode_pdf_string(&da));
+                    let mut bs = lopdf::Dictionary::new();
+                    bs.set("W", lopdf::Object::Real(1.0));
+                    bs.set("S", lopdf::Object::Name(b"S".to_vec()));
+                    dict.set("BS", lopdf::Object::Dictionary(bs));
+                }
+                if annot.kind == PdfAnnotationKind::Ink {
+                    let stroke_w = f64::from(
+                        annot
+                            .stroke_width
+                            .filter(|w| w.is_finite() && *w > 0.0)
+                            .unwrap_or(DEFAULT_INK_STROKE_WIDTH),
+                    );
+                    let mut bs = lopdf::Dictionary::new();
+                    bs.set("W", lopdf::Object::Real(stroke_w));
+                    bs.set("S", lopdf::Object::Name(b"S".to_vec()));
+                    dict.set("BS", lopdf::Object::Dictionary(bs));
                 }
 
                 let annot_id = doc.new_object_id();
@@ -1049,7 +1335,7 @@ fn embed_and_reload<'a, T>(
     doc_id: String,
     label: &str,
     embed_fn: impl FnOnce(&Path) -> Result<(), CoreError>,
-    read_fn: impl FnOnce(&PdfDocument<'a>) -> T,
+    read_fn: impl FnOnce(&PdfDocument<'a>, &Path) -> T,
 ) -> Result<T, CoreError> {
     let entry = open_docs
         .remove(&doc_id)
@@ -1061,7 +1347,7 @@ fn embed_and_reload<'a, T>(
     let embed_result = embed_fn(&path);
     match pdfium.load_pdf_from_file(&path, password.as_deref()) {
         Ok(reloaded) => {
-            let refreshed = read_fn(&reloaded);
+            let refreshed = read_fn(&reloaded, &path);
             open_docs.insert(
                 doc_id,
                 OpenPdfEntry {
@@ -1117,7 +1403,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                 Ok(pages) => {
                                     let page_count = pages.len();
                                     let bookmarks = read_bookmarks(&doc);
-                                    let annotations = read_annotations(&doc);
+                                    let annotations = read_annotations(&doc, &path);
                                     open_docs.insert(
                                         doc_id.clone(),
                                         OpenPdfEntry {
@@ -1204,7 +1490,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                             doc_id,
                             "Bookmarks",
                             |path| embed_bookmarks_in_pdf(path, &bookmarks),
-                            read_bookmarks,
+                            |doc, _| read_bookmarks(doc),
                         );
                         let _ = reply.send(res);
                     }

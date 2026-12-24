@@ -52,7 +52,14 @@ export type PdfAnnotationKind =
   | "highlight"
   | "underline"
   | "strikethrough"
-  | "note";
+  | "note"
+  | "textBox"
+  | "ink";
+
+export interface PdfNormalizedPoint {
+  x: number;
+  y: number;
+}
 
 export interface PdfAnnotation {
   id: string;
@@ -62,6 +69,9 @@ export interface PdfAnnotation {
   color: string;
   quotedText: string;
   note: string;
+  inkStrokes?: PdfNormalizedPoint[][];
+  strokeWidth?: number;
+  fontSize?: number;
 }
 
 export interface PdfDocumentInfo {
