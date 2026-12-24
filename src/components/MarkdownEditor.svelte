@@ -2,7 +2,6 @@
   import { Editor } from "@tiptap/core";
   import { TextSelection } from "@tiptap/pm/state";
   import { onDestroy, onMount } from "svelte";
-  import { fade } from "svelte/transition";
   import type { Theme } from "../lib/ipc";
   import {
     createMarkdownExtensions,
@@ -21,6 +20,7 @@
   } from "../lib/markdownSearch";
   import FindReplaceBar from "./FindReplaceBar.svelte";
   import RawMarkdownPane from "./RawMarkdownPane.svelte";
+  import ZoomPill from "./ZoomPill.svelte";
 
   export type FindBarMode = "closed" | "find" | "replace";
 
@@ -330,16 +330,7 @@
     />
   {/if}
 
-  {#if zoomPillVisible}
-    <div
-      transition:fade={{ duration: 180 }}
-      data-testid="zoom-pill"
-      aria-live="polite"
-      class="pointer-events-none absolute bottom-4 right-4 z-20 rounded-full border border-zinc-200 bg-white/90 px-3 py-1 text-xs font-medium tabular-nums text-zinc-700 shadow-sm backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/90 dark:text-zinc-200"
-    >
-      {zoom}%
-    </div>
-  {/if}
+  <ZoomPill {zoom} visible={zoomPillVisible} />
 
   <div class="flex-1 overflow-auto">
     <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col px-8 py-6">

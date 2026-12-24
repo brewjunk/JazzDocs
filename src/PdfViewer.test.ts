@@ -157,28 +157,30 @@ describe("PDF Document Viewer — Smooth Cursor-Centered Zoom", () => {
     expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
-    // Give scroll container concrete geometry and starting scroll offset to verify cursor-centered zoom
+    // Give scroll container concrete geometry and starting scroll offset to verify exact
+    // page-anchored cursor-centered zoom (centered 816px page in 1000px viewport => pageLeft = 92px)
     Object.defineProperty(scrollContainer, "clientWidth", {
       configurable: true,
-      value: 864, // 864 - 48 padding = 816px => Fit Width = 100% for 612pt page
+      value: 1000,
     });
     scrollContainer.getBoundingClientRect = () =>
-      new DOMRect(100, 50, 864, 600);
-    scrollContainer.scrollLeft = 100;
+      new DOMRect(100, 50, 1000, 600);
+    scrollContainer.scrollLeft = 0;
     scrollContainer.scrollTop = 200;
 
-    // Ctrl + Wheel up at cursor (clientX=300 => cursorX=200, clientY=250 => cursorY=200)
+    // Ctrl + Wheel up at cursor over page center (clientX=600 => cursorX=500, clientY=250 => cursorY=200)
+    // At 100%: pageLeft=(1000-816)/2=92, relX=(500-92)/816=0.5, pageTop=24, pageH=1056, relY=(400-24)/1056
+    // At 130%: pageW=1061, stageW=1109, pageLeft=24 => newDocX=24+0.5*1061=554.5 => scrollLeft=55
     await fireEvent.wheel(viewport, {
       ctrlKey: true,
       deltaY: -250, // +30% => 130%
-      clientX: 300,
+      clientX: 600,
       clientY: 250,
     });
     expect(await screen.findByTestId("zoom-pill")).toHaveTextContent("130%");
     expect(viewport.dataset.zoom).toBe("130");
-    // Scale = 1.3: nextScrollLeft = (100 + 200)*1.3 - 200 = 190, nextScrollTop = (200 + 200)*1.3 - 200 = 320
-    expect(scrollContainer.scrollLeft).toBe(190);
-    expect(scrollContainer.scrollTop).toBe(320);
+    expect(scrollContainer.scrollLeft).toBe(55);
+    expect(scrollContainer.scrollTop).toBe(313);
 
     // Clamps at 400% maximum
     await fireEvent.wheel(viewport, { ctrlKey: true, deltaY: -4000 });
@@ -190,10 +192,10 @@ describe("PDF Document Viewer — Smooth Cursor-Centered Zoom", () => {
     expect(screen.getByTestId("zoom-pill")).toHaveTextContent("25%");
     expect(viewport.dataset.zoom).toBe("25");
 
-    // Ctrl + 0 resets zoom / Fit Width (100% for 864px viewport)
+    // Ctrl + 0 resets zoom to Fit Width ((1000 - 48) / 816 = 117%)
     await user.keyboard("{Control>}0{/Control}");
-    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("100%");
-    expect(viewport.dataset.zoom).toBe("100");
+    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("117%");
+    expect(viewport.dataset.zoom).toBe("117");
 
     // Zoom pill fades away automatically without leaving a permanent status bar
     await waitFor(
@@ -237,7 +239,7 @@ describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () =
       expect(screen.getByText("1 of 3")).toBeInTheDocument();
     });
 
-    const highlights = screen.getAllByTestId("pdf-search-highlight");
+    const highlights = screen.getAllByTestId("pdf-search-match");
     expect(highlights.length).toBeGreaterThanOrEqual(2);
     expect(highlights[0]).toHaveAttribute("data-active", "true");
 
@@ -253,7 +255,7 @@ describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () =
       const page3 = document.querySelector('[data-testid="pdf-page"][data-page-index="2"]');
       expect(page3).not.toBeNull();
       expect(
-        page3?.querySelector('[data-testid="pdf-search-highlight"][data-active="true"]'),
+        page3?.querySelector('[data-testid="pdf-search-match"][data-active="true"]'),
       ).not.toBeNull();
     });
 
@@ -270,7 +272,7 @@ describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () =
     // Escape closes the floating Find bar and clears highlights
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("textbox", { name: /Find/i })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("pdf-search-highlight")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pdf-search-match")).not.toBeInTheDocument();
 
     // Ctrl+P prints the active PDF Document via IPC
     await user.keyboard("{Control>}p{/Control}");

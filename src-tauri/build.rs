@@ -12,6 +12,22 @@ fn is_valid_dll(path: &Path) -> bool {
     bytes.len() > 100_000 && bytes.starts_with(b"MZ")
 }
 
+fn stage_override_dll(source_dll: &Path, resources_dir: &Path, target_dll: &Path) -> Option<PathBuf> {
+    if !is_valid_dll(source_dll) {
+        return None;
+    }
+    if !is_valid_dll(target_dll) {
+        let _ = fs::create_dir_all(resources_dir);
+        let _ = fs::copy(source_dll, target_dll);
+    }
+    Some(
+        source_dll
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| resources_dir.to_path_buf()),
+    )
+}
+
 fn ensure_pdfium_dll(manifest_dir: &Path) -> PathBuf {
     println!("cargo:rerun-if-env-changed=PDFIUM_DLL_PATH");
     println!("cargo:rerun-if-env-changed=PDFIUM_LIB_DIR");
@@ -20,39 +36,23 @@ fn ensure_pdfium_dll(manifest_dir: &Path) -> PathBuf {
     let target_dll = resources_dir.join("pdfium.dll");
     println!("cargo:rerun-if-changed={}", target_dll.display());
 
-    // 1. Honor explicit PDFIUM_DLL_PATH override if provided
     if let Ok(explicit_dll) = env::var("PDFIUM_DLL_PATH") {
-        let explicit_path = PathBuf::from(&explicit_dll);
-        if is_valid_dll(&explicit_path) {
-            if !is_valid_dll(&target_dll) {
-                let _ = fs::create_dir_all(&resources_dir);
-                let _ = fs::copy(&explicit_path, &target_dll);
-            }
-            return explicit_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or(resources_dir);
+        if let Some(dir) = stage_override_dll(&PathBuf::from(explicit_dll), &resources_dir, &target_dll) {
+            return dir;
         }
     }
 
-    // 2. Honor PDFIUM_LIB_DIR override if provided
     if let Ok(lib_dir) = env::var("PDFIUM_LIB_DIR") {
         let candidate = PathBuf::from(&lib_dir).join("pdfium.dll");
-        if is_valid_dll(&candidate) {
-            if !is_valid_dll(&target_dll) {
-                let _ = fs::create_dir_all(&resources_dir);
-                let _ = fs::copy(&candidate, &target_dll);
-            }
-            return PathBuf::from(lib_dir);
+        if let Some(dir) = stage_override_dll(&candidate, &resources_dir, &target_dll) {
+            return dir;
         }
     }
 
-    // 3. Reuse already-provisioned src-tauri/resources/pdfium.dll
     if is_valid_dll(&target_dll) {
         return resources_dir;
     }
 
-    // 4. Automatically provision Apache-2.0 Windows pdfium.dll via scripts/fetch-pdfium.ps1
     if cfg!(target_os = "windows") {
         let script = manifest_dir
             .parent()

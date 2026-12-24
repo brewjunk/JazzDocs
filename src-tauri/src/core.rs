@@ -248,20 +248,22 @@ impl AppCore {
         Ok(response)
     }
 
+    fn ensure_open_pdf(&self, doc_id: &str) -> Result<PathBuf, CoreError> {
+        self.open_pdfs
+            .lock()
+            .map_err(|_| CoreError::Pdf("Open PDF map lock poisoned".to_string()))?
+            .get(doc_id)
+            .cloned()
+            .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))
+    }
+
     pub fn render_pdf_page(
         &self,
         doc_id: &str,
         page_index: usize,
         pixel_width: u32,
     ) -> Result<RenderedPdfPage, CoreError> {
-        let is_owned = self
-            .open_pdfs
-            .lock()
-            .map(|docs| docs.contains_key(doc_id))
-            .unwrap_or(false);
-        if !is_owned {
-            return Err(CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")));
-        }
+        self.ensure_open_pdf(doc_id)?;
         pdf::render_pdf_page(doc_id, page_index, pixel_width)
     }
 
@@ -271,14 +273,7 @@ impl AppCore {
         query: &str,
         case_sensitive: bool,
     ) -> Result<Vec<PdfSearchMatch>, CoreError> {
-        let is_owned = self
-            .open_pdfs
-            .lock()
-            .map(|docs| docs.contains_key(doc_id))
-            .unwrap_or(false);
-        if !is_owned {
-            return Err(CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")));
-        }
+        self.ensure_open_pdf(doc_id)?;
         pdf::search_pdf(doc_id, query, case_sensitive)
     }
 
@@ -294,13 +289,7 @@ impl AppCore {
     }
 
     pub fn print_pdf_document(&self, doc_id: &str) -> Result<(), CoreError> {
-        let path = self
-            .open_pdfs
-            .lock()
-            .map_err(|_| CoreError::Desktop("Open PDF map lock poisoned".to_string()))?
-            .get(doc_id)
-            .cloned()
-            .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
+        let path = self.ensure_open_pdf(doc_id)?;
         self.desktop_adapter.print_document(&path)
     }
 
@@ -423,30 +412,29 @@ impl AppCore {
     }
 }
 
-fn ensure_markdown_extension(path: &Path) -> Result<(), CoreError> {
+fn ensure_extension(path: &Path, allowed: &[&str]) -> Result<(), CoreError> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("md") | Some("markdown") => Ok(()),
-        _ => Err(CoreError::UnsupportedFormat(
+    if ext
+        .as_deref()
+        .is_some_and(|actual| allowed.contains(&actual))
+    {
+        Ok(())
+    } else {
+        Err(CoreError::UnsupportedFormat(
             path.to_string_lossy().to_string(),
-        )),
+        ))
     }
 }
 
+fn ensure_markdown_extension(path: &Path) -> Result<(), CoreError> {
+    ensure_extension(path, &["md", "markdown"])
+}
+
 fn ensure_pdf_extension(path: &Path) -> Result<(), CoreError> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("pdf") => Ok(()),
-        _ => Err(CoreError::UnsupportedFormat(
-            path.to_string_lossy().to_string(),
-        )),
-    }
+    ensure_extension(path, &["pdf"])
 }
 
 fn document_title(path: &Path) -> String {

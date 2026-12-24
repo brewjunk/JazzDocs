@@ -92,19 +92,32 @@ fn unwatch_markdown_document(core: State<'_, Arc<AppCore>>, path: String) {
     core.unwatch_markdown_document(&PathBuf::from(path));
 }
 
+async fn run_blocking_core<T, F>(
+    core: State<'_, Arc<AppCore>>,
+    task_name: &'static str,
+    f: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<AppCore>) -> Result<T, String> + Send + 'static,
+{
+    let core = Arc::clone(core.inner());
+    tauri::async_runtime::spawn_blocking(move || f(core))
+        .await
+        .map_err(|e| format!("{task_name} task failed: {e}"))?
+}
+
 #[tauri::command]
 async fn open_pdf_document(
     core: State<'_, Arc<AppCore>>,
     path: String,
     password: Option<String>,
 ) -> Result<OpenPdfResponse, String> {
-    let core = Arc::clone(core.inner());
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_core(core, "PDF open", move |core| {
         core.open_pdf_document(&PathBuf::from(path), password.as_deref())
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("PDF open task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -114,8 +127,7 @@ async fn render_pdf_page(
     page_index: usize,
     pixel_width: u32,
 ) -> Result<RenderedPdfPagePayload, String> {
-    let core = Arc::clone(core.inner());
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_core(core, "PDF render", move |core| {
         let rendered = core
             .render_pdf_page(&doc_id, page_index, pixel_width)
             .map_err(|e| e.to_string())?;
@@ -128,7 +140,6 @@ async fn render_pdf_page(
         })
     })
     .await
-    .map_err(|e| format!("PDF render task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -138,13 +149,11 @@ async fn search_pdf_document(
     query: String,
     case_sensitive: bool,
 ) -> Result<Vec<PdfSearchMatch>, String> {
-    let core = Arc::clone(core.inner());
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_core(core, "PDF search", move |core| {
         core.search_pdf_document(&doc_id, &query, case_sensitive)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("PDF search task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -154,12 +163,10 @@ fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
 
 #[tauri::command]
 async fn print_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) -> Result<(), String> {
-    let core = Arc::clone(core.inner());
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking_core(core, "PDF print", move |core| {
         core.print_pdf_document(&doc_id).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("PDF print task failed: {e}"))?
 }
 
 #[tauri::command]

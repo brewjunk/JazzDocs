@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
-  import { fade } from "svelte/transition";
+  import { flushSync, onDestroy, tick } from "svelte";
   import type {
     JazzDocsIpc,
     PdfPageDimension,
@@ -13,13 +12,16 @@
     computeFitWidthZoom,
     computeHiDpiPixelWidth,
     computePageLayout,
+    computeStageWidth,
     computeVisiblePageRange,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
   import FindReplaceBar from "./FindReplaceBar.svelte";
+  import ZoomPill from "./ZoomPill.svelte";
 
   const ZOOM_PILL_HIDE_MS = 1500;
   const ZOOM_RENDER_DEBOUNCE_MS = 90;
+  const SEARCH_DEBOUNCE_MS = 120;
 
   interface Props {
     ipc: JazzDocsIpc;
@@ -29,6 +31,7 @@
     pages: PdfPageDimension[];
     locked: boolean;
     incorrectPassword: boolean;
+    passwordAttemptSeq: number;
     findBarOpen: boolean;
     onUnlock: (password: string) => Promise<void>;
     onCancelUnlock: () => void;
@@ -43,6 +46,7 @@
     pages,
     locked,
     incorrectPassword,
+    passwordAttemptSeq,
     findBarOpen,
     onUnlock,
     onCancelUnlock,
@@ -59,6 +63,7 @@
   let zoomPillVisible = $state(false);
   let zoomPillTimer: ReturnType<typeof setTimeout> | null = null;
   let renderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
@@ -77,6 +82,9 @@
   let lastLockedPath: string | null = null;
 
   const docLayout = $derived(computePageLayout(pages, zoom));
+  const stageWidth = $derived(
+    computeStageWidth(docLayout.maxPageWidth, viewportWidth),
+  );
 
   const visibleRange = $derived(
     computeVisiblePageRange(docLayout.layouts, scrollTop, viewportHeight, 2),
@@ -107,7 +115,6 @@
   });
 
   const renderedVisiblePages = $derived.by(() => {
-    // Subscribe to renderRevision so newly rendered bitmaps update reactively
     void renderRevision;
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     return visibleLayouts.map((layout) => {
@@ -135,20 +142,41 @@
   ) {
     const prevZoom = zoom;
     const nextZoom = clampPdfZoom(nextZoomRaw);
-    zoom = nextZoom;
-    showZoomPill();
+    const prevLayout = docLayout;
+    const container = scrollContainer;
+    const currentViewportWidth = container?.clientWidth ?? viewportWidth;
+    const currentScrollLeft = container?.scrollLeft ?? 0;
+    const currentScrollTop = container?.scrollTop ?? scrollTop;
 
-    if (anchor && scrollContainer && nextZoom !== prevZoom) {
+    const effectiveAnchor =
+      anchor ??
+      (container
+        ? {
+            cursorX: currentViewportWidth / 2,
+            cursorY: (container.clientHeight || viewportHeight) / 2,
+          }
+        : undefined);
+
+    // Flush the resized inner stage DOM synchronously before updating scroll offsets
+    // so WebView2 does not clamp scrollLeft/scrollTop against pre-zoom dimensions.
+    flushSync(() => {
+      zoom = nextZoom;
+      showZoomPill();
+    });
+
+    if (effectiveAnchor && container && nextZoom !== prevZoom) {
+      const nextLayout = computePageLayout(pages, nextZoom);
       const nextScroll = computeCursorCenteredScroll({
-        prevZoom,
-        nextZoom,
-        scrollLeft: scrollContainer.scrollLeft,
-        scrollTop: scrollContainer.scrollTop,
-        cursorX: anchor.cursorX,
-        cursorY: anchor.cursorY,
+        prevLayout,
+        nextLayout,
+        viewportWidth: currentViewportWidth,
+        scrollLeft: currentScrollLeft,
+        scrollTop: currentScrollTop,
+        cursorX: effectiveAnchor.cursorX,
+        cursorY: effectiveAnchor.cursorY,
       });
-      scrollContainer.scrollLeft = nextScroll.scrollLeft;
-      scrollContainer.scrollTop = nextScroll.scrollTop;
+      container.scrollLeft = nextScroll.scrollLeft;
+      container.scrollTop = nextScroll.scrollTop;
       scrollTop = nextScroll.scrollTop;
     }
   }
@@ -205,11 +233,30 @@
     if (!match || !scrollContainer) return;
     const pageLayout = docLayout.layouts[match.pageIndex];
     if (!pageLayout) return;
-    const rectTopOffset =
-      match.rects.length > 0 ? match.rects[0].top * pageLayout.height : 0;
+    const firstRect = match.rects[0];
+    const rectTopOffset = firstRect ? firstRect.top * pageLayout.height : 0;
     const targetTop = Math.max(0, Math.round(pageLayout.top + rectTopOffset - 120));
     scrollContainer.scrollTop = targetTop;
     scrollTop = targetTop;
+
+    if (firstRect) {
+      const currentWidth = scrollContainer.clientWidth || viewportWidth;
+      const currentStageWidth = computeStageWidth(docLayout.maxPageWidth, currentWidth);
+      const pageLeft = (currentStageWidth - pageLayout.width) / 2;
+      const matchLeft = pageLeft + firstRect.left * pageLayout.width;
+      const matchRight = matchLeft + firstRect.width * pageLayout.width;
+      if (currentWidth > 0) {
+        if (
+          matchLeft < scrollContainer.scrollLeft ||
+          matchRight > scrollContainer.scrollLeft + currentWidth
+        ) {
+          scrollContainer.scrollLeft = Math.max(
+            0,
+            Math.round(matchLeft - currentWidth / 3),
+          );
+        }
+      }
+    }
   }
 
   function handleNextMatch() {
@@ -288,7 +335,7 @@
     }
   });
 
-  // Focus password field cleanly when locked or retrying after incorrect password
+  // Focus password field cleanly when locked or retrying after any wrong password attempt
   $effect(() => {
     if (!locked) {
       passwordValue = "";
@@ -301,6 +348,7 @@
       passwordValue = "";
     }
     const retryFlag = incorrectPassword;
+    void passwordAttemptSeq;
     void tick().then(() => {
       passwordInputEl?.focus();
       if (retryFlag) {
@@ -339,9 +387,8 @@
       renderDebounceTimer = null;
     }
 
-    // Check if any visible page has never been rendered yet; if so render immediately
     const hasUnrenderedPage = layoutsToRender.some(
-      (p) => !pageCache.getBestForPage(p.pageIndex, 0),
+      (p) => !pageCache.hasAny(p.pageIndex),
     );
     if (hasUnrenderedPage) {
       requestVisibleRenders(currentId, layoutsToRender);
@@ -353,7 +400,7 @@
     }
   });
 
-  // Run cross-page PDF text search when Find bar is open and query/case changes
+  // Debounced cross-page PDF text search when Find bar is open and query/case changes
   $effect(() => {
     const currentId = docId;
     const isOpen = findBarOpen;
@@ -361,32 +408,42 @@
     const query = searchQuery;
     const cs = caseSensitive;
 
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+
     if (!isOpen || isLocked || !currentId || !query) {
+      searchRequestSeq += 1;
       searchMatches = [];
       activeMatchIndex = 0;
       return;
     }
 
     const seq = ++searchRequestSeq;
-    void ipc
-      .searchPdfDocument(currentId, query, cs)
-      .then((results) => {
-        if (seq !== searchRequestSeq || docId !== currentId) return;
-        searchMatches = results;
-        activeMatchIndex = 0;
-        if (results.length > 0) {
-          scrollToMatch(results[0]);
-        }
-      })
-      .catch(() => {
-        if (seq !== searchRequestSeq) return;
-        searchMatches = [];
-      });
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      void ipc
+        .searchPdfDocument(currentId, query, cs)
+        .then((results) => {
+          if (seq !== searchRequestSeq || docId !== currentId) return;
+          searchMatches = results;
+          activeMatchIndex = 0;
+          if (results.length > 0) {
+            scrollToMatch(results[0]);
+          }
+        })
+        .catch(() => {
+          if (seq !== searchRequestSeq) return;
+          searchMatches = [];
+        });
+    }, SEARCH_DEBOUNCE_MS);
   });
 
   onDestroy(() => {
     if (zoomPillTimer) clearTimeout(zoomPillTimer);
     if (renderDebounceTimer) clearTimeout(renderDebounceTimer);
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     pageCache.clear();
   });
 </script>
@@ -459,7 +516,6 @@
         bind:this={findBarRef}
         mode="find"
         query={searchQuery}
-        replacement=""
         {caseSensitive}
         matchCount={searchMatches.length}
         activeMatchIndex={clampedMatchIndex}
@@ -467,29 +523,17 @@
           searchQuery = v;
           activeMatchIndex = 0;
         }}
-        onReplacementChange={() => {}}
         onToggleCaseSensitive={() => {
           caseSensitive = !caseSensitive;
           activeMatchIndex = 0;
         }}
         onPrevious={handlePreviousMatch}
         onNext={handleNextMatch}
-        onReplaceOne={() => {}}
-        onReplaceAll={() => {}}
         onClose={onCloseFindBar}
       />
     {/if}
 
-    {#if zoomPillVisible}
-      <div
-        transition:fade={{ duration: 180 }}
-        data-testid="zoom-pill"
-        aria-live="polite"
-        class="pointer-events-none absolute bottom-4 right-4 z-20 rounded-full border border-zinc-200 bg-white/90 px-3 py-1 text-xs font-medium tabular-nums text-zinc-700 shadow-sm backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/90 dark:text-zinc-200"
-      >
-        {zoom}%
-      </div>
-    {/if}
+    <ZoomPill {zoom} visible={zoomPillVisible} />
 
     <div
       bind:this={scrollContainer}
@@ -499,7 +543,7 @@
     >
       <div
         class="relative mx-auto"
-        style={`height: ${docLayout.totalHeight}px; width: ${Math.max(docLayout.maxPageWidth + 48, viewportWidth)}px;`}
+        style={`height: ${docLayout.totalHeight}px; width: ${stageWidth}px;`}
       >
         {#each renderedVisiblePages as item (item.layout.pageIndex)}
           <div
@@ -528,7 +572,7 @@
                 {#each item.matches as match (match.matchIndex)}
                   {#each match.rects as rect, rectIdx (rectIdx)}
                     <span
-                      data-testid="pdf-search-highlight"
+                      data-testid="pdf-search-match"
                       data-active={match.matchIndex === clampedMatchIndex ? "true" : "false"}
                       style={`left: ${rect.left * 100}%; top: ${rect.top * 100}%; width: ${rect.width * 100}%; height: ${rect.height * 100}%;`}
                       class={`absolute rounded-[2px] ${

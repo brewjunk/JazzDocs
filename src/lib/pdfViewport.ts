@@ -8,6 +8,8 @@ export const VIEWPORT_PADDING_Y = 24;
 export const VIEWPORT_PADDING_X = 48;
 export const DEFAULT_VIEWPORT_HEIGHT = 800;
 export const MAX_RENDERED_PAGE_CACHE = 24;
+export const MIN_RENDER_WIDTH_PX = 64;
+export const MAX_RENDER_WIDTH_PX = 4096;
 
 export interface PdfPageLayout {
   pageIndex: number;
@@ -37,6 +39,13 @@ export function computeFitWidthZoom(
   if (baseWidthPx <= 0) return 100;
   const availableWidth = viewportWidth - VIEWPORT_PADDING_X;
   return clampPdfZoom((availableWidth / baseWidthPx) * 100);
+}
+
+export function computeStageWidth(
+  maxPageWidth: number,
+  viewportWidth: number,
+): number {
+  return Math.max(maxPageWidth + VIEWPORT_PADDING_X, viewportWidth);
 }
 
 export function computePageLayout(
@@ -113,20 +122,64 @@ export function computeVisiblePageRange(
   };
 }
 
+function findAnchorPageIndex(layouts: PdfPageLayout[], docY: number): number {
+  let lo = 0;
+  let hi = layouts.length - 1;
+  let candidate = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (layouts[mid].top <= docY) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return candidate;
+}
+
+/**
+ * Computes scrollLeft/scrollTop after zoom so the exact page coordinate under
+ * `(cursorX, cursorY)` remains stationary despite fixed page gaps and centered pages.
+ */
 export function computeCursorCenteredScroll(params: {
-  prevZoom: number;
-  nextZoom: number;
+  prevLayout: PdfDocumentLayout;
+  nextLayout: PdfDocumentLayout;
+  viewportWidth: number;
   scrollLeft: number;
   scrollTop: number;
   cursorX: number;
   cursorY: number;
 }): { scrollLeft: number; scrollTop: number } {
-  const scale = params.nextZoom / params.prevZoom;
-  const nextScrollLeft = (params.scrollLeft + params.cursorX) * scale - params.cursorX;
-  const nextScrollTop = (params.scrollTop + params.cursorY) * scale - params.cursorY;
+  const { prevLayout, nextLayout, viewportWidth, scrollLeft, scrollTop, cursorX, cursorY } =
+    params;
+  if (prevLayout.layouts.length === 0 || nextLayout.layouts.length === 0) {
+    return { scrollLeft: 0, scrollTop: 0 };
+  }
+
+  const docY = scrollTop + cursorY;
+  const pageIdx = findAnchorPageIndex(prevLayout.layouts, docY);
+  const prevPage = prevLayout.layouts[pageIdx];
+  const nextPage = nextLayout.layouts[pageIdx];
+
+  // Vertical anchor relative to the page box (preserves fixed gap offsets on multi-page docs)
+  const relY = (docY - prevPage.top) / prevPage.height;
+  const newDocY = nextPage.top + relY * nextPage.height;
+  const nextScrollTop = Math.max(0, Math.round(newDocY - cursorY));
+
+  // Horizontal anchor relative to the centered page left edge
+  const prevStageWidth = computeStageWidth(prevLayout.maxPageWidth, viewportWidth);
+  const nextStageWidth = computeStageWidth(nextLayout.maxPageWidth, viewportWidth);
+  const prevPageLeft = (prevStageWidth - prevPage.width) / 2;
+  const nextPageLeft = (nextStageWidth - nextPage.width) / 2;
+  const docX = scrollLeft + cursorX;
+  const relX = (docX - prevPageLeft) / prevPage.width;
+  const newDocX = nextPageLeft + relX * nextPage.width;
+  const nextScrollLeft = Math.max(0, Math.round(newDocX - cursorX));
+
   return {
-    scrollLeft: Math.max(0, Math.round(nextScrollLeft)),
-    scrollTop: Math.max(0, Math.round(nextScrollTop)),
+    scrollLeft: nextScrollLeft,
+    scrollTop: nextScrollTop,
   };
 }
 
@@ -137,7 +190,7 @@ export function computeHiDpiPixelWidth(
   const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   const raw = Math.round(cssWidth * dpr);
   const quantized = Math.ceil(raw / 16) * 16;
-  return Math.max(64, Math.min(4096, quantized));
+  return Math.max(MIN_RENDER_WIDTH_PX, Math.min(MAX_RENDER_WIDTH_PX, quantized));
 }
 
 export class BoundedPageCache {
@@ -151,6 +204,10 @@ export class BoundedPageCache {
 
   private key(pageIndex: number, pixelWidth: number): string {
     return `${pageIndex}@${pixelWidth}`;
+  }
+
+  hasAny(pageIndex: number): boolean {
+    return this.latestByPage.has(pageIndex);
   }
 
   getExact(pageIndex: number, pixelWidth: number): RenderedPdfPage | undefined {
@@ -180,7 +237,17 @@ export class BoundedPageCache {
       const evicted = this.entries.get(oldestKey);
       this.entries.delete(oldestKey);
       if (evicted && this.latestByPage.get(evicted.pageIndex) === evicted) {
-        this.latestByPage.delete(evicted.pageIndex);
+        let fallback: RenderedPdfPage | undefined;
+        for (const entry of this.entries.values()) {
+          if (entry.pageIndex === evicted.pageIndex) {
+            fallback = entry;
+          }
+        }
+        if (fallback) {
+          this.latestByPage.set(evicted.pageIndex, fallback);
+        } else {
+          this.latestByPage.delete(evicted.pageIndex);
+        }
       }
     }
   }

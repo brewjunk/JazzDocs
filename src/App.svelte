@@ -30,13 +30,20 @@
     path: string;
     title: string;
     docId: string | null;
-    pageCount: number;
     pages: PdfPageDimension[];
     locked: boolean;
     incorrectPassword: boolean;
+    passwordAttemptSeq: number;
   }
 
   type OpenDocumentTab = MarkdownTab | PdfTab;
+
+  interface DocumentViewportHandle {
+    zoomIn: () => void;
+    zoomOut: () => void;
+    resetZoom: () => void;
+    focusFind: () => void;
+  }
 
   interface Props {
     ipc: JazzDocsIpc;
@@ -67,6 +74,18 @@
 
   const activePdfTab = $derived(
     activeTab?.kind === "pdf" ? activeTab : null,
+  );
+
+  const canViewActive = $derived(
+    activeMarkdownTab !== null || (activePdfTab !== null && !activePdfTab.locked),
+  );
+
+  const activeViewport = $derived<DocumentViewportHandle | null>(
+    activeMarkdownTab
+      ? markdownEditorRef
+      : activePdfTab && !activePdfTab.locked
+        ? pdfViewerRef
+        : null,
   );
 
   const canPrintActive = $derived(
@@ -111,10 +130,10 @@
       path: doc.path,
       title: doc.title,
       docId: doc.docId,
-      pageCount: doc.pageCount,
       pages: doc.pages,
       locked: false,
       incorrectPassword: false,
+      passwordAttemptSeq: 0,
     });
     return id;
   }
@@ -131,12 +150,52 @@
       path,
       title,
       docId: null,
-      pageCount: 0,
       pages: [],
       locked: true,
       incorrectPassword,
+      passwordAttemptSeq: 0,
     });
     return id;
+  }
+
+  async function loadDocumentTab(
+    path: string,
+    isDisposed?: () => boolean,
+  ): Promise<{ id: string; path: string | null; opened: boolean } | null> {
+    if (isPdfPath(path)) {
+      const result = await ipc.openPdfDocument(path);
+      if (isDisposed?.()) {
+        if (result.status === "opened") {
+          void ipc.closePdfDocument(result.document.docId);
+        }
+        return null;
+      }
+      if (result.status === "opened") {
+        return {
+          id: appendOpenedPdfTab(result.document),
+          path: result.document.path,
+          opened: true,
+        };
+      }
+      return {
+        id: appendLockedPdfTab(result.path, result.title, result.incorrectPassword),
+        path: result.path,
+        opened: false,
+      };
+    }
+
+    const doc = await ipc.openMarkdownDocument(path);
+    if (isDisposed?.()) {
+      if (doc.path) {
+        void ipc.unwatchMarkdownDocument(doc.path);
+      }
+      return null;
+    }
+    return {
+      id: appendMarkdownTab(doc),
+      path: doc.path,
+      opened: true,
+    };
   }
 
   function unwatchIfUnused(path: string | null) {
@@ -220,27 +279,13 @@
         return;
       }
 
-      if (isPdfPath(path)) {
-        const result = await ipc.openPdfDocument(path);
-        if (result.status === "opened") {
-          activeTabId = appendOpenedPdfTab(result.document);
-          persistSession();
-          await refreshRecent();
-        } else {
-          activeTabId = appendLockedPdfTab(
-            result.path,
-            result.title,
-            result.incorrectPassword,
-          );
-          persistSession();
-        }
-        return;
-      }
-
-      const doc = await ipc.openMarkdownDocument(path);
-      activeTabId = appendMarkdownTab(doc);
+      const loaded = await loadDocumentTab(path);
+      if (!loaded) return;
+      activeTabId = loaded.id;
       persistSession();
-      await refreshRecent();
+      if (loaded.opened) {
+        await refreshRecent();
+      }
     } catch (err) {
       errorMessage = formatError(err);
     }
@@ -250,16 +295,23 @@
     try {
       errorMessage = null;
       const result = await ipc.openPdfDocument(tab.path, password);
+      const stillOpen = openTabs.some((t) => t.id === tab.id);
+      if (!stillOpen) {
+        if (result.status === "opened") {
+          void ipc.closePdfDocument(result.document.docId);
+        }
+        return;
+      }
       if (result.status === "opened") {
         tab.docId = result.document.docId;
         tab.title = result.document.title;
-        tab.pageCount = result.document.pageCount;
         tab.pages = result.document.pages;
         tab.locked = false;
         tab.incorrectPassword = false;
         await refreshRecent();
       } else {
         tab.incorrectPassword = result.incorrectPassword;
+        tab.passwordAttemptSeq += 1;
       }
     } catch (err) {
       errorMessage = formatError(err);
@@ -414,41 +466,25 @@
 
   function handleZoomIn() {
     openMenu = null;
-    if (activeMarkdownTab) {
-      markdownEditorRef?.zoomIn();
-    } else if (activePdfTab && !activePdfTab.locked) {
-      pdfViewerRef?.zoomIn();
-    }
+    activeViewport?.zoomIn();
   }
 
   function handleZoomOut() {
     openMenu = null;
-    if (activeMarkdownTab) {
-      markdownEditorRef?.zoomOut();
-    } else if (activePdfTab && !activePdfTab.locked) {
-      pdfViewerRef?.zoomOut();
-    }
+    activeViewport?.zoomOut();
   }
 
   function handleResetZoom() {
     openMenu = null;
-    if (activeMarkdownTab) {
-      markdownEditorRef?.resetZoom();
-    } else if (activePdfTab && !activePdfTab.locked) {
-      pdfViewerRef?.resetZoom();
-    }
+    activeViewport?.resetZoom();
   }
 
   function handleOpenFind(mode: Exclude<FindBarMode, "closed">) {
     openMenu = null;
-    if (activeMarkdownTab) {
-      findBarMode = mode;
-      markdownEditorRef?.focusFind();
-    } else if (activePdfTab && !activePdfTab.locked) {
-      if (mode === "replace") return;
-      findBarMode = "find";
-      pdfViewerRef?.focusFind();
-    }
+    if (!canViewActive) return;
+    if (mode === "replace" && !activeMarkdownTab) return;
+    findBarMode = mode;
+    activeViewport?.focusFind();
   }
 
   function handleUndo() {
@@ -485,9 +521,11 @@
       } else {
         void handleSave();
       }
-    } else if (key === "p" && canPrintActive) {
+    } else if (key === "p" && activePdfTab) {
       event.preventDefault();
-      void handlePrint();
+      if (canPrintActive) {
+        void handlePrint();
+      }
     } else if (key === "o") {
       event.preventDefault();
       void handleOpenDocument();
@@ -504,22 +542,19 @@
     } else if (key === "\\" && activeMarkdownTab) {
       event.preventDefault();
       handleToggleSplitPane();
-    } else if (key === "f" && (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))) {
+    } else if (key === "f" && canViewActive) {
       event.preventDefault();
       handleOpenFind("find");
     } else if (key === "h" && activeMarkdownTab) {
       event.preventDefault();
       handleOpenFind("replace");
-    } else if (key === "0" && (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))) {
+    } else if (key === "0" && canViewActive) {
       event.preventDefault();
       handleResetZoom();
-    } else if (
-      (key === "=" || key === "+") &&
-      (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))
-    ) {
+    } else if ((key === "=" || key === "+") && canViewActive) {
       event.preventDefault();
       handleZoomIn();
-    } else if (key === "-" && (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))) {
+    } else if (key === "-" && canViewActive) {
       event.preventDefault();
       handleZoomOut();
     } else if (key === "z" && activeMarkdownTab) {
@@ -596,31 +631,14 @@
         let activeRestoredId: string | null = null;
         for (const path of session.openPaths) {
           try {
-            let id: string;
-            let restoredPath: string | null = path;
-            if (isPdfPath(path)) {
-              const result = await ipc.openPdfDocument(path);
-              if (disposed) return;
-              id =
-                result.status === "opened"
-                  ? appendOpenedPdfTab(result.document)
-                  : appendLockedPdfTab(
-                      result.path,
-                      result.title,
-                      result.incorrectPassword,
-                    );
-            } else {
-              const doc = await ipc.openMarkdownDocument(path);
-              if (disposed) return;
-              id = appendMarkdownTab(doc);
-              restoredPath = doc.path;
-            }
+            const loaded = await loadDocumentTab(path, () => disposed);
+            if (!loaded) return;
             if (
               session.activePath &&
-              restoredPath &&
-              pathsEqual(restoredPath, session.activePath)
+              loaded.path &&
+              pathsEqual(loaded.path, session.activePath)
             ) {
-              activeRestoredId = id;
+              activeRestoredId = loaded.id;
             }
           } catch {
             // Skip Documents that were moved or deleted since last session
@@ -655,6 +673,7 @@
     {reopenLastSession}
     {splitPaneOpen}
     activeDocumentKind={activeTab?.kind ?? null}
+    canViewDocument={canViewActive}
     canPrint={canPrintActive}
     tabs={titlebarTabs}
     {activeTabId}
@@ -755,6 +774,7 @@
         pages={activePdfTab.pages}
         locked={activePdfTab.locked}
         incorrectPassword={activePdfTab.incorrectPassword}
+        passwordAttemptSeq={activePdfTab.passwordAttemptSeq}
         findBarOpen={findBarMode !== "closed"}
         onUnlock={(password) => handleUnlockPdf(activePdfTab, password)}
         onCancelUnlock={() => handleCloseTab(activePdfTab.id)}

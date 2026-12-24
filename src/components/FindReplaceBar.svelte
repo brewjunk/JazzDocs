@@ -4,24 +4,24 @@
   interface Props {
     mode: "find" | "replace";
     query: string;
-    replacement: string;
+    replacement?: string;
     caseSensitive: boolean;
     matchCount: number;
     activeMatchIndex: number;
     onQueryChange: (value: string) => void;
-    onReplacementChange: (value: string) => void;
+    onReplacementChange?: (value: string) => void;
     onToggleCaseSensitive: () => void;
     onPrevious: () => void;
     onNext: () => void;
-    onReplaceOne: () => void;
-    onReplaceAll: () => void;
+    onReplaceOne?: () => void;
+    onReplaceAll?: () => void;
     onClose: () => void;
   }
 
   let {
     mode,
     query,
-    replacement,
+    replacement = "",
     caseSensitive,
     matchCount,
     activeMatchIndex,
@@ -66,7 +66,7 @@
       onClose();
     } else if (event.key === "Enter") {
       event.preventDefault();
-      onReplaceOne();
+      onReplaceOne?.();
     }
   }
 
@@ -150,13 +150,13 @@
         value={replacement}
         onkeydown={handleReplaceKeydown}
         oninput={(e) =>
-          onReplacementChange((e.currentTarget as HTMLInputElement).value)}
+          onReplacementChange?.((e.currentTarget as HTMLInputElement).value)}
         class="min-w-0 flex-1 rounded border border-zinc-200 bg-zinc-50 px-2 py-1 text-xs text-zinc-900 outline-none focus:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-zinc-500"
       />
       <button
         type="button"
         disabled={matchCount === 0}
-        onclick={onReplaceOne}
+        onclick={() => onReplaceOne?.()}
         class="rounded border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
       >
         Replace
@@ -164,7 +164,7 @@
       <button
         type="button"
         disabled={matchCount === 0}
-        onclick={onReplaceAll}
+        onclick={() => onReplaceAll?.()}
         class="rounded border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
       >
         Replace All

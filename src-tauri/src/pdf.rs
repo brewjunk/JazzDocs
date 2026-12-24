@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 const MIN_RENDER_WIDTH_PX: u32 = 64;
 const MAX_RENDER_WIDTH_PX: u32 = 4096;
+const MAX_RENDER_HEIGHT_PX: u32 = 4096;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +88,8 @@ enum PdfRequest {
         doc_id: String,
         query: String,
         case_sensitive: bool,
+        generation: u64,
+        latest_generation: Arc<AtomicU64>,
         reply: mpsc::SyncSender<Result<Vec<PdfSearchMatch>, CoreError>>,
     },
     Close {
@@ -97,6 +100,7 @@ enum PdfRequest {
 
 struct PdfWorker {
     sender: Mutex<mpsc::Sender<PdfRequest>>,
+    search_generations: Mutex<HashMap<String, Arc<AtomicU64>>>,
 }
 
 static PDFIUM_WORKER: OnceLock<Result<PdfWorker, String>> = OnceLock::new();
@@ -207,6 +211,7 @@ fn render_page_to_png(
     // Explicitly render onto clean white paper so Dark Mode never alters PDF Document colors.
     let render_config = PdfRenderConfig::new()
         .set_target_width(clamped_width as Pixels)
+        .set_maximum_height(MAX_RENDER_HEIGHT_PX as Pixels)
         .set_clear_color(PdfColor::WHITE)
         .clear_before_rendering(true);
 
@@ -240,6 +245,8 @@ fn search_document_text(
     doc: &PdfDocument<'_>,
     query: &str,
     case_sensitive: bool,
+    generation: u64,
+    latest_generation: &AtomicU64,
 ) -> Result<Vec<PdfSearchMatch>, CoreError> {
     if query.is_empty() {
         return Ok(Vec::new());
@@ -250,20 +257,40 @@ fn search_document_text(
     let mut matches = Vec::new();
 
     for page_index in 0..page_count {
+        // Abort superseded scans promptly so rapid typing on 500+ page PDFs never stalls rendering.
+        if latest_generation.load(Ordering::Relaxed) != generation {
+            return Ok(Vec::new());
+        }
+
         let page = doc
             .pages()
             .get(page_index as PdfPageIndex)
             .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
 
-        let page_width = page.width().value;
-        let page_height = page.height().value;
+        let page_bounds = page
+            .boundaries()
+            .crop()
+            .or_else(|_| page.boundaries().media())
+            .map(|b| b.bounds)
+            .unwrap_or_else(|_| {
+                PdfRect::new(
+                    PdfPoints::ZERO,
+                    PdfPoints::ZERO,
+                    page.height(),
+                    page.width(),
+                )
+            });
+        let origin_x = page_bounds.left().value;
+        let origin_y = page_bounds.bottom().value;
+        let page_width = page_bounds.width().value;
+        let page_height = page_bounds.height().value;
         if page_width <= 0.0 || page_height <= 0.0 {
             continue;
         }
 
-        let page_text = page
-            .text()
-            .map_err(|e| CoreError::Pdf(format!("Failed to extract text on page {page_index}: {e}")))?;
+        let page_text = page.text().map_err(|e| {
+            CoreError::Pdf(format!("Failed to extract text on page {page_index}: {e}"))
+        })?;
 
         let search = page_text
             .search(query, &options)
@@ -274,10 +301,10 @@ fn search_document_text(
             let mut matched_text = String::new();
             for segment in segments.iter() {
                 let b = segment.bounds();
-                let left = (b.left().value / page_width).clamp(0.0, 1.0);
-                let right = (b.right().value / page_width).clamp(0.0, 1.0);
-                let top = (1.0 - (b.top().value / page_height)).clamp(0.0, 1.0);
-                let bottom = (1.0 - (b.bottom().value / page_height)).clamp(0.0, 1.0);
+                let left = ((b.left().value - origin_x) / page_width).clamp(0.0, 1.0);
+                let right = ((b.right().value - origin_x) / page_width).clamp(0.0, 1.0);
+                let top = (1.0 - ((b.top().value - origin_y) / page_height)).clamp(0.0, 1.0);
+                let bottom = (1.0 - ((b.bottom().value - origin_y) / page_height)).clamp(0.0, 1.0);
                 let width = (right - left).max(0.0);
                 let height = (bottom - top).max(0.0);
                 if width > 0.0 && height > 0.0 {
@@ -391,10 +418,18 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         doc_id,
                         query,
                         case_sensitive,
+                        generation,
+                        latest_generation,
                         reply,
                     } => {
                         let res = match open_docs.get(&doc_id) {
-                            Some(doc) => search_document_text(doc, &query, case_sensitive),
+                            Some(doc) => search_document_text(
+                                doc,
+                                &query,
+                                case_sensitive,
+                                generation,
+                                &latest_generation,
+                            ),
                             None => Err(CoreError::Pdf(format!(
                                 "PDF Document '{doc_id}' is not open"
                             ))),
@@ -416,6 +451,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
 
     Ok(PdfWorker {
         sender: Mutex::new(req_tx),
+        search_generations: Mutex::new(HashMap::new()),
     })
 }
 
@@ -427,12 +463,7 @@ fn worker() -> Result<&'static PdfWorker, CoreError> {
     }
 }
 
-pub fn open_pdf(
-    doc_id: String,
-    path: &Path,
-    title: String,
-    password: Option<&str>,
-) -> Result<OpenPdfResponse, CoreError> {
+fn request_worker<T>(build: impl FnOnce(mpsc::SyncSender<T>) -> PdfRequest) -> Result<T, CoreError> {
     let w = worker()?;
     let (tx, rx) = mpsc::sync_channel(1);
     {
@@ -441,17 +472,42 @@ pub fn open_pdf(
             .lock()
             .map_err(|_| CoreError::Pdf("PDFium worker channel lock poisoned".to_string()))?;
         sender
-            .send(PdfRequest::Open {
-                doc_id,
-                path: path.to_path_buf(),
-                title,
-                password: password.map(|s| s.to_string()),
-                reply: tx,
-            })
+            .send(build(tx))
             .map_err(|_| CoreError::Pdf("PDFium worker thread stopped".to_string()))?;
     }
     rx.recv()
-        .map_err(|_| CoreError::Pdf("PDFium worker dropped response".to_string()))?
+        .map_err(|_| CoreError::Pdf("PDFium worker dropped response".to_string()))
+}
+
+fn next_search_generation(doc_id: &str) -> Result<(u64, Arc<AtomicU64>), CoreError> {
+    let w = worker()?;
+    let mut map = w
+        .search_generations
+        .lock()
+        .map_err(|_| CoreError::Pdf("PDF search generation lock poisoned".to_string()))?;
+    let counter = map
+        .entry(doc_id.to_string())
+        .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+        .clone();
+    let generation = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    Ok((generation, counter))
+}
+
+pub fn open_pdf(
+    doc_id: String,
+    path: &Path,
+    title: String,
+    password: Option<&str>,
+) -> Result<OpenPdfResponse, CoreError> {
+    let path_buf = path.to_path_buf();
+    let password_owned = password.map(|s| s.to_string());
+    request_worker(|reply| PdfRequest::Open {
+        doc_id,
+        path: path_buf,
+        title,
+        password: password_owned,
+        reply,
+    })?
 }
 
 pub fn render_pdf_page(
@@ -459,24 +515,13 @@ pub fn render_pdf_page(
     page_index: usize,
     pixel_width: u32,
 ) -> Result<RenderedPdfPage, CoreError> {
-    let w = worker()?;
-    let (tx, rx) = mpsc::sync_channel(1);
-    {
-        let sender = w
-            .sender
-            .lock()
-            .map_err(|_| CoreError::Pdf("PDFium worker channel lock poisoned".to_string()))?;
-        sender
-            .send(PdfRequest::RenderPage {
-                doc_id: doc_id.to_string(),
-                page_index,
-                pixel_width,
-                reply: tx,
-            })
-            .map_err(|_| CoreError::Pdf("PDFium worker thread stopped".to_string()))?;
-    }
-    rx.recv()
-        .map_err(|_| CoreError::Pdf("PDFium worker dropped response".to_string()))?
+    let doc_id_owned = doc_id.to_string();
+    request_worker(|reply| PdfRequest::RenderPage {
+        doc_id: doc_id_owned,
+        page_index,
+        pixel_width,
+        reply,
+    })?
 }
 
 pub fn search_pdf(
@@ -484,40 +529,30 @@ pub fn search_pdf(
     query: &str,
     case_sensitive: bool,
 ) -> Result<Vec<PdfSearchMatch>, CoreError> {
-    let w = worker()?;
-    let (tx, rx) = mpsc::sync_channel(1);
-    {
-        let sender = w
-            .sender
-            .lock()
-            .map_err(|_| CoreError::Pdf("PDFium worker channel lock poisoned".to_string()))?;
-        sender
-            .send(PdfRequest::Search {
-                doc_id: doc_id.to_string(),
-                query: query.to_string(),
-                case_sensitive,
-                reply: tx,
-            })
-            .map_err(|_| CoreError::Pdf("PDFium worker thread stopped".to_string()))?;
-    }
-    rx.recv()
-        .map_err(|_| CoreError::Pdf("PDFium worker dropped response".to_string()))?
+    let (generation, latest_generation) = next_search_generation(doc_id)?;
+    let doc_id_owned = doc_id.to_string();
+    let query_owned = query.to_string();
+    request_worker(|reply| PdfRequest::Search {
+        doc_id: doc_id_owned,
+        query: query_owned,
+        case_sensitive,
+        generation,
+        latest_generation,
+        reply,
+    })?
 }
 
 pub fn close_pdf(doc_id: &str) {
-    let Ok(w) = worker() else {
-        return;
-    };
-    let (tx, rx) = mpsc::sync_channel(1);
-    if let Ok(sender) = w.sender.lock() {
-        if sender
-            .send(PdfRequest::Close {
-                doc_id: doc_id.to_string(),
-                reply: tx,
-            })
-            .is_ok()
-        {
-            let _ = rx.recv();
+    if let Ok(w) = worker() {
+        if let Ok(mut map) = w.search_generations.lock() {
+            if let Some(counter) = map.remove(doc_id) {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
+    let doc_id_owned = doc_id.to_string();
+    let _ = request_worker(|reply| PdfRequest::Close {
+        doc_id: doc_id_owned,
+        reply,
+    });
 }

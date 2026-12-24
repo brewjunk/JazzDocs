@@ -14,6 +14,7 @@
     reopenLastSession: boolean;
     splitPaneOpen: boolean;
     activeDocumentKind: DocumentKind | null;
+    canViewDocument: boolean;
     canPrint: boolean;
     tabs: TitlebarTab[];
     activeTabId: string | null;
@@ -48,6 +49,7 @@
     reopenLastSession,
     splitPaneOpen,
     activeDocumentKind,
+    canViewDocument,
     canPrint,
     tabs,
     activeTabId,
@@ -232,7 +234,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!canViewDocument}
             onclick={onFind}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -288,7 +290,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!canViewDocument}
             onclick={onZoomIn}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -298,7 +300,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!canViewDocument}
             onclick={onZoomOut}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -308,7 +310,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!canViewDocument}
             onclick={onResetZoom}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
