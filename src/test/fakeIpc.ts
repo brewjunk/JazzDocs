@@ -32,7 +32,20 @@ export interface FakeIpcOptions {
   pdfs?: Record<string, FakePdfFixture>;
   nextOpenPath?: string | null;
   nextSavePath?: string | null;
+  nextSavePdfPath?: string | null;
   isSecondaryWindow?: boolean;
+}
+
+export interface FakeMarkdownPdfExportCall {
+  content: string;
+  sourcePath: string | null;
+  outputPath: string;
+}
+
+export interface FakeMarkdownPrintCall {
+  content: string;
+  sourcePath: string | null;
+  title: string;
 }
 
 export interface FakePdfRenderCall {
@@ -51,11 +64,15 @@ export interface FakeIpcController {
   renderedPdfPages: FakePdfRenderCall[];
   closedPdfDocIds: string[];
   printedPdfDocIds: string[];
+  exportedMarkdownPdfs: FakeMarkdownPdfExportCall[];
+  printedMarkdownDocuments: FakeMarkdownPrintCall[];
+  lastSavePdfDefaultName: string | null;
   newWindowCalls: number;
   triggerFileDrop(paths: string[]): void;
   triggerExternalChange(path: string, content: string): void;
   setNextOpenPath(path: string | null): void;
   setNextSavePath(path: string | null): void;
+  setNextSavePdfPath(path: string | null): void;
   windowActions: Array<"minimize" | "toggleMaximize" | "close">;
 }
 
@@ -83,6 +100,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   let recent: RecentDocument[] = [...(options.initialRecent ?? [])];
   let nextOpenPath: string | null = options.nextOpenPath ?? null;
   let nextSavePath: string | null = options.nextSavePath ?? null;
+  let nextSavePdfPath: string | null = options.nextSavePdfPath ?? null;
   const isSecondary = options.isSecondaryWindow ?? false;
   const dropHandlers: Array<(paths: string[]) => void> = [];
   const externalChangeHandlers: Array<(change: ExternalMarkdownChange) => void> = [];
@@ -93,6 +111,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const renderedPdfPages: FakePdfRenderCall[] = [];
   const closedPdfDocIds: string[] = [];
   const printedPdfDocIds: string[] = [];
+  const exportedMarkdownPdfs: FakeMarkdownPdfExportCall[] = [];
+  const printedMarkdownDocuments: FakeMarkdownPrintCall[] = [];
   const windowActions: Array<"minimize" | "toggleMaximize" | "close"> = [];
 
   let nextPdfId = 1;
@@ -117,6 +137,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     renderedPdfPages,
     closedPdfDocIds,
     printedPdfDocIds,
+    exportedMarkdownPdfs,
+    printedMarkdownDocuments,
+    lastSavePdfDefaultName: null,
     newWindowCalls: 0,
     windowActions,
     triggerFileDrop(paths: string[]) {
@@ -131,6 +154,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     setNextSavePath(path: string | null) {
       nextSavePath = path;
+    },
+    setNextSavePdfPath(path: string | null) {
+      nextSavePdfPath = path;
     },
   };
 
@@ -314,11 +340,29 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       }
       printedPdfDocIds.push(docId);
     },
+    async exportMarkdownToPdf(
+      content: string,
+      sourcePath: string | null,
+      outputPath: string,
+    ): Promise<void> {
+      exportedMarkdownPdfs.push({ content, sourcePath, outputPath });
+    },
+    async printMarkdownDocument(
+      content: string,
+      sourcePath: string | null,
+      title: string,
+    ): Promise<void> {
+      printedMarkdownDocuments.push({ content, sourcePath, title });
+    },
     async pickOpenDocumentPath(): Promise<string | null> {
       return nextOpenPath;
     },
     async pickSaveMarkdownPath(_defaultFileName: string): Promise<string | null> {
       return nextSavePath;
+    },
+    async pickSavePdfPath(defaultFileName: string): Promise<string | null> {
+      controller.lastSavePdfDefaultName = defaultFileName;
+      return nextSavePdfPath;
     },
     async onFileDrop(handler: (paths: string[]) => void): Promise<() => void> {
       dropHandlers.push(handler);

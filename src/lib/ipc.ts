@@ -106,8 +106,19 @@ export interface JazzDocsIpc {
   ): Promise<PdfSearchMatch[]>;
   closePdfDocument(docId: string): Promise<void>;
   printPdfDocument(docId: string): Promise<void>;
+  exportMarkdownToPdf(
+    content: string,
+    sourcePath: string | null,
+    outputPath: string,
+  ): Promise<void>;
+  printMarkdownDocument(
+    content: string,
+    sourcePath: string | null,
+    title: string,
+  ): Promise<void>;
   pickOpenDocumentPath(): Promise<string | null>;
   pickSaveMarkdownPath(defaultFileName: string): Promise<string | null>;
+  pickSavePdfPath(defaultFileName: string): Promise<string | null>;
   onFileDrop(handler: (paths: string[]) => void): Promise<() => void>;
   openNewWindow(): Promise<void>;
   isSecondaryWindow(): boolean;

@@ -1,4 +1,5 @@
 use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
+use crate::markdown_pdf;
 use crate::pdf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -293,6 +294,41 @@ impl AppCore {
         self.desktop_adapter.print_document(&path)
     }
 
+    pub fn export_markdown_to_pdf(
+        &self,
+        content: &str,
+        source_path: Option<&Path>,
+        output_path: &Path,
+    ) -> Result<(), CoreError> {
+        ensure_pdf_extension(output_path)?;
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let pdf_bytes = markdown_pdf::render_markdown_to_pdf_bytes(content, source_path)?;
+        fs::write(output_path, pdf_bytes)?;
+        Ok(())
+    }
+
+    pub fn print_markdown_document(
+        &self,
+        content: &str,
+        source_path: Option<&Path>,
+        title: &str,
+    ) -> Result<(), CoreError> {
+        let print_dir = self.app_data_dir.join("print");
+        fs::create_dir_all(&print_dir)?;
+        let stem = sanitize_print_stem(title);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_pdf_path = print_dir.join(format!("{stem}-{nonce}.pdf"));
+        self.export_markdown_to_pdf(content, source_path, &temp_pdf_path)?;
+        self.desktop_adapter.print_document(&temp_pdf_path)
+    }
+
     pub fn save_markdown_document(
         &self,
         path: &Path,
@@ -457,5 +493,27 @@ fn normalize_path_key(path: &str) -> String {
         path.to_ascii_lowercase()
     } else {
         path.to_string()
+    }
+}
+
+fn sanitize_print_stem(title: &str) -> String {
+    let raw_stem = Path::new(title)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Document");
+    let cleaned: String = raw_stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "Document".to_string()
+    } else {
+        cleaned
     }
 }

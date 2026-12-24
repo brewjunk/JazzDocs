@@ -25,6 +25,7 @@
     onOpenDocument: () => void;
     onSave: () => void;
     onSaveAs: () => void;
+    onSaveAsPdf: () => void;
     onPrint: () => void;
     onCloseDocument: () => void;
     onToggleReopenLastSession: () => void;
@@ -60,6 +61,7 @@
     onOpenDocument,
     onSave,
     onSaveAs,
+    onSaveAsPdf,
     onPrint,
     onCloseDocument,
     onToggleReopenLastSession,
@@ -155,6 +157,15 @@
           >
             <span>Save As…</span>
             <span class="text-zinc-400">Ctrl+Shift+S</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!isMarkdownActive}
+            onclick={onSaveAsPdf}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Save as PDF…</span>
           </button>
           <button
             type="button"

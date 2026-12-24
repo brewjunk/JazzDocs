@@ -89,7 +89,8 @@
   );
 
   const canPrintActive = $derived(
-    activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null,
+    activeMarkdownTab !== null ||
+      (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
   );
 
   const titlebarTabs = $derived<TitlebarTab[]>(
@@ -106,6 +107,11 @@
 
   function isPdfPath(path: string): boolean {
     return path.toLowerCase().endsWith(".pdf");
+  }
+
+  function defaultPdfFileName(title: string): string {
+    const stripped = title.replace(/\.(md|markdown)$/i, "");
+    return `${stripped || "Document"}.pdf`;
   }
 
   function appendMarkdownTab(doc: MarkdownDocument): string {
@@ -364,8 +370,40 @@
     await saveMarkdownTab(activeMarkdownTab, targetPath);
   }
 
+  async function handleSaveAsPdf() {
+    openMenu = null;
+    if (!activeMarkdownTab) return;
+    const targetPath = await ipc.pickSavePdfPath(
+      defaultPdfFileName(activeMarkdownTab.title),
+    );
+    if (!targetPath) return;
+    try {
+      errorMessage = null;
+      await ipc.exportMarkdownToPdf(
+        activeMarkdownTab.content,
+        activeMarkdownTab.path,
+        targetPath,
+      );
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
   async function handlePrint() {
     openMenu = null;
+    if (activeMarkdownTab) {
+      try {
+        errorMessage = null;
+        await ipc.printMarkdownDocument(
+          activeMarkdownTab.content,
+          activeMarkdownTab.path,
+          activeMarkdownTab.title,
+        );
+      } catch (err) {
+        errorMessage = formatError(err);
+      }
+      return;
+    }
     if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
     try {
       errorMessage = null;
@@ -521,7 +559,7 @@
       } else {
         void handleSave();
       }
-    } else if (key === "p" && activePdfTab) {
+    } else if (key === "p" && (activePdfTab || activeMarkdownTab)) {
       event.preventDefault();
       if (canPrintActive) {
         void handlePrint();
@@ -684,6 +722,7 @@
     onOpenDocument={() => void handleOpenDocument()}
     onSave={() => void handleSave()}
     onSaveAs={() => void handleSaveAs()}
+    onSaveAsPdf={() => void handleSaveAsPdf()}
     onPrint={() => void handlePrint()}
     onCloseDocument={handleCloseDocument}
     onToggleReopenLastSession={() => void handleToggleReopenLastSession()}

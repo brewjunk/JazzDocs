@@ -139,7 +139,7 @@ describe("Start View & Markdown Document Authoring", () => {
 
     await editViaSplitPane(user, "Original text updated");
     await user.click(screen.getByRole("button", { name: "File" }));
-    await user.click(screen.getByRole("menuitem", { name: /Save As/i }));
+    await user.click(screen.getByRole("menuitem", { name: /^Save As…/i }));
 
     await waitFor(() => {
       expect(fake.savedFiles["C:/Docs/copy.md"]).toBe("Original text updated");
@@ -399,5 +399,95 @@ describe("External Markdown Document Reload", () => {
     expect(screen.queryByRole("button", { name: "Save As" })).not.toBeInTheDocument();
     expect(screen.getByText("branched.md")).toBeInTheDocument();
     expect(fake.unwatchedPaths).toContain("C:/Docs/conflict.md");
+  });
+});
+
+describe("Markdown Document PDF Export & Printing", () => {
+  it("exports an active Markdown Document via File -> Save as PDF even in Dark Mode", async () => {
+    const fake = createFakeIpc({
+      initialTheme: "dark",
+      files: {
+        "C:/Docs/guide.md": "# Guide\n\n- [x] Export to PDF",
+      },
+      nextOpenPath: "C:/Docs/guide.md",
+      nextSavePdfPath: "C:/Exports/guide.pdf",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // On Start View, Save as PDF is disabled
+    await user.click(screen.getByRole("button", { name: "File" }));
+    expect(
+      screen.getByRole("menuitem", { name: /Save as PDF/i }),
+    ).toBeDisabled();
+
+    // Open Markdown Document
+    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    const editor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent("Guide");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+    });
+
+    // Trigger File -> Save as PDF...
+    await user.click(screen.getByRole("button", { name: "File" }));
+    const savePdfItem = screen.getByRole("menuitem", { name: /Save as PDF/i });
+    expect(savePdfItem).toBeEnabled();
+    await user.click(savePdfItem);
+
+    await waitFor(() => {
+      expect(fake.exportedMarkdownPdfs).toEqual([
+        {
+          content: "# Guide\n\n- [x] Export to PDF",
+          sourcePath: "C:/Docs/guide.md",
+          outputPath: "C:/Exports/guide.pdf",
+        },
+      ]);
+    });
+    expect(fake.lastSavePdfDefaultName).toBe("guide.pdf");
+
+    // Cancelling the save dialog does not export
+    fake.setNextSavePdfPath(null);
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /Save as PDF/i }));
+    expect(fake.exportedMarkdownPdfs).toHaveLength(1);
+  });
+
+  it("prints an active Markdown Document via Ctrl+P and File -> Print", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/memo.md": "# Memo\n\nPrint-ready content.",
+      },
+      nextOpenPath: "C:/Docs/memo.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    // Ctrl+P prints active Markdown Document
+    await user.keyboard("{Control>}p{/Control}");
+    await waitFor(() => {
+      expect(fake.printedMarkdownDocuments).toEqual([
+        {
+          content: "# Memo\n\nPrint-ready content.",
+          sourcePath: "C:/Docs/memo.md",
+          title: "memo.md",
+        },
+      ]);
+    });
+
+    // File -> Print... is enabled and also triggers printing
+    await user.click(screen.getByRole("button", { name: "File" }));
+    const printItem = screen.getByRole("menuitem", { name: /Print/i });
+    expect(printItem).toBeEnabled();
+    await user.click(printItem);
+
+    await waitFor(() => {
+      expect(fake.printedMarkdownDocuments).toHaveLength(2);
+    });
   });
 });

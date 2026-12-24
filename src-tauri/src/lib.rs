@@ -1,5 +1,6 @@
 pub mod core;
 pub mod desktop;
+pub mod markdown_pdf;
 pub mod pdf;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -170,6 +171,36 @@ async fn print_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) -> Re
 }
 
 #[tauri::command]
+async fn export_markdown_to_pdf(
+    core: State<'_, Arc<AppCore>>,
+    content: String,
+    source_path: Option<String>,
+    output_path: String,
+) -> Result<(), String> {
+    run_blocking_core(core, "Markdown PDF export", move |core| {
+        let source = source_path.map(PathBuf::from);
+        core.export_markdown_to_pdf(&content, source.as_deref(), &PathBuf::from(output_path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn print_markdown_document(
+    core: State<'_, Arc<AppCore>>,
+    content: String,
+    source_path: Option<String>,
+    title: String,
+) -> Result<(), String> {
+    run_blocking_core(core, "Markdown print", move |core| {
+        let source = source_path.map(PathBuf::from);
+        core.print_markdown_document(&content, source.as_deref(), &title)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
@@ -222,6 +253,8 @@ pub fn run() {
             search_pdf_document,
             close_pdf_document,
             print_pdf_document,
+            export_markdown_to_pdf,
+            print_markdown_document,
             open_new_window,
         ])
         .run(tauri::generate_context!())

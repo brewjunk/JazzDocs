@@ -83,6 +83,28 @@ export function createTauriIpc(): JazzDocsIpc {
     printPdfDocument(docId: string) {
       return invoke<void>("print_pdf_document", { docId });
     },
+    exportMarkdownToPdf(
+      content: string,
+      sourcePath: string | null,
+      outputPath: string,
+    ) {
+      return invoke<void>("export_markdown_to_pdf", {
+        content,
+        sourcePath,
+        outputPath,
+      });
+    },
+    printMarkdownDocument(
+      content: string,
+      sourcePath: string | null,
+      title: string,
+    ) {
+      return invoke<void>("print_markdown_document", {
+        content,
+        sourcePath,
+        title,
+      });
+    },
     async pickOpenDocumentPath() {
       const selected = await open({
         multiple: false,
@@ -99,6 +121,13 @@ export function createTauriIpc(): JazzDocsIpc {
       const selected = await save({
         defaultPath: defaultFileName,
         filters: [{ name: "Markdown Document", extensions: ["md"] }],
+      });
+      return typeof selected === "string" ? selected : null;
+    },
+    async pickSavePdfPath(defaultFileName: string) {
+      const selected = await save({
+        defaultPath: defaultFileName,
+        filters: [{ name: "PDF Document", extensions: ["pdf"] }],
       });
       return typeof selected === "string" ? selected : null;
     },
