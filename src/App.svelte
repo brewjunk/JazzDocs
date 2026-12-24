@@ -34,6 +34,7 @@
     pages: PdfPageDimension[];
     bookmarks: PdfBookmarkItem[];
     bookmarksDirty: boolean;
+    bookmarksVersion: number;
     locked: boolean;
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
@@ -153,6 +154,7 @@
       pages: doc.pages,
       bookmarks: doc.bookmarks,
       bookmarksDirty: false,
+      bookmarksVersion: 0,
       locked: false,
       incorrectPassword: false,
       passwordAttemptSeq: 0,
@@ -175,6 +177,7 @@
       pages: [],
       bookmarks: [],
       bookmarksDirty: false,
+      bookmarksVersion: 0,
       locked: true,
       incorrectPassword,
       passwordAttemptSeq: 0,
@@ -375,15 +378,22 @@
   function handlePdfBookmarksChange(tab: PdfTab, next: PdfBookmarkItem[]) {
     tab.bookmarks = next;
     tab.bookmarksDirty = true;
+    tab.bookmarksVersion += 1;
   }
 
   async function savePdfTab(tab: PdfTab) {
     if (tab.locked || !tab.docId) return;
+    const versionAtSave = tab.bookmarksVersion;
     try {
       errorMessage = null;
       const saved = await ipc.savePdfBookmarks(tab.docId, tab.bookmarks);
-      tab.bookmarks = saved;
-      tab.bookmarksDirty = false;
+      if (
+        openTabs.some((t) => t.id === tab.id) &&
+        tab.bookmarksVersion === versionAtSave
+      ) {
+        tab.bookmarks = saved;
+        tab.bookmarksDirty = false;
+      }
     } catch (err) {
       errorMessage = formatError(err);
     }
@@ -400,6 +410,7 @@
       return;
     }
     if (activePdfTab && !activePdfTab.locked && activePdfTab.docId) {
+      pdfViewerRef?.commitPendingEdits();
       await savePdfTab(activePdfTab);
     }
   }

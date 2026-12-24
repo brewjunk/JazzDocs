@@ -474,5 +474,24 @@ describe("PDF Document Viewer — Bookmarks & Notes Drawer and Editable Outline"
     expect(saved.map((b) => b.title)).toEqual(["Introduction", "Key Diagram"]);
     expect(saved[1].pageIndex).toBe(2);
     expect(saved[1].yPt).not.toBeNull();
+
+    // No-op rename (blur without changing title) does not mark the document dirty
+    await user.click(screen.getByRole("button", { name: "Rename Introduction" }));
+    const noopInput = await screen.findByRole("textbox", { name: "Rename bookmark" });
+    await user.keyboard("{Enter}");
+    expect(noopInput).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+
+    // Pressing Ctrl+S while an inline rename is active commits the rename and saves it
+    await user.click(screen.getByRole("button", { name: "Rename Introduction" }));
+    const activeRename = await screen.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(activeRename);
+    await user.type(activeRename, "Overview");
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfBookmarks).toHaveLength(2);
+    });
+    expect(fake.savedPdfBookmarks[1].bookmarks[0].title).toBe("Overview");
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
   });
 });

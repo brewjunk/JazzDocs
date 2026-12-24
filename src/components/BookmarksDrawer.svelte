@@ -3,6 +3,7 @@
   import type { PdfBookmarkItem } from "../lib/ipc";
 
   interface Props {
+    docId: string | null;
     bookmarks: PdfBookmarkItem[];
     onNavigate: (bookmark: PdfBookmarkItem) => void;
     onAddBookmark: () => void;
@@ -13,6 +14,7 @@
   }
 
   let {
+    docId,
     bookmarks,
     onNavigate,
     onAddBookmark,
@@ -26,6 +28,20 @@
   let editingId = $state<string | null>(null);
   let editingTitle = $state("");
   let renameInputEl = $state<HTMLInputElement | null>(null);
+  let lastDocId: string | null = null;
+
+  $effect(() => {
+    if (docId !== lastDocId) {
+      lastDocId = docId;
+      collapsedIds = {};
+      editingId = null;
+      editingTitle = "";
+    }
+  });
+
+  export function commitPendingRename() {
+    commitRename();
+  }
 
   function toggleCollapse(id: string) {
     collapsedIds[id] = !collapsedIds[id];

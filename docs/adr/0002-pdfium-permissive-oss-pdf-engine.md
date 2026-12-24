@@ -1,6 +1,6 @@
 # PDFium as the Permissive Open-Source PDF Engine
 
-JazzDocs uses `PDFium` (Apache-2.0) in the Rust backend (via `pdfium-render`) to render **PDF Documents**, embed standard **Annotations** and **Bookmarks**, fill forms, perform page operations, and support practical in-place **PDF Content Edits**. Because JazzDocs requires strictly free, permissive open-source dependencies (MIT / Apache-2.0 / BSD), we intentionally scope content editing to in-place text-block edits with clean font fallback (plus inserted text/images and page manipulation) rather than attempting full Adobe Acrobat–style multi-paragraph layout reflow.
+JazzDocs uses `PDFium` (Apache-2.0) in the Rust backend (via `pdfium-render`) to render **PDF Documents**, read **Bookmarks**, embed standard **Annotations**, fill forms, perform page operations, and support practical in-place **PDF Content Edits**. Because PDFium's C API (`FPDFBookmark_*`) is read-only for PDF outline trees, JazzDocs pairs it with `lopdf` (MIT) to embed updated standard PDF `/Outlines` **Bookmarks** into `.pdf` files while staying strictly within free, permissive open-source dependencies (MIT / Apache-2.0 / BSD). We intentionally scope content editing to in-place text-block edits with clean font fallback (plus inserted text/images and page manipulation) rather than attempting full Adobe Acrobat–style multi-paragraph layout reflow.
 
 ## Considered Options
 

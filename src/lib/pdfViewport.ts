@@ -193,6 +193,61 @@ export function computeHiDpiPixelWidth(
   return Math.max(MIN_RENDER_WIDTH_PX, Math.min(MAX_RENDER_WIDTH_PX, quantized));
 }
 
+export function bookmarkDestinationToScrollTop(
+  layouts: PdfPageLayout[],
+  pages: PdfPageDimension[],
+  pageIndex: number | null,
+  yPt: number | null,
+): number | null {
+  if (pageIndex === null) return null;
+  const pageLayout = layouts[pageIndex];
+  const pageDim = pages[pageIndex];
+  if (!pageLayout || !pageDim) return null;
+
+  let offsetPx = 0;
+  if (yPt !== null && Number.isFinite(yPt) && pageDim.heightPt > 0) {
+    const fractionFromTop = Math.max(
+      0,
+      Math.min(1, (pageDim.heightPt - yPt) / pageDim.heightPt),
+    );
+    offsetPx = fractionFromTop * pageLayout.height;
+  }
+
+  return Math.max(0, Math.round(pageLayout.top + offsetPx));
+}
+
+export function scrollTopToBookmarkLocation(
+  layouts: PdfPageLayout[],
+  pages: PdfPageDimension[],
+  scrollTop: number,
+): { pageIndex: number; yPt: number | null } | null {
+  if (pages.length === 0 || layouts.length === 0) return null;
+  const probeY = scrollTop + 24;
+  let targetPageIndex = 0;
+  for (let i = 0; i < layouts.length; i += 1) {
+    const layout = layouts[i];
+    if (layout.top + layout.height >= probeY) {
+      targetPageIndex = i;
+      break;
+    }
+    targetPageIndex = i;
+  }
+
+  const pageLayout = layouts[targetPageIndex];
+  const pageDim = pages[targetPageIndex];
+  let yPt: number | null = null;
+  if (pageLayout && pageDim && pageLayout.height > 0) {
+    const offsetInPagePx = Math.max(
+      0,
+      Math.min(pageLayout.height, scrollTop - pageLayout.top),
+    );
+    const rawY = pageDim.heightPt * (1 - offsetInPagePx / pageLayout.height);
+    yPt = Math.round(rawY * 10) / 10;
+  }
+
+  return { pageIndex: targetPageIndex, yPt };
+}
+
 export class BoundedPageCache {
   private readonly maxEntries: number;
   private readonly entries = new Map<string, RenderedPdfPage>();

@@ -231,7 +231,7 @@ pub fn write_test_pdf_with_outlines(
     //   page_obj    = 4 + 2*i
     //   content_obj = 5 + 2*i
     // Optional encrypt_obj = 4 + 2*N
-    // Optional outlines root + outline item objects follow after encrypt_obj
+    // Optional outlines root + Bookmark objects follow after encrypt_obj
     let page_count = pages.len();
     let encrypt_obj_num = encryption.as_ref().map(|_| 4 + 2 * page_count);
     let next_obj_after_encrypt = 4 + 2 * page_count + usize::from(encrypt_obj_num.is_some());
@@ -412,7 +412,7 @@ pub fn write_test_pdf_with_outlines(
             .as_bytes(),
         );
 
-        // Outline item dicts
+        // Bookmark entry dicts
         for item in flat {
             offsets.push(pdf.len());
             let page_obj = 4 + 2 * item.spec.page_index;

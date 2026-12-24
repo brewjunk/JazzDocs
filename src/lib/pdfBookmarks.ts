@@ -21,14 +21,22 @@ export function renameBookmarkInTree(
 ): PdfBookmarkItem[] {
   const trimmed = newTitle.trim();
   if (!trimmed) return items;
-  return items.map((item) => {
+  let changed = false;
+  const next = items.map((item) => {
     if (item.id === id) {
+      if (item.title === trimmed) return item;
+      changed = true;
       return { ...item, title: trimmed };
     }
     if (item.children.length === 0) return item;
     const nextChildren = renameBookmarkInTree(item.children, id, trimmed);
-    return nextChildren === item.children ? item : { ...item, children: nextChildren };
+    if (nextChildren !== item.children) {
+      changed = true;
+      return { ...item, children: nextChildren };
+    }
+    return item;
   });
+  return changed ? next : items;
 }
 
 export function reorderBookmarkInTree(

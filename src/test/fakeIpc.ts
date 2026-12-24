@@ -12,6 +12,7 @@ import type {
   SessionState,
   Theme,
 } from "../lib/ipc";
+import { cloneBookmarkTree } from "../lib/pdfBookmarks";
 
 export interface FakePdfPage {
   widthPt?: number;
@@ -88,13 +89,6 @@ export interface FakeIpcController {
 // 1x1 opaque white PNG
 const WHITE_PNG_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
-
-function cloneBookmarks(items: PdfBookmarkItem[]): PdfBookmarkItem[] {
-  return items.map((item) => ({
-    ...item,
-    children: cloneBookmarks(item.children),
-  }));
-}
 
 function titleFromPath(path: string): string {
   const normalized = path.replaceAll("\\", "/");
@@ -286,7 +280,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
             widthPt: p.widthPt ?? 612,
             heightPt: p.heightPt ?? 792,
           })),
-          bookmarks: cloneBookmarks(fixture.bookmarks ?? []),
+          bookmarks: cloneBookmarkTree(fixture.bookmarks ?? []),
         },
       };
     },
@@ -357,14 +351,14 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
-      const persisted = cloneBookmarks(bookmarks);
+      const persisted = cloneBookmarkTree(bookmarks);
       entry.fixture.bookmarks = persisted;
       savedPdfBookmarks.push({
         docId,
         path: entry.path,
-        bookmarks: cloneBookmarks(persisted),
+        bookmarks: cloneBookmarkTree(persisted),
       });
-      return cloneBookmarks(persisted);
+      return cloneBookmarkTree(persisted);
     },
     async closePdfDocument(docId: string): Promise<void> {
       openPdfMap.delete(docId);

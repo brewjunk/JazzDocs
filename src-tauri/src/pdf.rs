@@ -207,6 +207,13 @@ fn extract_destination_y(dest: &PdfDestination<'_>) -> Option<f32> {
     }
 }
 
+fn extract_destination(dest: &PdfDestination<'_>) -> (Option<usize>, Option<f32>) {
+    (
+        dest.page_index().ok().map(|idx| idx as usize),
+        extract_destination_y(dest),
+    )
+}
+
 fn read_bookmark_siblings<'a>(
     first: Option<PdfBookmark<'a>>,
     visited: &mut HashSet<PdfBookmark<'a>>,
@@ -221,22 +228,13 @@ fn read_bookmark_siblings<'a>(
             *next_id += 1;
             let title = bm.title().unwrap_or_default();
             let (page_index, y_pt) = if let Some(d) = bm.destination() {
-                (
-                    d.page_index().ok().map(|idx| idx as usize),
-                    extract_destination_y(&d),
-                )
+                extract_destination(&d)
             } else if let Some(action) = bm.action() {
-                if let Some(d) = action
+                action
                     .as_local_destination_action()
                     .and_then(|local| local.destination().ok())
-                {
-                    (
-                        d.page_index().ok().map(|idx| idx as usize),
-                        extract_destination_y(&d),
-                    )
-                } else {
-                    (None, None)
-                }
+                    .map(|d| extract_destination(&d))
+                    .unwrap_or((None, None))
             } else {
                 (None, None)
             };
