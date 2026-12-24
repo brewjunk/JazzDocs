@@ -661,24 +661,30 @@
     activeViewport?.focusFind();
   }
 
+  function applyPdfHistoryStep(direction: "undo" | "redo") {
+    if (!activePdfTab || activePdfTab.locked) return;
+    pdfViewerRef?.commitPendingEdits();
+    const next =
+      direction === "undo"
+        ? activePdfTab.annotationHistory.undo(activePdfTab.annotations)
+        : activePdfTab.annotationHistory.redo(activePdfTab.annotations);
+    if (next) {
+      activePdfTab.annotations = next;
+      activePdfTab.annotationsDirty = !annotationsEqual(
+        next,
+        activePdfTab.savedAnnotations,
+      );
+      activePdfTab.annotationsVersion += 1;
+    }
+  }
+
   function handleUndo() {
     openMenu = null;
     if (activeMarkdownTab) {
       markdownEditorRef?.undo();
       return;
     }
-    if (activePdfTab && !activePdfTab.locked) {
-      pdfViewerRef?.commitPendingEdits();
-      const prev = activePdfTab.annotationHistory.undo(activePdfTab.annotations);
-      if (prev) {
-        activePdfTab.annotations = prev;
-        activePdfTab.annotationsDirty = !annotationsEqual(
-          prev,
-          activePdfTab.savedAnnotations,
-        );
-        activePdfTab.annotationsVersion += 1;
-      }
-    }
+    applyPdfHistoryStep("undo");
   }
 
   function handleRedo() {
@@ -687,18 +693,14 @@
       markdownEditorRef?.redo();
       return;
     }
-    if (activePdfTab && !activePdfTab.locked) {
-      pdfViewerRef?.commitPendingEdits();
-      const next = activePdfTab.annotationHistory.redo(activePdfTab.annotations);
-      if (next) {
-        activePdfTab.annotations = next;
-        activePdfTab.annotationsDirty = !annotationsEqual(
-          next,
-          activePdfTab.savedAnnotations,
-        );
-        activePdfTab.annotationsVersion += 1;
-      }
-    }
+    applyPdfHistoryStep("redo");
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    return (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement
+    );
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -724,12 +726,7 @@
         void handleSave();
       }
     } else if (key === "b" && canToggleBookmarks) {
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
-      ) {
-        return;
-      }
+      if (isEditableTarget(event.target)) return;
       event.preventDefault();
       handleToggleBookmarksDrawer();
     } else if (key === "p" && (activePdfTab || activeMarkdownTab)) {
@@ -769,21 +766,11 @@
       event.preventDefault();
       handleZoomOut();
     } else if (key === "a" && event.shiftKey && canAnnotatePdf) {
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
-      ) {
-        return;
-      }
+      if (isEditableTarget(event.target)) return;
       event.preventDefault();
       handleToggleAnnotationStrip();
     } else if (key === "z" && canUndoRedo) {
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
-      ) {
-        return;
-      }
+      if (isEditableTarget(event.target)) return;
       event.preventDefault();
       if (event.shiftKey) {
         handleRedo();
@@ -791,12 +778,7 @@
         handleUndo();
       }
     } else if (key === "y" && canUndoRedo) {
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
-      ) {
-        return;
-      }
+      if (isEditableTarget(event.target)) return;
       event.preventDefault();
       handleRedo();
     }

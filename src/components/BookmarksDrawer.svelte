@@ -14,7 +14,6 @@
     onDeleteBookmark: (id: string) => void;
     onNavigateAnnotation: (annotation: PdfAnnotation) => void;
     onUpdateAnnotationNote: (id: string, note: string) => void;
-    onRecolorAnnotation: (id: string, colorHex: string) => void;
     onDeleteAnnotation: (id: string) => void;
     onClose: () => void;
   }
@@ -30,7 +29,6 @@
     onDeleteBookmark,
     onNavigateAnnotation,
     onUpdateAnnotationNote,
-    onRecolorAnnotation: _onRecolorAnnotation,
     onDeleteAnnotation,
     onClose,
   }: Props = $props();

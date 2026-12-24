@@ -18,7 +18,9 @@
     DEFAULT_UNDERLINE_COLOR,
     extractSelectionFromPdfPages,
     HIGHLIGHT_PALETTE,
+    nextUniqueAnnotationId,
     NOTE_PIN_SIZE_NORM,
+    sameHexColor,
     type PdfTextSelectionResult,
   } from "../lib/pdfAnnotations";
   import {
@@ -138,7 +140,6 @@
   let lastDocId: string | null = null;
   let lastLockedPath: string | null = null;
   let nextUserBookmarkSeq = 1;
-  let nextUserAnnotationSeq = 1;
 
   const docLayout = $derived(computePageLayout(pages, zoom));
   const stageWidth = $derived(
@@ -376,7 +377,7 @@
     pendingSelection = null;
   }
 
-  function createMarkupAnnotation(
+  function createTextAnnotation(
     selection: PdfTextSelectionResult,
     kind: Exclude<PdfAnnotationKind, "note">,
     colorOverride?: string,
@@ -388,7 +389,7 @@
         : kind === "underline"
           ? DEFAULT_UNDERLINE_COLOR
           : DEFAULT_STRIKETHROUGH_COLOR);
-    const id = `ann-${nextUserAnnotationSeq++}`;
+    const id = nextUniqueAnnotationId(annotations);
     const created: PdfAnnotation = {
       id,
       kind,
@@ -409,7 +410,7 @@
       activeHighlightColor = colorHex;
     }
     if (pendingSelection) {
-      createMarkupAnnotation(pendingSelection, "highlight", activeHighlightColor);
+      createTextAnnotation(pendingSelection, "highlight", activeHighlightColor);
       return;
     }
     activeTool = activeTool === "highlight" ? "select" : "highlight";
@@ -418,10 +419,10 @@
   function handleSelectHighlightColor(colorHex: string) {
     activeHighlightColor = colorHex;
     if (pendingSelection) {
-      createMarkupAnnotation(pendingSelection, "highlight", colorHex);
+      createTextAnnotation(pendingSelection, "highlight", colorHex);
       return;
     }
-    if (selectedAnnotation?.kind === "highlight") {
+    if (selectedAnnotation && selectedAnnotation.kind !== "note") {
       handleRecolorAnnotation(selectedAnnotation.id, colorHex);
       return;
     }
@@ -430,7 +431,7 @@
 
   function handleSelectUnderline() {
     if (pendingSelection) {
-      createMarkupAnnotation(pendingSelection, "underline");
+      createTextAnnotation(pendingSelection, "underline");
       return;
     }
     activeTool = activeTool === "underline" ? "select" : "underline";
@@ -438,7 +439,7 @@
 
   function handleSelectStrikethrough() {
     if (pendingSelection) {
-      createMarkupAnnotation(pendingSelection, "strikethrough");
+      createTextAnnotation(pendingSelection, "strikethrough");
       return;
     }
     activeTool = activeTool === "strikethrough" ? "select" : "strikethrough";
@@ -467,6 +468,7 @@
       pageTextCache,
     );
     if (!extracted) {
+      pendingSelection = null;
       return;
     }
     onOpenAnnotationStrip();
@@ -475,7 +477,7 @@
       activeTool === "underline" ||
       activeTool === "strikethrough"
     ) {
-      createMarkupAnnotation(extracted, activeTool);
+      createTextAnnotation(extracted, activeTool);
     } else {
       pendingSelection = extracted;
     }
@@ -506,7 +508,7 @@
       );
     }
 
-    const id = `ann-${nextUserAnnotationSeq++}`;
+    const id = nextUniqueAnnotationId(annotations);
     const created: PdfAnnotation = {
       id,
       kind: "note",
@@ -560,7 +562,7 @@
 
   function handleRecolorAnnotation(id: string, colorHex: string) {
     const existing = annotations.find((a) => a.id === id);
-    if (!existing || existing.color.toUpperCase() === colorHex.toUpperCase()) {
+    if (!existing || sameHexColor(existing.color, colorHex)) {
       return;
     }
     onAnnotationsChange(
@@ -980,7 +982,6 @@
           onDeleteBookmark={handleDeleteBookmark}
           onNavigateAnnotation={handleNavigateAnnotation}
           onUpdateAnnotationNote={handleUpdateAnnotationNote}
-          onRecolorAnnotation={handleRecolorAnnotation}
           onDeleteAnnotation={handleDeleteAnnotation}
           onClose={onCloseBookmarksDrawer}
         />
@@ -1033,8 +1034,8 @@
                   <span
                     data-testid="pdf-text-span"
                     data-span-index={spanIdx}
-                    style={`left: ${span.rect.left * 100}%; top: ${span.rect.top * 100}%; width: ${span.rect.width * 100}%; height: ${span.rect.height * 100}%;`}
-                    class="absolute overflow-hidden whitespace-pre text-[11px] leading-none text-transparent selection:bg-blue-400/30"
+                    style={`left: ${span.rect.left * 100}%; top: ${span.rect.top * 100}%; width: ${span.rect.width * 100}%; height: ${span.rect.height * 100}%; font-size: ${Math.max(6, Math.round(span.rect.height * item.layout.height * 0.85))}px; line-height: 1;`}
+                    class="absolute overflow-hidden whitespace-pre text-transparent selection:bg-blue-400/30"
                   >{span.text}</span>
                 {/each}
               </div>
@@ -1156,7 +1157,7 @@
                     </p>
                   {/if}
 
-                  {#if selectedAnnotation.kind === "highlight"}
+                  {#if selectedAnnotation.kind !== "note"}
                     <div class="mt-2 flex items-center gap-1.5">
                       <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
                       {#each HIGHLIGHT_PALETTE as swatch (swatch.id)}
@@ -1169,7 +1170,7 @@
                           }
                           style={`background-color: ${swatch.hex};`}
                           class={`h-4 w-4 rounded-full ${
-                            selectedAnnotation.color.toUpperCase() === swatch.hex.toUpperCase()
+                            sameHexColor(selectedAnnotation.color, swatch.hex)
                               ? "ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
                               : "ring-1 ring-black/15"
                           }`}

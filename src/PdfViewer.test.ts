@@ -601,15 +601,16 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Markup & Dua
     await user.click(screen.getByRole("button", { name: "Save Note" }));
     expect(screen.getByTestId("highlight-note-badge")).toBeInTheDocument();
 
-    // 3. Create Underline on line 2 and Strikethrough on line 3
+    // 3. Create Underline on line 2 (and recolor it to Sky #A9C9E8) and Strikethrough on line 3
     selectTextSpan(spans[1]);
     await fireEvent.mouseUp(spans[1]);
     await user.click(screen.getByRole("button", { name: "Underline" }));
-    expect(
-      await screen.findByRole("button", {
-        name: /Underline: Second supporting line\./i,
-      }),
-    ).toBeInTheDocument();
+    const underlineEl = await screen.findByRole("button", {
+      name: /Underline: Second supporting line\./i,
+    });
+    expect(underlineEl).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Recolor Sky" }));
+    expect(underlineEl).toHaveAttribute("data-annotation-color", "#A9C9E8");
 
     selectTextSpan(spans[2]);
     await fireEvent.mouseUp(spans[2]);

@@ -14,6 +14,7 @@ import type {
   SessionState,
   Theme,
 } from "../lib/ipc";
+import { cloneAnnotations } from "../lib/pdfAnnotations";
 import { cloneBookmarkTree } from "../lib/pdfBookmarks";
 
 export interface FakePdfPage {
@@ -105,13 +106,6 @@ function titleFromPath(path: string): string {
   const normalized = path.replaceAll("\\", "/");
   const idx = normalized.lastIndexOf("/");
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
-}
-
-function cloneAnnotations(annotations: PdfAnnotation[]): PdfAnnotation[] {
-  return annotations.map((a) => ({
-    ...a,
-    rects: a.rects.map((r) => ({ ...r })),
-  }));
 }
 
 function defaultTextSpansForPage(page: FakePdfPage): PdfTextSpan[] {

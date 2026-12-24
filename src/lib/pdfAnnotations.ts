@@ -28,6 +28,27 @@ export const DEFAULT_NOTE_COLOR = "#F4D06F";
 export const NOTE_PIN_SIZE_NORM = 0.032;
 
 const MAX_HISTORY_STEPS = 100;
+const RECT_EPSILON = 1e-4;
+
+export function sameHexColor(a: string, b: string): boolean {
+  return a.trim().toUpperCase() === b.trim().toUpperCase();
+}
+
+export function nextUniqueAnnotationId(existing: PdfAnnotation[]): string {
+  const used = new Set(existing.map((a) => a.id));
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    let candidate = `ann-${crypto.randomUUID()}`;
+    while (used.has(candidate)) {
+      candidate = `ann-${crypto.randomUUID()}`;
+    }
+    return candidate;
+  }
+  let seq = existing.length + 1;
+  while (used.has(`ann-${seq}`)) {
+    seq += 1;
+  }
+  return `ann-${seq}`;
+}
 
 export function cloneAnnotations(annotations: PdfAnnotation[]): PdfAnnotation[] {
   return annotations.map((a) => ({
@@ -48,7 +69,7 @@ export function annotationsEqual(
       x.id !== y.id ||
       x.kind !== y.kind ||
       x.pageIndex !== y.pageIndex ||
-      x.color !== y.color ||
+      !sameHexColor(x.color, y.color) ||
       x.quotedText !== y.quotedText ||
       x.note !== y.note ||
       x.rects.length !== y.rects.length
@@ -59,10 +80,10 @@ export function annotationsEqual(
       const rx = x.rects[j];
       const ry = y.rects[j];
       if (
-        rx.left !== ry.left ||
-        rx.top !== ry.top ||
-        rx.width !== ry.width ||
-        rx.height !== ry.height
+        Math.abs(rx.left - ry.left) > RECT_EPSILON ||
+        Math.abs(rx.top - ry.top) > RECT_EPSILON ||
+        Math.abs(rx.width - ry.width) > RECT_EPSILON ||
+        Math.abs(rx.height - ry.height) > RECT_EPSILON
       ) {
         return false;
       }
@@ -97,14 +118,6 @@ export class PdfAnnotationHistory {
     return cloneAnnotations(next);
   }
 
-  canUndo(): boolean {
-    return this.undoStack.length > 0;
-  }
-
-  canRedo(): boolean {
-    return this.redoStack.length > 0;
-  }
-
   clear(): void {
     this.undoStack = [];
     this.redoStack = [];
@@ -122,12 +135,6 @@ export function annotationKindLabel(kind: PdfAnnotationKind): string {
     case "note":
       return "Note";
   }
-}
-
-export function colorNameForHex(hex: string): string {
-  const normalized = hex.trim().toUpperCase();
-  const match = HIGHLIGHT_PALETTE.find((s) => s.hex.toUpperCase() === normalized);
-  return match ? match.name : normalized;
 }
 
 export function annotationScrollTop(
@@ -154,10 +161,6 @@ function getSpanOffset(
 ): number {
   if (node === spanEl) {
     return offset === 0 ? 0 : (spanEl.textContent?.length ?? 0);
-  }
-  const textNode = spanEl.firstChild;
-  if (node === textNode) {
-    return offset;
   }
   return offset;
 }

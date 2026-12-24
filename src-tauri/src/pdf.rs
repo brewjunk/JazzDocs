@@ -11,6 +11,15 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 const MIN_RENDER_WIDTH_PX: u32 = 64;
 const MAX_RENDER_WIDTH_PX: u32 = 4096;
 const MAX_RENDER_HEIGHT_PX: u32 = 4096;
+const DEFAULT_ANNOTATION_COLOR: &str = "#F4D06F";
+
+#[derive(Debug, Clone, Copy)]
+struct PageBox {
+    origin_x: f64,
+    origin_y: f64,
+    width: f64,
+    height: f64,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -451,7 +460,7 @@ fn embed_bookmarks_in_pdf(path: &Path, bookmarks: &[PdfBookmarkItem]) -> Result<
     save_lopdf_atomically(&mut doc, path)
 }
 
-fn page_box_points(page: &PdfPage<'_>) -> (f32, f32, f32, f32) {
+fn page_box_points(page: &PdfPage<'_>) -> PageBox {
     let page_bounds = page
         .boundaries()
         .crop()
@@ -465,28 +474,26 @@ fn page_box_points(page: &PdfPage<'_>) -> (f32, f32, f32, f32) {
                 page.width(),
             )
         });
-    (
-        page_bounds.left().value,
-        page_bounds.bottom().value,
-        page_bounds.width().value,
-        page_bounds.height().value,
-    )
+    PageBox {
+        origin_x: f64::from(page_bounds.left().value),
+        origin_y: f64::from(page_bounds.bottom().value),
+        width: f64::from(page_bounds.width().value),
+        height: f64::from(page_bounds.height().value),
+    }
 }
 
-fn normalize_pdf_rect(
-    rect: PdfRect,
-    origin_x: f32,
-    origin_y: f32,
-    page_width: f32,
-    page_height: f32,
-) -> Option<PdfNormalizedRect> {
-    if page_width <= 0.0 || page_height <= 0.0 {
+fn normalize_pdf_rect(rect: PdfRect, page_box: PageBox) -> Option<PdfNormalizedRect> {
+    if page_box.width <= 0.0 || page_box.height <= 0.0 {
         return None;
     }
-    let left = ((rect.left().value - origin_x) / page_width).clamp(0.0, 1.0);
-    let right = ((rect.right().value - origin_x) / page_width).clamp(0.0, 1.0);
-    let top = (1.0 - ((rect.top().value - origin_y) / page_height)).clamp(0.0, 1.0);
-    let bottom = (1.0 - ((rect.bottom().value - origin_y) / page_height)).clamp(0.0, 1.0);
+    let left = ((f64::from(rect.left().value) - page_box.origin_x) / page_box.width)
+        .clamp(0.0, 1.0) as f32;
+    let right = ((f64::from(rect.right().value) - page_box.origin_x) / page_box.width)
+        .clamp(0.0, 1.0) as f32;
+    let top = (1.0 - ((f64::from(rect.top().value) - page_box.origin_y) / page_box.height))
+        .clamp(0.0, 1.0) as f32;
+    let bottom = (1.0 - ((f64::from(rect.bottom().value) - page_box.origin_y) / page_box.height))
+        .clamp(0.0, 1.0) as f32;
     let width = (right - left).max(0.0);
     let height = (bottom - top).max(0.0);
     if width > 0.0 && height > 0.0 {
@@ -506,22 +513,23 @@ fn format_hex_color(color: PdfColor) -> String {
 }
 
 fn parse_hex_color_rgb(hex: &str) -> (f64, f64, f64) {
-    let trimmed = hex.trim().trim_start_matches('#');
-    if trimmed.len() == 6 {
-        if let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&trimmed[0..2], 16),
-            u8::from_str_radix(&trimmed[2..4], 16),
-            u8::from_str_radix(&trimmed[4..6], 16),
-        ) {
-            return (
-                f64::from(r) / 255.0,
-                f64::from(g) / 255.0,
-                f64::from(b) / 255.0,
-            );
+    let parse_trimmed = |s: &str| -> Option<(f64, f64, f64)> {
+        let trimmed = s.trim().trim_start_matches('#');
+        if trimmed.len() != 6 {
+            return None;
         }
-    }
-    // Default muted amber (#F4D06F)
-    (244.0 / 255.0, 208.0 / 255.0, 111.0 / 255.0)
+        let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&trimmed[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&trimmed[4..6], 16).ok()?;
+        Some((
+            f64::from(r) / 255.0,
+            f64::from(g) / 255.0,
+            f64::from(b) / 255.0,
+        ))
+    };
+    parse_trimmed(hex)
+        .or_else(|| parse_trimmed(DEFAULT_ANNOTATION_COLOR))
+        .unwrap_or((1.0, 1.0, 0.0))
 }
 
 fn read_page_text_spans(
@@ -538,8 +546,8 @@ fn read_page_text_spans(
         .pages()
         .get(page_index as PdfPageIndex)
         .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
-    let (origin_x, origin_y, page_width, page_height) = page_box_points(&page);
-    if page_width <= 0.0 || page_height <= 0.0 {
+    let page_box = page_box_points(&page);
+    if page_box.width <= 0.0 || page_box.height <= 0.0 {
         return Ok(Vec::new());
     }
 
@@ -553,9 +561,7 @@ fn read_page_text_spans(
         if text.trim().is_empty() {
             continue;
         }
-        if let Some(rect) =
-            normalize_pdf_rect(segment.bounds(), origin_x, origin_y, page_width, page_height)
-        {
+        if let Some(rect) = normalize_pdf_rect(segment.bounds(), page_box) {
             spans.push(PdfTextSpan { text, rect });
         }
     }
@@ -570,8 +576,8 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
         let Ok(page) = doc.pages().get(page_index as PdfPageIndex) else {
             continue;
         };
-        let (origin_x, origin_y, page_width, page_height) = page_box_points(&page);
-        if page_width <= 0.0 || page_height <= 0.0 {
+        let page_box = page_box_points(&page);
+        if page_box.width <= 0.0 || page_box.height <= 0.0 {
             continue;
         }
 
@@ -589,18 +595,14 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
             let mut rects = Vec::new();
             if kind != PdfAnnotationKind::Note {
                 for qp in annot.attachment_points().iter() {
-                    if let Some(r) =
-                        normalize_pdf_rect(qp.to_rect(), origin_x, origin_y, page_width, page_height)
-                    {
+                    if let Some(r) = normalize_pdf_rect(qp.to_rect(), page_box) {
                         rects.push(r);
                     }
                 }
             }
             if rects.is_empty() {
                 if let Ok(bounds) = annot.bounds() {
-                    if let Some(r) =
-                        normalize_pdf_rect(bounds, origin_x, origin_y, page_width, page_height)
-                    {
+                    if let Some(r) = normalize_pdf_rect(bounds, page_box) {
                         rects.push(r);
                     }
                 }
@@ -613,7 +615,7 @@ fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
                 .stroke_color()
                 .or_else(|_| annot.fill_color())
                 .map(format_hex_color)
-                .unwrap_or_else(|_| "#F4D06F".to_string());
+                .unwrap_or_else(|_| DEFAULT_ANNOTATION_COLOR.to_string());
 
             let note = annot.contents().unwrap_or_default();
             let id = annot
@@ -659,7 +661,7 @@ fn lopdf_rect_from_dict(
     doc: &lopdf::Document,
     dict: &lopdf::Dictionary,
     key: &[u8],
-) -> Option<(f64, f64, f64, f64)> {
+) -> Option<PageBox> {
     let obj = dict.get(key).ok()?;
     let arr = match obj {
         lopdf::Object::Array(a) => a,
@@ -673,21 +675,21 @@ fn lopdf_rect_from_dict(
     let y1 = lopdf_object_to_f64(&arr[1])?;
     let x2 = lopdf_object_to_f64(&arr[2])?;
     let y2 = lopdf_object_to_f64(&arr[3])?;
-    let min_x = x1.min(x2);
-    let min_y = y1.min(y2);
     let width = (x2 - x1).abs();
     let height = (y2 - y1).abs();
     if width > 0.0 && height > 0.0 {
-        Some((min_x, min_y, width, height))
+        Some(PageBox {
+            origin_x: x1.min(x2),
+            origin_y: y1.min(y2),
+            width,
+            height,
+        })
     } else {
         None
     }
 }
 
-fn resolve_lopdf_page_box(
-    doc: &lopdf::Document,
-    page_id: lopdf::ObjectId,
-) -> (f64, f64, f64, f64) {
+fn resolve_lopdf_page_box(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> PageBox {
     let mut current = Some(page_id);
     let mut depth = 0;
     while let Some(obj_id) = current {
@@ -709,7 +711,12 @@ fn resolve_lopdf_page_box(
             .ok()
             .and_then(|o| o.as_reference().ok());
     }
-    (0.0, 0.0, 612.0, 792.0)
+    PageBox {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        width: 612.0,
+        height: 792.0,
+    }
 }
 
 fn is_managed_annotation_subtype(doc: &lopdf::Document, obj: &lopdf::Object) -> bool {
@@ -753,7 +760,7 @@ fn embed_annotations_in_pdf(
 
     for (&page_num, &page_id) in &pages {
         let page_index = (page_num - 1) as usize;
-        let (origin_x, origin_y, page_width, page_height) = resolve_lopdf_page_box(&doc, page_id);
+        let page_box = resolve_lopdf_page_box(&doc, page_id);
 
         // Preserve any non-managed annotations (e.g. Link, Widget, FreeText, Ink)
         let mut retained: Vec<lopdf::Object> = Vec::new();
@@ -801,10 +808,10 @@ fn embed_annotations_in_pdf(
                     let width = f64::from(r.width).clamp(0.0, 1.0 - left);
                     let height = f64::from(r.height).clamp(0.0, 1.0 - top);
 
-                    let llx = origin_x + left * page_width;
-                    let urx = origin_x + (left + width) * page_width;
-                    let ury = origin_y + (1.0 - top) * page_height;
-                    let lly = origin_y + (1.0 - (top + height)) * page_height;
+                    let llx = page_box.origin_x + left * page_box.width;
+                    let urx = page_box.origin_x + (left + width) * page_box.width;
+                    let ury = page_box.origin_y + (1.0 - top) * page_box.height;
+                    let lly = page_box.origin_y + (1.0 - (top + height)) * page_box.height;
 
                     min_llx = min_llx.min(llx);
                     min_lly = min_lly.min(lly);
@@ -995,24 +1002,8 @@ fn search_document_text(
             .get(page_index as PdfPageIndex)
             .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
 
-        let page_bounds = page
-            .boundaries()
-            .crop()
-            .or_else(|_| page.boundaries().media())
-            .map(|b| b.bounds)
-            .unwrap_or_else(|_| {
-                PdfRect::new(
-                    PdfPoints::ZERO,
-                    PdfPoints::ZERO,
-                    page.height(),
-                    page.width(),
-                )
-            });
-        let origin_x = page_bounds.left().value;
-        let origin_y = page_bounds.bottom().value;
-        let page_width = page_bounds.width().value;
-        let page_height = page_bounds.height().value;
-        if page_width <= 0.0 || page_height <= 0.0 {
+        let page_box = page_box_points(&page);
+        if page_box.width <= 0.0 || page_box.height <= 0.0 {
             continue;
         }
 
@@ -1028,20 +1019,8 @@ fn search_document_text(
             let mut rects = Vec::new();
             let mut matched_text = String::new();
             for segment in segments.iter() {
-                let b = segment.bounds();
-                let left = ((b.left().value - origin_x) / page_width).clamp(0.0, 1.0);
-                let right = ((b.right().value - origin_x) / page_width).clamp(0.0, 1.0);
-                let top = (1.0 - ((b.top().value - origin_y) / page_height)).clamp(0.0, 1.0);
-                let bottom = (1.0 - ((b.bottom().value - origin_y) / page_height)).clamp(0.0, 1.0);
-                let width = (right - left).max(0.0);
-                let height = (bottom - top).max(0.0);
-                if width > 0.0 && height > 0.0 {
-                    rects.push(PdfNormalizedRect {
-                        left,
-                        top,
-                        width,
-                        height,
-                    });
+                if let Some(rect) = normalize_pdf_rect(segment.bounds(), page_box) {
+                    rects.push(rect);
                 }
                 if !matched_text.is_empty() {
                     matched_text.push(' ');
@@ -1062,6 +1041,45 @@ fn search_document_text(
     }
 
     Ok(matches)
+}
+
+fn embed_and_reload<'a, T>(
+    open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
+    pdfium: &'a Pdfium,
+    doc_id: String,
+    label: &str,
+    embed_fn: impl FnOnce(&Path) -> Result<(), CoreError>,
+    read_fn: impl FnOnce(&PdfDocument<'a>) -> T,
+) -> Result<T, CoreError> {
+    let entry = open_docs
+        .remove(&doc_id)
+        .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
+    let path = entry.path;
+    let password = entry.password;
+    // Drop PDFium document handle first so Windows does not hold a file lock
+    drop(entry.doc);
+    let embed_result = embed_fn(&path);
+    match pdfium.load_pdf_from_file(&path, password.as_deref()) {
+        Ok(reloaded) => {
+            let refreshed = read_fn(&reloaded);
+            open_docs.insert(
+                doc_id,
+                OpenPdfEntry {
+                    doc: reloaded,
+                    path,
+                    password,
+                },
+            );
+            embed_result.map(|()| refreshed)
+        }
+        Err(reload_err) => match embed_result {
+            Err(embed_err) => Err(embed_err),
+            Ok(()) => Err(CoreError::Pdf(format!(
+                "Saved {label}, but failed to reload PDF Document '{}': {reload_err}",
+                path.display()
+            ))),
+        },
+    }
 }
 
 fn spawn_pdf_worker() -> Result<PdfWorker, String> {
@@ -1180,39 +1198,14 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         bookmarks,
                         reply,
                     } => {
-                        let res = match open_docs.remove(&doc_id) {
-                            Some(entry) => {
-                                let path = entry.path;
-                                let password = entry.password;
-                                // Drop PDFium document handle first so Windows does not hold a file lock
-                                drop(entry.doc);
-                                let embed_result = embed_bookmarks_in_pdf(&path, &bookmarks);
-                                match pdfium.load_pdf_from_file(&path, password.as_deref()) {
-                                    Ok(reloaded) => {
-                                        let refreshed = read_bookmarks(&reloaded);
-                                        open_docs.insert(
-                                            doc_id,
-                                            OpenPdfEntry {
-                                                doc: reloaded,
-                                                path,
-                                                password,
-                                            },
-                                        );
-                                        embed_result.map(|()| refreshed)
-                                    }
-                                    Err(reload_err) => match embed_result {
-                                        Err(embed_err) => Err(embed_err),
-                                        Ok(()) => Err(CoreError::Pdf(format!(
-                                            "Saved Bookmarks, but failed to reload PDF Document '{}': {reload_err}",
-                                            path.display()
-                                        ))),
-                                    },
-                                }
-                            }
-                            None => Err(CoreError::Pdf(format!(
-                                "PDF Document '{doc_id}' is not open"
-                            ))),
-                        };
+                        let res = embed_and_reload(
+                            &mut open_docs,
+                            &pdfium,
+                            doc_id,
+                            "Bookmarks",
+                            |path| embed_bookmarks_in_pdf(path, &bookmarks),
+                            read_bookmarks,
+                        );
                         let _ = reply.send(res);
                     }
                     PdfRequest::GetPageText {
@@ -1233,38 +1226,14 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         annotations,
                         reply,
                     } => {
-                        let res = match open_docs.remove(&doc_id) {
-                            Some(entry) => {
-                                let path = entry.path;
-                                let password = entry.password;
-                                drop(entry.doc);
-                                let embed_result = embed_annotations_in_pdf(&path, &annotations);
-                                match pdfium.load_pdf_from_file(&path, password.as_deref()) {
-                                    Ok(reloaded) => {
-                                        let refreshed = read_annotations(&reloaded);
-                                        open_docs.insert(
-                                            doc_id,
-                                            OpenPdfEntry {
-                                                doc: reloaded,
-                                                path,
-                                                password,
-                                            },
-                                        );
-                                        embed_result.map(|()| refreshed)
-                                    }
-                                    Err(reload_err) => match embed_result {
-                                        Err(embed_err) => Err(embed_err),
-                                        Ok(()) => Err(CoreError::Pdf(format!(
-                                            "Saved Annotations, but failed to reload PDF Document '{}': {reload_err}",
-                                            path.display()
-                                        ))),
-                                    },
-                                }
-                            }
-                            None => Err(CoreError::Pdf(format!(
-                                "PDF Document '{doc_id}' is not open"
-                            ))),
-                        };
+                        let res = embed_and_reload(
+                            &mut open_docs,
+                            &pdfium,
+                            doc_id,
+                            "Annotations",
+                            |path| embed_annotations_in_pdf(path, &annotations),
+                            read_annotations,
+                        );
                         let _ = reply.send(res);
                     }
                     PdfRequest::Close { doc_id, reply } => {

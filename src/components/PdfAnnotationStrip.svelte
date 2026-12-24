@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     HIGHLIGHT_PALETTE,
+    sameHexColor,
     type HighlightColorSwatch,
   } from "../lib/pdfAnnotations";
 
@@ -36,7 +37,14 @@
   }: Props = $props();
 
   function isSelectedSwatch(swatch: HighlightColorSwatch): boolean {
-    return swatch.hex.toUpperCase() === activeHighlightColor.toUpperCase();
+    return sameHexColor(swatch.hex, activeHighlightColor);
+  }
+
+  function toolButtonClass(active: boolean, extra = ""): string {
+    const stateClass = active
+      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+      : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800";
+    return `rounded px-2 py-1 font-medium transition-colors ${extra} ${stateClass}`;
   }
 </script>
 
@@ -50,11 +58,7 @@
     type="button"
     aria-pressed={activeTool === "highlight"}
     onclick={() => onSelectHighlight()}
-    class={`rounded px-2 py-1 font-medium transition-colors ${
-      activeTool === "highlight"
-        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-        : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-    }`}
+    class={toolButtonClass(activeTool === "highlight")}
   >
     Highlight
   </button>
@@ -87,11 +91,7 @@
     type="button"
     aria-pressed={activeTool === "underline"}
     onclick={onSelectUnderline}
-    class={`rounded px-2 py-1 font-medium underline underline-offset-2 transition-colors ${
-      activeTool === "underline"
-        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-        : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-    }`}
+    class={toolButtonClass(activeTool === "underline", "underline underline-offset-2")}
   >
     Underline
   </button>
@@ -100,11 +100,7 @@
     type="button"
     aria-pressed={activeTool === "strikethrough"}
     onclick={onSelectStrikethrough}
-    class={`rounded px-2 py-1 font-medium line-through transition-colors ${
-      activeTool === "strikethrough"
-        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-        : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-    }`}
+    class={toolButtonClass(activeTool === "strikethrough", "line-through")}
   >
     Strikethrough
   </button>
@@ -115,11 +111,7 @@
     type="button"
     aria-pressed={activeTool === "note"}
     onclick={onTogglePinNote}
-    class={`rounded px-2 py-1 font-medium transition-colors ${
-      activeTool === "note"
-        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-        : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-    }`}
+    class={toolButtonClass(activeTool === "note")}
   >
     Pin Note
   </button>
