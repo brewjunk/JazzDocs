@@ -1,12 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppPreferences,
+  ExternalMarkdownChange,
   JazzDocsIpc,
   MarkdownDocument,
   RecentDocument,
+  SessionState,
   Theme,
 } from "./ipc";
 
@@ -17,6 +20,15 @@ export function createTauriIpc(): JazzDocsIpc {
     },
     setTheme(theme: Theme) {
       return invoke<AppPreferences>("set_theme", { theme });
+    },
+    setReopenLastSession(enabled: boolean) {
+      return invoke<AppPreferences>("set_reopen_last_session", { enabled });
+    },
+    getSession() {
+      return invoke<SessionState>("get_session");
+    },
+    saveSession(openPaths: string[], activePath: string | null) {
+      return invoke<SessionState>("save_session", { openPaths, activePath });
     },
     listRecentDocuments() {
       return invoke<RecentDocument[]>("list_recent_documents");
@@ -29,6 +41,18 @@ export function createTauriIpc(): JazzDocsIpc {
     },
     saveMarkdownDocument(path: string, content: string) {
       return invoke<MarkdownDocument>("save_markdown_document", { path, content });
+    },
+    unwatchMarkdownDocument(path: string) {
+      return invoke<void>("unwatch_markdown_document", { path });
+    },
+    async onExternalMarkdownChange(handler: (change: ExternalMarkdownChange) => void) {
+      const unlisten = await listen<ExternalMarkdownChange>(
+        "markdown-external-change",
+        (event) => {
+          handler(event.payload);
+        },
+      );
+      return unlisten;
     },
     async pickOpenMarkdownPath() {
       const selected = await open({
@@ -52,6 +76,12 @@ export function createTauriIpc(): JazzDocsIpc {
         }
       });
       return unlisten;
+    },
+    openNewWindow() {
+      return invoke<void>("open_new_window");
+    },
+    isSecondaryWindow() {
+      return new URLSearchParams(window.location.search).get("newWindow") === "1";
     },
     async minimizeWindow() {
       await getCurrentWindow().minimize();

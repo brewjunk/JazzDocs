@@ -145,3 +145,213 @@ describe("Start View & Markdown Document Authoring", () => {
     expect(await screen.findByRole("button", { name: /dropped\.md/i })).toBeInTheDocument();
   });
 });
+
+describe("Inline Tabs", () => {
+  it("shows inline titlebar tabs with dirty indicators and close controls for 2+ Documents, and hides tabs when closing back to 1", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/alpha.md": "# Alpha",
+        "C:/Docs/beta.md": "# Beta",
+      },
+      nextOpenPath: "C:/Docs/alpha.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // Open first Document: no tablist, just clean filename
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    expect(editor).toHaveValue("# Alpha");
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(screen.getByText("alpha.md")).toBeInTheDocument();
+
+    // Make alpha.md dirty
+    await user.type(editor, " edited");
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+
+    // Open second Document: inline tablist appears with both tabs
+    fake.setNextOpenPath("C:/Docs/beta.md");
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("tablist")).toBeInTheDocument();
+    });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toHaveTextContent("alpha.md");
+    expect(tabs[0]).toHaveAttribute("aria-selected", "false");
+    expect(tabs[1]).toHaveTextContent("beta.md");
+    expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("textbox", { name: /Markdown Document editor/i })).toHaveValue("# Beta");
+    // alpha.md tab still shows dirty indicator
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+
+    // Switching back to alpha.md restores its edited content
+    await user.click(tabs[0]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("textbox", { name: /Markdown Document editor/i })).toHaveValue("# Alpha edited");
+
+    // Closing beta.md hides the tablist and shows only alpha.md filename
+    await user.click(screen.getByRole("button", { name: "Close beta.md" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("alpha.md")).toBeInTheDocument();
+    expect(fake.unwatchedPaths).toContain("C:/Docs/beta.md");
+  });
+});
+
+describe("New Windows & Session Startup Preference", () => {
+  it("opens an independent window via File -> New Window", async () => {
+    const fake = createFakeIpc();
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /New Window/i }));
+
+    expect(fake.newWindowCalls).toBe(1);
+  });
+
+  it("shows start view by default on startup, toggles Reopen Last Session, and reopens saved tabs when enabled", async () => {
+    const files = {
+      "C:/Docs/one.md": "# First",
+      "C:/Docs/two.md": "# Second",
+    };
+
+    // Default (reopenLastSession = false): shows start view even with a saved session
+    const firstRun = createFakeIpc({
+      initialReopenLastSession: false,
+      initialSession: {
+        openPaths: ["C:/Docs/one.md", "C:/Docs/two.md"],
+        activePath: "C:/Docs/two.md",
+      },
+      files,
+    });
+    const { unmount } = render(App, { props: { ipc: firstRun.ipc } });
+    const user = userEvent.setup();
+
+    expect(screen.getByRole("button", { name: "New Markdown" })).toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+
+    // Toggle menu setting on
+    await user.click(screen.getByRole("button", { name: "File" }));
+    const toggle = screen.getByRole("menuitemcheckbox", {
+      name: /Reopen Last Session on Startup/i,
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    await user.click(toggle);
+
+    await waitFor(() => {
+      expect(firstRun.reopenLastSessionChanges).toEqual([true]);
+    });
+
+    // Open a document and verify session is persisted
+    firstRun.setNextOpenPath("C:/Docs/one.md");
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await waitFor(() => {
+      expect(firstRun.sessionSaves.at(-1)).toEqual({
+        openPaths: ["C:/Docs/one.md"],
+        activePath: "C:/Docs/one.md",
+      });
+    });
+
+    unmount();
+
+    // Next normal startup with reopenLastSession = true reopens the saved session tabs
+    const secondRun = createFakeIpc({
+      initialReopenLastSession: true,
+      initialSession: {
+        openPaths: ["C:/Docs/one.md", "C:/Docs/two.md"],
+        activePath: "C:/Docs/two.md",
+      },
+      files,
+    });
+    render(App, { props: { ipc: secondRun.ipc } });
+
+    await waitFor(() => {
+      expect(screen.getByRole("tablist")).toBeInTheDocument();
+    });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toHaveTextContent("one.md");
+    expect(tabs[1]).toHaveTextContent("two.md");
+    expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("textbox", { name: /Markdown Document editor/i })).toHaveValue("# Second");
+  });
+});
+
+describe("External Markdown Document Reload", () => {
+  it("silently reloads a clean open Markdown Document when modified externally", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/live.md": "# Version 1" },
+      nextOpenPath: "C:/Docs/live.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    expect(editor).toHaveValue("# Version 1");
+
+    await waitFor(() => {
+      fake.triggerExternalChange("C:/Docs/live.md", "# Version 2");
+    });
+
+    await waitFor(() => {
+      expect(editor).toHaveValue("# Version 2");
+    });
+    expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("shows a non-blocking banner with Reload, Keep mine, and Save As when a dirty Markdown Document is modified externally", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/conflict.md": "# Original" },
+      nextOpenPath: "C:/Docs/conflict.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await user.type(editor, " local");
+    expect(editor).toHaveValue("# Original local");
+
+    // External change on dirty document shows banner with all 3 actions
+    fake.triggerExternalChange("C:/Docs/conflict.md", "# From Disk");
+    expect(await screen.findByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keep mine" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save As" })).toBeInTheDocument();
+    expect(editor).toHaveValue("# Original local");
+
+    // 1. Reload replaces content with disk version and clears banner + dirty state
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(editor).toHaveValue("# From Disk");
+    expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+
+    // 2. Keep mine dismisses banner while preserving local edits (still dirty)
+    await user.type(editor, " mine");
+    fake.triggerExternalChange("C:/Docs/conflict.md", "# Disk Again");
+    expect(await screen.findByRole("button", { name: "Keep mine" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep mine" }));
+    expect(screen.queryByRole("button", { name: "Keep mine" })).not.toBeInTheDocument();
+    expect(editor).toHaveValue("# From Disk mine");
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+
+    // 3. Save As saves local edits to a new path and clears banner
+    fake.setNextSavePath("C:/Docs/branched.md");
+    fake.triggerExternalChange("C:/Docs/conflict.md", "# Disk v3");
+    expect(await screen.findByRole("button", { name: "Save As" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save As" }));
+
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/branched.md"]).toBe("# From Disk mine");
+    });
+    expect(screen.queryByRole("button", { name: "Save As" })).not.toBeInTheDocument();
+    expect(screen.getByText("branched.md")).toBeInTheDocument();
+    expect(fake.unwatchedPaths).toContain("C:/Docs/conflict.md");
+  });
+});

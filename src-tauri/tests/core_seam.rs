@@ -92,3 +92,78 @@ fn saving_markdown_document_with_unsupported_extension_returns_error() {
     assert!(!txt_path.exists());
     assert!(core.list_recent_documents().expect("recent").is_empty());
 }
+
+#[test]
+fn reopen_last_session_defaults_to_false_and_persists_with_session_tabs() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+
+    let first_path = docs_dir.path().join("one.md");
+    let second_path = docs_dir.path().join("two.md");
+    fs::write(&first_path, "# One").expect("write one");
+    fs::write(&second_path, "# Two").expect("write two");
+
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    assert!(!core.get_preferences().expect("prefs").reopen_last_session);
+
+    let prefs = core
+        .set_reopen_last_session(true)
+        .expect("enable reopen_last_session");
+    assert!(prefs.reopen_last_session);
+
+    let first_str = first_path.to_string_lossy().to_string();
+    let second_str = second_path.to_string_lossy().to_string();
+    core.save_session(
+        vec![first_str.clone(), second_str.clone()],
+        Some(second_str.clone()),
+    )
+    .expect("save session");
+
+    // Simulate app restart with a fresh AppCore instance
+    let restarted = AppCore::new(data_dir.path().to_path_buf()).expect("reinit core");
+    assert!(
+        restarted
+            .get_preferences()
+            .expect("prefs after restart")
+            .reopen_last_session
+    );
+
+    let session = restarted.get_session().expect("get session after restart");
+    assert_eq!(session.open_paths, vec![first_str, second_str.clone()]);
+    assert_eq!(session.active_path, Some(second_str));
+}
+
+#[test]
+fn detects_external_markdown_changes_without_false_positives_on_self_save() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let doc_path = docs_dir.path().join("watched.md");
+    fs::write(&doc_path, "# Initial").expect("seed watched file");
+
+    core.open_markdown_document(&doc_path).expect("open doc");
+
+    // No external edits yet
+    assert!(core.poll_external_changes().is_empty());
+
+    // Saving through AppCore must not trigger an external change event
+    core.save_markdown_document(&doc_path, "# Saved Inside JazzDocs")
+        .expect("save doc");
+    assert!(core.poll_external_changes().is_empty());
+
+    // External modification on disk is detected once
+    fs::write(&doc_path, "# Modified Externally").expect("external write");
+    let changes = core.poll_external_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, doc_path.to_string_lossy().as_ref());
+    assert_eq!(changes[0].content, "# Modified Externally");
+
+    // Polling again without further edits reports nothing
+    assert!(core.poll_external_changes().is_empty());
+
+    // Unwatching stops further notifications
+    core.unwatch_markdown_document(&doc_path);
+    fs::write(&doc_path, "# After Unwatch").expect("write after unwatch");
+    assert!(core.poll_external_changes().is_empty());
+}

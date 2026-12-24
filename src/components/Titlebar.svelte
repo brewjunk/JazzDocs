@@ -1,19 +1,30 @@
 <script lang="ts">
-  import type { MarkdownDocument, Theme } from "../lib/ipc";
+  import type { Theme } from "../lib/ipc";
 
   export type MenuId = "file" | "edit" | "view" | "share" | null;
 
+  export interface TitlebarTab {
+    id: string;
+    title: string;
+    isDirty: boolean;
+  }
+
   interface Props {
     theme: Theme;
-    activeDocument: MarkdownDocument | null;
-    isDirty: boolean;
+    reopenLastSession: boolean;
+    tabs: TitlebarTab[];
+    activeTabId: string | null;
     openMenu: MenuId;
     onToggleMenu: (menu: Exclude<MenuId, null>) => void;
     onNewMarkdown: () => void;
+    onNewWindow: () => void;
     onOpenDocument: () => void;
     onSave: () => void;
     onSaveAs: () => void;
     onCloseDocument: () => void;
+    onToggleReopenLastSession: () => void;
+    onSelectTab: (id: string) => void;
+    onCloseTab: (id: string) => void;
     onToggleTheme: () => void;
     onMinimize: () => void;
     onToggleMaximize: () => void;
@@ -22,20 +33,27 @@
 
   let {
     theme,
-    activeDocument,
-    isDirty,
+    reopenLastSession,
+    tabs,
+    activeTabId,
     openMenu,
     onToggleMenu,
     onNewMarkdown,
+    onNewWindow,
     onOpenDocument,
     onSave,
     onSaveAs,
     onCloseDocument,
+    onToggleReopenLastSession,
+    onSelectTab,
+    onCloseTab,
     onToggleTheme,
     onMinimize,
     onToggleMaximize,
     onCloseWindow,
   }: Props = $props();
+
+  const activeTab = $derived(tabs.find((t) => t.id === activeTabId) ?? null);
 </script>
 
 <header
@@ -61,7 +79,7 @@
       {#if openMenu === "file"}
         <div
           role="menu"
-          class="absolute left-0 top-full mt-1 w-48 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+          class="absolute left-0 top-full mt-1 w-56 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
           <button
             type="button"
@@ -71,6 +89,15 @@
           >
             <span>New Markdown</span>
             <span class="text-zinc-400">Ctrl+N</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={onNewWindow}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>New Window</span>
+            <span class="text-zinc-400">Ctrl+Shift+N</span>
           </button>
           <button
             type="button"
@@ -85,7 +112,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeDocument}
+            disabled={!activeTab}
             onclick={onSave}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -95,14 +122,14 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeDocument}
+            disabled={!activeTab}
             onclick={onSaveAs}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <span>Save As…</span>
             <span class="text-zinc-400">Ctrl+Shift+S</span>
           </button>
-          {#if activeDocument}
+          {#if activeTab}
             <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
             <button
               type="button"
@@ -111,8 +138,22 @@
               class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <span>Close Document</span>
+              <span class="text-zinc-400">Ctrl+W</span>
             </button>
           {/if}
+          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={reopenLastSession}
+            onclick={onToggleReopenLastSession}
+            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Reopen Last Session on Startup</span>
+            <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+              {reopenLastSession ? "✓" : ""}
+            </span>
+          </button>
         </div>
       {/if}
     </div>
@@ -191,13 +232,56 @@
 
   <div
     data-tauri-drag-region
-    class="flex min-w-0 flex-1 items-center justify-center px-4 text-xs text-zinc-600 dark:text-zinc-400"
+    class="flex min-w-0 flex-1 items-center justify-center px-3 text-xs text-zinc-600 dark:text-zinc-400"
   >
-    {#if activeDocument}
+    {#if tabs.length >= 2}
+      <div
+        role="tablist"
+        aria-label="Open Documents"
+        tabindex="-1"
+        class="flex max-w-full items-center gap-1 overflow-x-auto"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.stopPropagation()}
+      >
+        {#each tabs as tab (tab.id)}
+          <div
+            class={`flex max-w-44 shrink-0 items-center rounded px-1.5 py-0.5 transition-colors ${
+              tab.id === activeTabId
+                ? "bg-white text-zinc-900 shadow-xs ring-1 ring-zinc-200 dark:bg-zinc-800 dark:text-zinc-100 dark:ring-zinc-700"
+                : "text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800/60"
+            }`}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab.id === activeTabId}
+              onclick={() => onSelectTab(tab.id)}
+              class="flex min-w-0 items-center truncate px-1 py-0.5 text-left font-medium"
+            >
+              <span class="truncate">{tab.title}</span>
+              {#if tab.isDirty}
+                <span aria-label="Unsaved changes" class="ml-1 shrink-0 text-amber-500">●</span>
+              {/if}
+            </button>
+            <button
+              type="button"
+              aria-label={`Close ${tab.title}`}
+              onclick={(e) => {
+                e.stopPropagation();
+                onCloseTab(tab.id);
+              }}
+              class="ml-0.5 rounded px-1 py-0.5 text-[10px] leading-none text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+            >
+              &#x2715;
+            </button>
+          </div>
+        {/each}
+      </div>
+    {:else if activeTab}
       <span class="pointer-events-none truncate font-medium text-zinc-800 dark:text-zinc-200">
-        {activeDocument.title}
+        {activeTab.title}
       </span>
-      {#if isDirty}
+      {#if activeTab.isDirty}
         <span aria-label="Unsaved changes" class="pointer-events-none ml-1.5 text-amber-500">●</span>
       {/if}
     {:else}

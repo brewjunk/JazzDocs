@@ -1,7 +1,9 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use thiserror::Error;
 
 const MAX_RECENT_DOCUMENTS: usize = 10;
@@ -25,8 +27,21 @@ pub enum Theme {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
+    #[serde(default)]
     pub theme: Theme,
+    #[serde(default)]
+    pub reopen_last_session: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionState {
+    #[serde(default)]
+    pub open_paths: Vec<String>,
+    #[serde(default)]
+    pub active_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,14 +64,31 @@ pub struct MarkdownDocument {
     pub content: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalMarkdownChange {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone)]
+struct WatchedMarkdown {
+    path: PathBuf,
+    path_str: String,
+    last_known_content: String,
+}
+
 pub struct AppCore {
     app_data_dir: PathBuf,
+    watched_markdown: Mutex<HashMap<String, WatchedMarkdown>>,
 }
 
 impl AppCore {
     pub fn new(app_data_dir: PathBuf) -> Result<Self, CoreError> {
         fs::create_dir_all(&app_data_dir)?;
-        Ok(Self { app_data_dir })
+        Ok(Self {
+            app_data_dir,
+            watched_markdown: Mutex::new(HashMap::new()),
+        })
     }
 
     fn preferences_path(&self) -> PathBuf {
@@ -65,6 +97,10 @@ impl AppCore {
 
     fn recent_documents_path(&self) -> PathBuf {
         self.app_data_dir.join("recent_documents.json")
+    }
+
+    fn session_path(&self) -> PathBuf {
+        self.app_data_dir.join("session.json")
     }
 
     fn read_json_or_default<T: DeserializeOwned + Default>(
@@ -93,6 +129,30 @@ impl AppCore {
         prefs.theme = theme;
         self.write_json(&self.preferences_path(), &prefs)?;
         Ok(prefs)
+    }
+
+    pub fn set_reopen_last_session(&self, enabled: bool) -> Result<AppPreferences, CoreError> {
+        let mut prefs = self.get_preferences()?;
+        prefs.reopen_last_session = enabled;
+        self.write_json(&self.preferences_path(), &prefs)?;
+        Ok(prefs)
+    }
+
+    pub fn get_session(&self) -> Result<SessionState, CoreError> {
+        self.read_json_or_default(&self.session_path())
+    }
+
+    pub fn save_session(
+        &self,
+        open_paths: Vec<String>,
+        active_path: Option<String>,
+    ) -> Result<SessionState, CoreError> {
+        let session = SessionState {
+            open_paths,
+            active_path,
+        };
+        self.write_json(&self.session_path(), &session)?;
+        Ok(session)
     }
 
     pub fn list_recent_documents(&self) -> Result<Vec<RecentDocument>, CoreError> {
@@ -128,6 +188,7 @@ impl AppCore {
         ensure_markdown_extension(path)?;
         let content = fs::read_to_string(path)?;
         self.record_recent_document(path, DocumentKind::Markdown)?;
+        self.track_watched_markdown(path, &content);
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
             title: document_title(path),
@@ -148,11 +209,68 @@ impl AppCore {
         }
         fs::write(path, content)?;
         self.record_recent_document(path, DocumentKind::Markdown)?;
+        self.track_watched_markdown(path, content);
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
             title: document_title(path),
             content: content.to_string(),
         })
+    }
+
+    fn track_watched_markdown(&self, path: &Path, content: &str) {
+        let path_str = path.to_string_lossy().to_string();
+        let key = normalize_path_key(&path_str);
+        if let Ok(mut watched) = self.watched_markdown.lock() {
+            watched.insert(
+                key,
+                WatchedMarkdown {
+                    path: path.to_path_buf(),
+                    path_str,
+                    last_known_content: content.to_string(),
+                },
+            );
+        }
+    }
+
+    pub fn unwatch_markdown_document(&self, path: &Path) {
+        let key = normalize_path_key(&path.to_string_lossy());
+        if let Ok(mut watched) = self.watched_markdown.lock() {
+            watched.remove(&key);
+        }
+    }
+
+    pub fn poll_external_changes(&self) -> Vec<ExternalMarkdownChange> {
+        let snapshot: Vec<(String, PathBuf, String)> = match self.watched_markdown.lock() {
+            Ok(watched) => watched
+                .iter()
+                .map(|(k, v)| (k.clone(), v.path.clone(), v.last_known_content.clone()))
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
+
+        let mut changes = Vec::new();
+        for (key, path, prev_content) in snapshot {
+            let Ok(disk_content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if disk_content == prev_content {
+                continue;
+            }
+            if let Ok(mut watched) = self.watched_markdown.lock() {
+                if let Some(entry) = watched.get_mut(&key) {
+                    if entry.last_known_content == prev_content
+                        && entry.last_known_content != disk_content
+                    {
+                        entry.last_known_content = disk_content.clone();
+                        changes.push(ExternalMarkdownChange {
+                            path: entry.path_str.clone(),
+                            content: disk_content,
+                        });
+                    }
+                }
+            }
+        }
+        changes
     }
 }
 
@@ -181,5 +299,13 @@ fn paths_equal(a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     } else {
         a == b
+    }
+}
+
+fn normalize_path_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_ascii_lowercase()
+    } else {
+        path.to_string()
     }
 }
