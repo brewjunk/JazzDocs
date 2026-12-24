@@ -315,3 +315,164 @@ describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () =
     expect(await screen.findByRole("img", { name: /Page 1 of 2/i })).toBeInTheDocument();
   });
 });
+
+describe("PDF Document Viewer — Bookmarks & Notes Drawer and Editable Outline", () => {
+  it("keeps the Bookmarks & Notes drawer closed by default, toggles via View menu and Ctrl+B, and navigates on click", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/guide.pdf": {
+          pages: makePages(5),
+          bookmarks: [
+            {
+              id: "bm-1",
+              title: "Chapter 1",
+              pageIndex: 0,
+              yPt: 720,
+              children: [
+                {
+                  id: "bm-2",
+                  title: "Section 1.1",
+                  pageIndex: 1,
+                  yPt: 400,
+                  children: [],
+                },
+              ],
+            },
+            {
+              id: "bm-3",
+              title: "Chapter 2",
+              pageIndex: 3,
+              yPt: 720,
+              children: [],
+            },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/guide.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("img", { name: /Page 1 of 5/i });
+
+    // Closed by default for clean reading mode
+    expect(screen.queryByTestId("pdf-bookmarks-drawer")).not.toBeInTheDocument();
+
+    // Toggle open via View -> Bookmarks & Notes
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Bookmarks & Notes/i }),
+    );
+    const drawer = await screen.findByTestId("pdf-bookmarks-drawer");
+    expect(drawer).toBeInTheDocument();
+
+    // Renders full outline hierarchy
+    expect(screen.getByRole("button", { name: /^Chapter 1\b/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Section 1\.1\b/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Chapter 2\b/i })).toBeInTheDocument();
+
+    // Clicking Chapter 2 navigates to page 4 (index 3)
+    const scrollContainer = screen.getByTestId("pdf-scroll-container");
+    await user.click(screen.getByRole("button", { name: /^Chapter 2\b/i }));
+    await waitFor(() => {
+      expect(scrollContainer.scrollTop).toBeGreaterThan(2500);
+      expect(fake.renderedPdfPages.some((r) => r.pageIndex === 3)).toBe(true);
+    });
+
+    // Clicking Section 1.1 navigates to page 2 (index 1) around y=400pt (mid-page)
+    await user.click(screen.getByRole("button", { name: /^Section 1\.1\b/i }));
+    await waitFor(() => {
+      expect(scrollContainer.scrollTop).toBeGreaterThan(1300);
+      expect(scrollContainer.scrollTop).toBeLessThan(2000);
+    });
+
+    // Collapsing Chapter 1 hides its child Section 1.1; expanding restores it
+    await user.click(screen.getByRole("button", { name: /Collapse Chapter 1/i }));
+    expect(screen.queryByRole("button", { name: /^Section 1\.1\b/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Expand Chapter 1/i }));
+    expect(screen.getByRole("button", { name: /^Section 1\.1\b/i })).toBeInTheDocument();
+
+    // Ctrl+B toggles drawer closed and back open
+    await user.keyboard("{Control>}b{/Control}");
+    expect(screen.queryByTestId("pdf-bookmarks-drawer")).not.toBeInTheDocument();
+    await user.keyboard("{Control>}b{/Control}");
+    expect(await screen.findByTestId("pdf-bookmarks-drawer")).toBeInTheDocument();
+  });
+
+  it("supports adding, renaming, reordering, and deleting Bookmarks and embeds them on Ctrl+S", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/book.pdf": {
+          pages: makePages(4),
+          bookmarks: [
+            {
+              id: "bm-1",
+              title: "Introduction",
+              pageIndex: 0,
+              yPt: 720,
+              children: [],
+            },
+            {
+              id: "bm-2",
+              title: "Conclusion",
+              pageIndex: 3,
+              yPt: 700,
+              children: [],
+            },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/book.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("img", { name: /Page 1 of 4/i });
+
+    // Open drawer with Ctrl+B
+    await user.keyboard("{Control>}b{/Control}");
+    await screen.findByTestId("pdf-bookmarks-drawer");
+
+    // Scroll to page 3 (index 2: top = 24 + 2 * (1056 + 16) = 2168)
+    const scrollContainer = screen.getByTestId("pdf-scroll-container");
+    scrollContainer.scrollTop = 2200;
+    await fireEvent.scroll(scrollContainer);
+
+    // Add Bookmark for current page/position
+    await user.click(screen.getByRole("button", { name: /Add Bookmark/i }));
+    expect(await screen.findByRole("button", { name: /^Page 3\b/i })).toBeInTheDocument();
+
+    // Dirty indicator appears on the PDF Document title
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+
+    // Rename the newly added Bookmark to "Key Diagram"
+    await user.click(screen.getByRole("button", { name: "Rename Page 3" }));
+    const renameInput = await screen.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(renameInput);
+    await user.type(renameInput, "Key Diagram{Enter}");
+    expect(await screen.findByRole("button", { name: /^Key Diagram\b/i })).toBeInTheDocument();
+
+    // Reorder: move "Key Diagram" up above "Conclusion"
+    await user.click(screen.getByRole("button", { name: "Move Key Diagram up" }));
+
+    // Delete "Conclusion"
+    await user.click(screen.getByRole("button", { name: "Delete Conclusion" }));
+    expect(screen.queryByRole("button", { name: /^Conclusion\b/i })).not.toBeInTheDocument();
+
+    // Save with Ctrl+S embeds updated Bookmarks and clears dirty indicator
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfBookmarks).toHaveLength(1);
+    });
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+
+    const saved = fake.savedPdfBookmarks[0].bookmarks;
+    expect(saved.map((b) => b.title)).toEqual(["Introduction", "Key Diagram"]);
+    expect(saved[1].pageIndex).toBe(2);
+    expect(saved[1].yPt).not.toBeNull();
+  });
+});

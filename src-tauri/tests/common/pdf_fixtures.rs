@@ -174,8 +174,32 @@ impl PageSpec {
     }
 }
 
+pub struct OutlineSpec {
+    pub title: String,
+    pub page_index: usize,
+    pub y_pt: Option<f32>,
+    pub children: Vec<OutlineSpec>,
+}
+
 /// Writes a valid PDF 1.4 file with Helvetica text streams and optional RC4-40 user password.
 pub fn write_test_pdf(path: &Path, pages: &[PageSpec], user_password: Option<&str>) {
+    write_test_pdf_with_outlines(path, pages, &[], user_password);
+}
+
+fn count_outline_nodes(nodes: &[OutlineSpec]) -> usize {
+    nodes
+        .iter()
+        .map(|n| 1 + count_outline_nodes(&n.children))
+        .sum()
+}
+
+/// Writes a valid PDF 1.4 file with optional standard PDF `/Outlines` tree and optional RC4-40 user password.
+pub fn write_test_pdf_with_outlines(
+    path: &Path,
+    pages: &[PageSpec],
+    outlines: &[OutlineSpec],
+    user_password: Option<&str>,
+) {
     assert!(!pages.is_empty(), "PDF must have at least one page");
 
     let doc_id: [u8; 16] = *b"JAZZDOCS_TEST_ID";
@@ -207,9 +231,18 @@ pub fn write_test_pdf(path: &Path, pages: &[PageSpec], user_password: Option<&st
     //   page_obj    = 4 + 2*i
     //   content_obj = 5 + 2*i
     // Optional encrypt_obj = 4 + 2*N
+    // Optional outlines root + outline item objects follow after encrypt_obj
     let page_count = pages.len();
     let encrypt_obj_num = encryption.as_ref().map(|_| 4 + 2 * page_count);
-    let total_objects = 3 + 2 * page_count + usize::from(encrypt_obj_num.is_some());
+    let next_obj_after_encrypt = 4 + 2 * page_count + usize::from(encrypt_obj_num.is_some());
+    let outlines_root_num = if outlines.is_empty() {
+        None
+    } else {
+        Some(next_obj_after_encrypt)
+    };
+    let outline_node_count = count_outline_nodes(outlines);
+    let total_objects =
+        next_obj_after_encrypt - 1 + if outlines.is_empty() { 0 } else { 1 + outline_node_count };
 
     let mut pdf = Vec::<u8>::new();
     pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -219,7 +252,14 @@ pub fn write_test_pdf(path: &Path, pages: &[PageSpec], user_password: Option<&st
 
     // Obj 1: Catalog
     offsets.push(pdf.len());
-    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    if let Some(root_num) = outlines_root_num {
+        pdf.extend_from_slice(
+            format!("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines {root_num} 0 R >>\nendobj\n")
+                .as_bytes(),
+        );
+    } else {
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    }
 
     // Obj 2: Pages
     offsets.push(pdf.len());
@@ -293,6 +333,114 @@ pub fn write_test_pdf(path: &Path, pages: &[PageSpec], user_password: Option<&st
             )
             .as_bytes(),
         );
+    }
+
+    if let Some(root_num) = outlines_root_num {
+        struct FlatOutline<'a> {
+            obj_num: usize,
+            parent_num: usize,
+            prev_num: Option<usize>,
+            next_num: Option<usize>,
+            first_child: Option<usize>,
+            last_child: Option<usize>,
+            visible_descendants: usize,
+            spec: &'a OutlineSpec,
+        }
+
+        fn assign_ids<'a>(
+            nodes: &'a [OutlineSpec],
+            parent_num: usize,
+            next_id: &mut usize,
+            out: &mut Vec<FlatOutline<'a>>,
+        ) -> (Option<usize>, Option<usize>, usize) {
+            if nodes.is_empty() {
+                return (None, None, 0);
+            }
+            let mut sibling_indices: Vec<usize> = Vec::with_capacity(nodes.len());
+            let mut total_visible = 0;
+
+            for spec in nodes {
+                let obj_num = *next_id;
+                *next_id += 1;
+                let idx = out.len();
+                out.push(FlatOutline {
+                    obj_num,
+                    parent_num,
+                    prev_num: None,
+                    next_num: None,
+                    first_child: None,
+                    last_child: None,
+                    visible_descendants: 0,
+                    spec,
+                });
+                sibling_indices.push(idx);
+                let (fc, lc, desc_count) = assign_ids(&spec.children, obj_num, next_id, out);
+                out[idx].first_child = fc;
+                out[idx].last_child = lc;
+                out[idx].visible_descendants = desc_count;
+                total_visible += 1 + desc_count;
+            }
+
+            for pos in 0..sibling_indices.len() {
+                let cur = sibling_indices[pos];
+                if pos > 0 {
+                    out[cur].prev_num = Some(out[sibling_indices[pos - 1]].obj_num);
+                }
+                if pos + 1 < sibling_indices.len() {
+                    out[cur].next_num = Some(out[sibling_indices[pos + 1]].obj_num);
+                }
+            }
+
+            let first = Some(out[sibling_indices[0]].obj_num);
+            let last = Some(out[*sibling_indices.last().unwrap()].obj_num);
+            (first, last, total_visible)
+        }
+
+        let mut next_id = root_num + 1;
+        let mut flat = Vec::with_capacity(outline_node_count);
+        let (first_root, last_root, total_visible) =
+            assign_ids(outlines, root_num, &mut next_id, &mut flat);
+
+        // Outlines root dict
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{root_num} 0 obj\n<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {total_visible} >>\nendobj\n",
+                first_root.unwrap(),
+                last_root.unwrap()
+            )
+            .as_bytes(),
+        );
+
+        // Outline item dicts
+        for item in flat {
+            offsets.push(pdf.len());
+            let page_obj = 4 + 2 * item.spec.page_index;
+            let y_token = match item.spec.y_pt {
+                Some(y) => format!("{y:.2}"),
+                None => "null".to_string(),
+            };
+            let title_escaped = escape_pdf_literal(&item.spec.title);
+            let mut dict = format!(
+                "<< /Title ({title_escaped}) /Parent {} 0 R /Dest [{page_obj} 0 R /XYZ null {y_token} null]",
+                item.parent_num
+            );
+            if let Some(prev) = item.prev_num {
+                let _ = write!(&mut dict, " /Prev {prev} 0 R");
+            }
+            if let Some(next) = item.next_num {
+                let _ = write!(&mut dict, " /Next {next} 0 R");
+            }
+            if let (Some(fc), Some(lc)) = (item.first_child, item.last_child) {
+                let _ = write!(
+                    &mut dict,
+                    " /First {fc} 0 R /Last {lc} 0 R /Count {}",
+                    item.visible_descendants
+                );
+            }
+            dict.push_str(" >>");
+            pdf.extend_from_slice(format!("{} 0 obj\n{dict}\nendobj\n", item.obj_num).as_bytes());
+        }
     }
 
     let xref_offset = pdf.len();

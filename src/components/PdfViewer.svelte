@@ -2,9 +2,16 @@
   import { flushSync, onDestroy, tick } from "svelte";
   import type {
     JazzDocsIpc,
+    PdfBookmarkItem,
     PdfPageDimension,
     PdfSearchMatch,
   } from "../lib/ipc";
+  import {
+    addBookmarkToTree,
+    deleteBookmarkInTree,
+    renameBookmarkInTree,
+    reorderBookmarkInTree,
+  } from "../lib/pdfBookmarks";
   import {
     BoundedPageCache,
     clampPdfZoom,
@@ -16,6 +23,7 @@
     computeVisiblePageRange,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
+  import BookmarksDrawer from "./BookmarksDrawer.svelte";
   import FindReplaceBar from "./FindReplaceBar.svelte";
   import ZoomPill from "./ZoomPill.svelte";
 
@@ -29,13 +37,17 @@
     path: string;
     title: string;
     pages: PdfPageDimension[];
+    bookmarks: PdfBookmarkItem[];
     locked: boolean;
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
     findBarOpen: boolean;
+    bookmarksDrawerOpen: boolean;
     onUnlock: (password: string) => Promise<void>;
     onCancelUnlock: () => void;
     onCloseFindBar: () => void;
+    onCloseBookmarksDrawer: () => void;
+    onBookmarksChange: (next: PdfBookmarkItem[]) => void;
   }
 
   let {
@@ -44,13 +56,17 @@
     path,
     title,
     pages,
+    bookmarks,
     locked,
     incorrectPassword,
     passwordAttemptSeq,
     findBarOpen,
+    bookmarksDrawerOpen,
     onUnlock,
     onCancelUnlock,
     onCloseFindBar,
+    onCloseBookmarksDrawer,
+    onBookmarksChange,
   }: Props = $props();
 
   let scrollContainer = $state<HTMLDivElement | null>(null);
@@ -80,6 +96,7 @@
   const inFlightRenders = new Set<string>();
   let lastDocId: string | null = null;
   let lastLockedPath: string | null = null;
+  let nextUserBookmarkSeq = 1;
 
   const docLayout = $derived(computePageLayout(pages, zoom));
   const stageWidth = $derived(
@@ -227,6 +244,83 @@
     scrollTop = scrollContainer.scrollTop;
     viewportHeight = scrollContainer.clientHeight;
     viewportWidth = scrollContainer.clientWidth;
+  }
+
+  function handleNavigateBookmark(bookmark: PdfBookmarkItem) {
+    if (bookmark.pageIndex === null || !scrollContainer) return;
+    const pageLayout = docLayout.layouts[bookmark.pageIndex];
+    const pageDim = pages[bookmark.pageIndex];
+    if (!pageLayout || !pageDim) return;
+
+    let offsetPx = 0;
+    if (bookmark.yPt !== null && Number.isFinite(bookmark.yPt) && pageDim.heightPt > 0) {
+      const fractionFromTop = Math.max(
+        0,
+        Math.min(1, (pageDim.heightPt - bookmark.yPt) / pageDim.heightPt),
+      );
+      offsetPx = fractionFromTop * pageLayout.height;
+    }
+
+    const targetTop = Math.max(0, Math.round(pageLayout.top + offsetPx));
+    scrollContainer.scrollTop = targetTop;
+    scrollTop = targetTop;
+  }
+
+  function handleAddBookmark() {
+    if (pages.length === 0 || docLayout.layouts.length === 0) return;
+    const currentTop = scrollContainer?.scrollTop ?? scrollTop;
+    const probeY = currentTop + 24;
+    let targetPageIndex = 0;
+    for (let i = 0; i < docLayout.layouts.length; i += 1) {
+      const layout = docLayout.layouts[i];
+      if (layout.top + layout.height >= probeY) {
+        targetPageIndex = i;
+        break;
+      }
+      targetPageIndex = i;
+    }
+
+    const pageLayout = docLayout.layouts[targetPageIndex];
+    const pageDim = pages[targetPageIndex];
+    let yPt: number | null = null;
+    if (pageLayout && pageDim && pageLayout.height > 0) {
+      const offsetInPagePx = Math.max(
+        0,
+        Math.min(pageLayout.height, currentTop - pageLayout.top),
+      );
+      const rawY = pageDim.heightPt * (1 - offsetInPagePx / pageLayout.height);
+      yPt = Math.round(rawY * 10) / 10;
+    }
+
+    const newBookmark: PdfBookmarkItem = {
+      id: `bm-user-${nextUserBookmarkSeq++}`,
+      title: `Page ${targetPageIndex + 1}`,
+      pageIndex: targetPageIndex,
+      yPt,
+      children: [],
+    };
+    onBookmarksChange(addBookmarkToTree(bookmarks, newBookmark));
+  }
+
+  function handleRenameBookmark(id: string, nextTitle: string) {
+    const next = renameBookmarkInTree(bookmarks, id, nextTitle);
+    if (next !== bookmarks) {
+      onBookmarksChange(next);
+    }
+  }
+
+  function handleReorderBookmark(id: string, direction: "up" | "down") {
+    const next = reorderBookmarkInTree(bookmarks, id, direction);
+    if (next !== bookmarks) {
+      onBookmarksChange(next);
+    }
+  }
+
+  function handleDeleteBookmark(id: string) {
+    const next = deleteBookmarkInTree(bookmarks, id);
+    if (next !== bookmarks) {
+      onBookmarksChange(next);
+    }
   }
 
   function scrollToMatch(match: PdfSearchMatch | undefined) {
@@ -535,12 +629,25 @@
 
     <ZoomPill {zoom} visible={zoomPillVisible} />
 
-    <div
-      bind:this={scrollContainer}
-      data-testid="pdf-scroll-container"
-      onscroll={handleScroll}
-      class="relative flex-1 overflow-auto"
-    >
+    <div class="flex flex-1 overflow-hidden">
+      {#if bookmarksDrawerOpen}
+        <BookmarksDrawer
+          {bookmarks}
+          onNavigate={handleNavigateBookmark}
+          onAddBookmark={handleAddBookmark}
+          onRenameBookmark={handleRenameBookmark}
+          onReorderBookmark={handleReorderBookmark}
+          onDeleteBookmark={handleDeleteBookmark}
+          onClose={onCloseBookmarksDrawer}
+        />
+      {/if}
+
+      <div
+        bind:this={scrollContainer}
+        data-testid="pdf-scroll-container"
+        onscroll={handleScroll}
+        class="relative flex-1 overflow-auto"
+      >
       <div
         class="relative mx-auto"
         style={`height: ${docLayout.totalHeight}px; width: ${stageWidth}px;`}
@@ -587,6 +694,7 @@
             {/if}
           </div>
         {/each}
+      </div>
       </div>
     </div>
   {/if}

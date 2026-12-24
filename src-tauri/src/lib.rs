@@ -6,8 +6,8 @@ pub mod pdf;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use core::{
-    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfSearchMatch, RecentDocument,
-    SessionState, Theme,
+    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfBookmarkItem, PdfSearchMatch,
+    RecentDocument, SessionState, Theme,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -158,6 +158,19 @@ async fn search_pdf_document(
 }
 
 #[tauri::command]
+async fn save_pdf_bookmarks(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    bookmarks: Vec<PdfBookmarkItem>,
+) -> Result<Vec<PdfBookmarkItem>, String> {
+    run_blocking_core(core, "PDF bookmark save", move |core| {
+        core.save_pdf_bookmarks(&doc_id, &bookmarks)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
     core.close_pdf_document(&doc_id);
 }
@@ -251,6 +264,7 @@ pub fn run() {
             open_pdf_document,
             render_pdf_page,
             search_pdf_document,
+            save_pdf_bookmarks,
             close_pdf_document,
             print_pdf_document,
             export_markdown_to_pdf,

@@ -35,12 +35,21 @@ export interface PdfPageDimension {
   heightPt: number;
 }
 
+export interface PdfBookmarkItem {
+  id: string;
+  title: string;
+  pageIndex: number | null;
+  yPt: number | null;
+  children: PdfBookmarkItem[];
+}
+
 export interface PdfDocumentInfo {
   docId: string;
   path: string;
   title: string;
   pageCount: number;
   pages: PdfPageDimension[];
+  bookmarks: PdfBookmarkItem[];
 }
 
 export type OpenPdfResponse =
@@ -104,6 +113,10 @@ export interface JazzDocsIpc {
     query: string,
     caseSensitive: boolean,
   ): Promise<PdfSearchMatch[]>;
+  savePdfBookmarks(
+    docId: string,
+    bookmarks: PdfBookmarkItem[],
+  ): Promise<PdfBookmarkItem[]>;
   closePdfDocument(docId: string): Promise<void>;
   printPdfDocument(docId: string): Promise<void>;
   exportMarkdownToPdf(

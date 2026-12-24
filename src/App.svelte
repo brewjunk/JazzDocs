@@ -8,6 +8,7 @@
     ExternalMarkdownChange,
     JazzDocsIpc,
     MarkdownDocument,
+    PdfBookmarkItem,
     PdfDocumentInfo,
     PdfPageDimension,
     RecentDocument,
@@ -31,6 +32,8 @@
     title: string;
     docId: string | null;
     pages: PdfPageDimension[];
+    bookmarks: PdfBookmarkItem[];
+    bookmarksDirty: boolean;
     locked: boolean;
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
@@ -60,6 +63,7 @@
   let openMenu = $state<MenuId>(null);
   let errorMessage = $state<string | null>(null);
   let splitPaneOpen = $state(false);
+  let bookmarksDrawerOpen = $state(false);
   let findBarMode = $state<FindBarMode>("closed");
   let markdownEditorRef = $state<MarkdownEditor | null>(null);
   let pdfViewerRef = $state<PdfViewer | null>(null);
@@ -88,6 +92,15 @@
         : null,
   );
 
+  const canToggleBookmarks = $derived(
+    activePdfTab !== null && !activePdfTab.locked,
+  );
+
+  const canSaveActive = $derived(
+    activeMarkdownTab !== null ||
+      (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
+  );
+
   const canPrintActive = $derived(
     activeMarkdownTab !== null ||
       (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
@@ -97,7 +110,8 @@
     openTabs.map((t) => ({
       id: t.id,
       title: t.title,
-      isDirty: t.kind === "markdown" ? t.content !== t.diskContent : false,
+      isDirty:
+        t.kind === "markdown" ? t.content !== t.diskContent : t.bookmarksDirty,
     })),
   );
 
@@ -137,6 +151,8 @@
       title: doc.title,
       docId: doc.docId,
       pages: doc.pages,
+      bookmarks: doc.bookmarks,
+      bookmarksDirty: false,
       locked: false,
       incorrectPassword: false,
       passwordAttemptSeq: 0,
@@ -157,6 +173,8 @@
       title,
       docId: null,
       pages: [],
+      bookmarks: [],
+      bookmarksDirty: false,
       locked: true,
       incorrectPassword,
       passwordAttemptSeq: 0,
@@ -312,6 +330,8 @@
         tab.docId = result.document.docId;
         tab.title = result.document.title;
         tab.pages = result.document.pages;
+        tab.bookmarks = result.document.bookmarks;
+        tab.bookmarksDirty = false;
         tab.locked = false;
         tab.incorrectPassword = false;
         await refreshRecent();
@@ -352,14 +372,36 @@
     }
   }
 
+  function handlePdfBookmarksChange(tab: PdfTab, next: PdfBookmarkItem[]) {
+    tab.bookmarks = next;
+    tab.bookmarksDirty = true;
+  }
+
+  async function savePdfTab(tab: PdfTab) {
+    if (tab.locked || !tab.docId) return;
+    try {
+      errorMessage = null;
+      const saved = await ipc.savePdfBookmarks(tab.docId, tab.bookmarks);
+      tab.bookmarks = saved;
+      tab.bookmarksDirty = false;
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
   async function handleSave() {
     openMenu = null;
-    if (!activeMarkdownTab) return;
-    if (!activeMarkdownTab.path) {
-      await handleSaveAs();
+    if (activeMarkdownTab) {
+      if (!activeMarkdownTab.path) {
+        await handleSaveAs();
+        return;
+      }
+      await saveMarkdownTab(activeMarkdownTab, activeMarkdownTab.path);
       return;
     }
-    await saveMarkdownTab(activeMarkdownTab, activeMarkdownTab.path);
+    if (activePdfTab && !activePdfTab.locked && activePdfTab.docId) {
+      await savePdfTab(activePdfTab);
+    }
   }
 
   async function handleSaveAs() {
@@ -502,6 +544,12 @@
     splitPaneOpen = !splitPaneOpen;
   }
 
+  function handleToggleBookmarksDrawer() {
+    openMenu = null;
+    if (!canToggleBookmarks) return;
+    bookmarksDrawerOpen = !bookmarksDrawerOpen;
+  }
+
   function handleZoomIn() {
     openMenu = null;
     activeViewport?.zoomIn();
@@ -552,13 +600,22 @@
     }
     if (!event.ctrlKey && !event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (key === "s" && activeMarkdownTab) {
+    if (key === "s" && canSaveActive) {
       event.preventDefault();
-      if (event.shiftKey) {
+      if (event.shiftKey && activeMarkdownTab) {
         void handleSaveAs();
       } else {
         void handleSave();
       }
+    } else if (key === "b" && canToggleBookmarks) {
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      event.preventDefault();
+      handleToggleBookmarksDrawer();
     } else if (key === "p" && (activePdfTab || activeMarkdownTab)) {
       event.preventDefault();
       if (canPrintActive) {
@@ -710,8 +767,11 @@
     {theme}
     {reopenLastSession}
     {splitPaneOpen}
+    {bookmarksDrawerOpen}
     activeDocumentKind={activeTab?.kind ?? null}
+    canSave={canSaveActive}
     canViewDocument={canViewActive}
+    {canToggleBookmarks}
     canPrint={canPrintActive}
     tabs={titlebarTabs}
     {activeTabId}
@@ -731,6 +791,7 @@
     onFind={() => handleOpenFind("find")}
     onFindReplace={() => handleOpenFind("replace")}
     onToggleSplitPane={handleToggleSplitPane}
+    onToggleBookmarksDrawer={handleToggleBookmarksDrawer}
     onZoomIn={handleZoomIn}
     onZoomOut={handleZoomOut}
     onResetZoom={handleResetZoom}
@@ -811,13 +872,17 @@
         path={activePdfTab.path}
         title={activePdfTab.title}
         pages={activePdfTab.pages}
+        bookmarks={activePdfTab.bookmarks}
         locked={activePdfTab.locked}
         incorrectPassword={activePdfTab.incorrectPassword}
         passwordAttemptSeq={activePdfTab.passwordAttemptSeq}
         findBarOpen={findBarMode !== "closed"}
+        {bookmarksDrawerOpen}
         onUnlock={(password) => handleUnlockPdf(activePdfTab, password)}
         onCancelUnlock={() => handleCloseTab(activePdfTab.id)}
         onCloseFindBar={() => (findBarMode = "closed")}
+        onCloseBookmarksDrawer={() => (bookmarksDrawerOpen = false)}
+        onBookmarksChange={(next) => handlePdfBookmarksChange(activePdfTab, next)}
       />
     {:else}
       <StartView

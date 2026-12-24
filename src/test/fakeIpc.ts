@@ -5,6 +5,7 @@ import type {
   JazzDocsIpc,
   MarkdownDocument,
   OpenPdfResponse,
+  PdfBookmarkItem,
   PdfSearchMatch,
   RecentDocument,
   RenderedPdfPage,
@@ -21,6 +22,13 @@ export interface FakePdfPage {
 export interface FakePdfFixture {
   password?: string;
   pages: FakePdfPage[];
+  bookmarks?: PdfBookmarkItem[];
+}
+
+export interface FakePdfBookmarksSaveCall {
+  docId: string;
+  path: string;
+  bookmarks: PdfBookmarkItem[];
 }
 
 export interface FakeIpcOptions {
@@ -62,6 +70,7 @@ export interface FakeIpcController {
   sessionSaves: SessionState[];
   unwatchedPaths: string[];
   renderedPdfPages: FakePdfRenderCall[];
+  savedPdfBookmarks: FakePdfBookmarksSaveCall[];
   closedPdfDocIds: string[];
   printedPdfDocIds: string[];
   exportedMarkdownPdfs: FakeMarkdownPdfExportCall[];
@@ -79,6 +88,13 @@ export interface FakeIpcController {
 // 1x1 opaque white PNG
 const WHITE_PNG_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
+
+function cloneBookmarks(items: PdfBookmarkItem[]): PdfBookmarkItem[] {
+  return items.map((item) => ({
+    ...item,
+    children: cloneBookmarks(item.children),
+  }));
+}
 
 function titleFromPath(path: string): string {
   const normalized = path.replaceAll("\\", "/");
@@ -109,6 +125,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const sessionSaves: SessionState[] = [];
   const unwatchedPaths: string[] = [];
   const renderedPdfPages: FakePdfRenderCall[] = [];
+  const savedPdfBookmarks: FakePdfBookmarksSaveCall[] = [];
   const closedPdfDocIds: string[] = [];
   const printedPdfDocIds: string[] = [];
   const exportedMarkdownPdfs: FakeMarkdownPdfExportCall[] = [];
@@ -135,6 +152,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     sessionSaves,
     unwatchedPaths,
     renderedPdfPages,
+    savedPdfBookmarks,
     closedPdfDocIds,
     printedPdfDocIds,
     exportedMarkdownPdfs,
@@ -268,6 +286,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
             widthPt: p.widthPt ?? 612,
             heightPt: p.heightPt ?? 792,
           })),
+          bookmarks: cloneBookmarks(fixture.bookmarks ?? []),
         },
       };
     },
@@ -329,6 +348,23 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         }
       });
       return matches;
+    },
+    async savePdfBookmarks(
+      docId: string,
+      bookmarks: PdfBookmarkItem[],
+    ): Promise<PdfBookmarkItem[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const persisted = cloneBookmarks(bookmarks);
+      entry.fixture.bookmarks = persisted;
+      savedPdfBookmarks.push({
+        docId,
+        path: entry.path,
+        bookmarks: cloneBookmarks(persisted),
+      });
+      return cloneBookmarks(persisted);
     },
     async closePdfDocument(docId: string): Promise<void> {
       openPdfMap.delete(docId);

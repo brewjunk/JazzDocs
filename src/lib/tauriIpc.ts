@@ -9,6 +9,7 @@ import type {
   JazzDocsIpc,
   MarkdownDocument,
   OpenPdfResponse,
+  PdfBookmarkItem,
   PdfSearchMatch,
   RecentDocument,
   RenderedPdfPage,
@@ -75,6 +76,12 @@ export function createTauriIpc(): JazzDocsIpc {
         docId,
         query,
         caseSensitive,
+      });
+    },
+    savePdfBookmarks(docId: string, bookmarks: PdfBookmarkItem[]) {
+      return invoke<PdfBookmarkItem[]>("save_pdf_bookmarks", {
+        docId,
+        bookmarks,
       });
     },
     closePdfDocument(docId: string) {

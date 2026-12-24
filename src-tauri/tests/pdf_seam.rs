@@ -1,7 +1,9 @@
 mod common;
 
-use common::pdf_fixtures::{write_test_pdf, PageSpec};
-use jazzdocs_lib::core::{AppCore, CoreError, DocumentKind, OpenPdfResponse, Theme};
+use common::pdf_fixtures::{write_test_pdf, write_test_pdf_with_outlines, OutlineSpec, PageSpec};
+use jazzdocs_lib::core::{
+    AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfBookmarkItem, Theme,
+};
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -272,4 +274,217 @@ fn prints_active_pdf_document_through_injectable_desktop_adapter() {
     core.close_pdf_document(&doc.doc_id);
     assert!(core.print_pdf_document(&doc.doc_id).is_err());
     assert_eq!(adapter.printed().len(), 1);
+}
+
+#[test]
+fn reads_existing_pdf_bookmark_outline_hierarchy_and_destinations() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("outlined.pdf");
+    write_test_pdf_with_outlines(
+        &pdf_path,
+        &[
+            PageSpec::letter(vec!["Chapter 1".to_string()]),
+            PageSpec::letter(vec!["Section 1.1".to_string()]),
+            PageSpec::letter(vec!["Section 1.2".to_string()]),
+            PageSpec::letter(vec!["Chapter 2".to_string()]),
+        ],
+        &[
+            OutlineSpec {
+                title: "Chapter 1".to_string(),
+                page_index: 0,
+                y_pt: Some(720.0),
+                children: vec![
+                    OutlineSpec {
+                        title: "Section 1.1".to_string(),
+                        page_index: 1,
+                        y_pt: Some(600.0),
+                        children: vec![],
+                    },
+                    OutlineSpec {
+                        title: "Section 1.2".to_string(),
+                        page_index: 2,
+                        y_pt: Some(500.0),
+                        children: vec![],
+                    },
+                ],
+            },
+            OutlineSpec {
+                title: "Chapter 2".to_string(),
+                page_index: 3,
+                y_pt: Some(740.0),
+                children: vec![],
+            },
+        ],
+        None,
+    );
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open outlined pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    assert_eq!(doc.bookmarks.len(), 2);
+    assert_eq!(doc.bookmarks[0].title, "Chapter 1");
+    assert_eq!(doc.bookmarks[0].page_index, Some(0));
+    assert!((doc.bookmarks[0].y_pt.expect("y_pt") - 720.0).abs() < 0.5);
+
+    assert_eq!(doc.bookmarks[0].children.len(), 2);
+    assert_eq!(doc.bookmarks[0].children[0].title, "Section 1.1");
+    assert_eq!(doc.bookmarks[0].children[0].page_index, Some(1));
+    assert!((doc.bookmarks[0].children[0].y_pt.expect("y_pt") - 600.0).abs() < 0.5);
+
+    assert_eq!(doc.bookmarks[0].children[1].title, "Section 1.2");
+    assert_eq!(doc.bookmarks[0].children[1].page_index, Some(2));
+    assert!((doc.bookmarks[0].children[1].y_pt.expect("y_pt") - 500.0).abs() < 0.5);
+
+    assert_eq!(doc.bookmarks[1].title, "Chapter 2");
+    assert_eq!(doc.bookmarks[1].page_index, Some(3));
+    assert!((doc.bookmarks[1].y_pt.expect("y_pt") - 740.0).abs() < 0.5);
+    assert!(doc.bookmarks[1].children.is_empty());
+}
+
+#[test]
+fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("editable_bookmarks.pdf");
+    write_test_pdf_with_outlines(
+        &pdf_path,
+        &[
+            PageSpec::letter(vec!["Page 1 Content".to_string()]),
+            PageSpec::letter(vec!["Page 2 Content".to_string()]),
+            PageSpec::letter(vec!["Page 3 Content".to_string()]),
+            PageSpec::letter(vec!["Page 4 Content".to_string()]),
+        ],
+        &[
+            OutlineSpec {
+                title: "Chapter 1".to_string(),
+                page_index: 0,
+                y_pt: Some(720.0),
+                children: vec![
+                    OutlineSpec {
+                        title: "Section 1.1".to_string(),
+                        page_index: 1,
+                        y_pt: Some(600.0),
+                        children: vec![],
+                    },
+                    OutlineSpec {
+                        title: "Section 1.2".to_string(),
+                        page_index: 2,
+                        y_pt: Some(500.0),
+                        children: vec![],
+                    },
+                ],
+            },
+            OutlineSpec {
+                title: "Chapter 2".to_string(),
+                page_index: 3,
+                y_pt: Some(740.0),
+                children: vec![],
+            },
+        ],
+        None,
+    );
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    // Reorder Chapter 2 first, rename Section 1.1 with Unicode, delete Section 1.2, add Appendix
+    let updated = vec![
+        PdfBookmarkItem {
+            id: "u-1".to_string(),
+            title: "Chapter 2 (Moved First)".to_string(),
+            page_index: Some(3),
+            y_pt: Some(740.0),
+            children: vec![],
+        },
+        PdfBookmarkItem {
+            id: "u-2".to_string(),
+            title: "Chapter 1".to_string(),
+            page_index: Some(0),
+            y_pt: Some(720.0),
+            children: vec![PdfBookmarkItem {
+                id: "u-3".to_string(),
+                title: "Résumé — §1.1".to_string(),
+                page_index: Some(1),
+                y_pt: Some(412.5),
+                children: vec![],
+            }],
+        },
+        PdfBookmarkItem {
+            id: "u-4".to_string(),
+            title: "Appendix".to_string(),
+            page_index: Some(2),
+            y_pt: Some(680.0),
+            children: vec![],
+        },
+    ];
+
+    let saved = core
+        .save_pdf_bookmarks(&doc.doc_id, &updated)
+        .expect("save embedded bookmarks");
+    assert_eq!(saved.len(), 3);
+    assert_eq!(saved[0].title, "Chapter 2 (Moved First)");
+
+    // Active document remains usable for rendering after atomic save + reload
+    let rendered = core
+        .render_pdf_page(&doc.doc_id, 0, 612)
+        .expect("render after save");
+    assert!(rendered.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen fresh with real PDFium and verify standard PDF outline tree round-tripped
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen saved pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    assert_eq!(reopened.bookmarks.len(), 3);
+    assert_eq!(reopened.bookmarks[0].title, "Chapter 2 (Moved First)");
+    assert_eq!(reopened.bookmarks[0].page_index, Some(3));
+    assert!((reopened.bookmarks[0].y_pt.expect("y_pt") - 740.0).abs() < 0.5);
+
+    assert_eq!(reopened.bookmarks[1].title, "Chapter 1");
+    assert_eq!(reopened.bookmarks[1].page_index, Some(0));
+    assert_eq!(reopened.bookmarks[1].children.len(), 1);
+    assert_eq!(reopened.bookmarks[1].children[0].title, "Résumé — §1.1");
+    assert_eq!(reopened.bookmarks[1].children[0].page_index, Some(1));
+    assert!((reopened.bookmarks[1].children[0].y_pt.expect("y_pt") - 412.5).abs() < 0.5);
+
+    assert_eq!(reopened.bookmarks[2].title, "Appendix");
+    assert_eq!(reopened.bookmarks[2].page_index, Some(2));
+    assert!((reopened.bookmarks[2].y_pt.expect("y_pt") - 680.0).abs() < 0.5);
+
+    // Clearing all bookmarks removes the outline tree cleanly
+    let cleared = core
+        .save_pdf_bookmarks(&reopened.doc_id, &[])
+        .expect("clear bookmarks");
+    assert!(cleared.is_empty());
+    core.close_pdf_document(&reopened.doc_id);
+
+    let reopened_empty = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen cleared pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert!(reopened_empty.bookmarks.is_empty());
 }
