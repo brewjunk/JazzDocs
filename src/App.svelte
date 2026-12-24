@@ -12,14 +12,30 @@
     PdfBookmarkItem,
     PdfDocumentInfo,
     PdfPageDimension,
+    PdfPageSpec,
     RecentDocument,
     Theme,
   } from "./lib/ipc";
   import {
     annotationsEqual,
     cloneAnnotations,
-    PdfAnnotationHistory,
   } from "./lib/pdfAnnotations";
+  import { cloneBookmarkTree } from "./lib/pdfBookmarks";
+  import {
+    clonePageSpecs,
+    createInitialPageSpecs,
+    deletePagesInPlan,
+    insertBlankPageInPlan,
+    mergeExternalPagesInPlan,
+    movePagesInPlan,
+    pageSpecsEqual,
+    PdfEditHistory,
+    remapAnnotationsForPageChange,
+    remapBookmarksForPageChange,
+    reorderPageInPlan,
+    rotatePagesInPlan,
+    type PagePlanMutationResult,
+  } from "./lib/pdfPages";
 
   interface MarkdownTab {
     kind: "markdown";
@@ -38,6 +54,12 @@
     title: string;
     docId: string | null;
     pages: PdfPageDimension[];
+    pageSpecs: PdfPageSpec[];
+    savedPageSpecs: PdfPageSpec[];
+    pagesDirty: boolean;
+    pagesVersion: number;
+    pageManagerOpen: boolean;
+    pageOperationBusy: boolean;
     bookmarks: PdfBookmarkItem[];
     bookmarksDirty: boolean;
     bookmarksVersion: number;
@@ -45,7 +67,7 @@
     savedAnnotations: PdfAnnotation[];
     annotationsDirty: boolean;
     annotationsVersion: number;
-    annotationHistory: PdfAnnotationHistory;
+    editHistory: PdfEditHistory;
     annotationStripOpen: boolean;
     locked: boolean;
     incorrectPassword: boolean;
@@ -134,7 +156,7 @@
       isDirty:
         t.kind === "markdown"
           ? t.content !== t.diskContent
-          : t.bookmarksDirty || t.annotationsDirty,
+          : t.bookmarksDirty || t.annotationsDirty || t.pagesDirty,
     })),
   );
 
@@ -149,6 +171,11 @@
   function defaultPdfFileName(title: string): string {
     const stripped = title.replace(/\.(md|markdown)$/i, "");
     return `${stripped || "Document"}.pdf`;
+  }
+
+  function defaultExtractedPdfFileName(title: string): string {
+    const stripped = title.replace(/\.pdf$/i, "");
+    return `${stripped || "Document"}-extracted.pdf`;
   }
 
   function appendMarkdownTab(doc: MarkdownDocument): string {
@@ -168,6 +195,7 @@
   function appendOpenedPdfTab(doc: PdfDocumentInfo): string {
     const id = `tab-${nextTabSeq++}`;
     const initialAnnotations = cloneAnnotations(doc.annotations ?? []);
+    const initialPageSpecs = createInitialPageSpecs(doc.pages.length);
     openTabs.push({
       kind: "pdf",
       id,
@@ -175,6 +203,12 @@
       title: doc.title,
       docId: doc.docId,
       pages: doc.pages,
+      pageSpecs: initialPageSpecs,
+      savedPageSpecs: clonePageSpecs(initialPageSpecs),
+      pagesDirty: false,
+      pagesVersion: 0,
+      pageManagerOpen: false,
+      pageOperationBusy: false,
       bookmarks: doc.bookmarks,
       bookmarksDirty: false,
       bookmarksVersion: 0,
@@ -182,7 +216,7 @@
       savedAnnotations: cloneAnnotations(initialAnnotations),
       annotationsDirty: false,
       annotationsVersion: 0,
-      annotationHistory: new PdfAnnotationHistory(),
+      editHistory: new PdfEditHistory(),
       annotationStripOpen: false,
       locked: false,
       incorrectPassword: false,
@@ -204,6 +238,12 @@
       title,
       docId: null,
       pages: [],
+      pageSpecs: [],
+      savedPageSpecs: [],
+      pagesDirty: false,
+      pagesVersion: 0,
+      pageManagerOpen: false,
+      pageOperationBusy: false,
       bookmarks: [],
       bookmarksDirty: false,
       bookmarksVersion: 0,
@@ -211,7 +251,7 @@
       savedAnnotations: [],
       annotationsDirty: false,
       annotationsVersion: 0,
-      annotationHistory: new PdfAnnotationHistory(),
+      editHistory: new PdfEditHistory(),
       annotationStripOpen: false,
       locked: true,
       incorrectPassword,
@@ -368,15 +408,24 @@
         const initialAnnotations = cloneAnnotations(
           result.document.annotations ?? [],
         );
+        const initialPageSpecs = createInitialPageSpecs(
+          result.document.pages.length,
+        );
         tab.docId = result.document.docId;
         tab.title = result.document.title;
         tab.pages = result.document.pages;
+        tab.pageSpecs = initialPageSpecs;
+        tab.savedPageSpecs = clonePageSpecs(initialPageSpecs);
+        tab.pagesDirty = false;
+        tab.pagesVersion = 0;
+        tab.pageManagerOpen = false;
+        tab.pageOperationBusy = false;
         tab.bookmarks = result.document.bookmarks;
         tab.bookmarksDirty = false;
         tab.annotations = initialAnnotations;
         tab.savedAnnotations = cloneAnnotations(initialAnnotations);
         tab.annotationsDirty = false;
-        tab.annotationHistory.clear();
+        tab.editHistory.clear();
         tab.annotationStripOpen = false;
         tab.locked = false;
         tab.incorrectPassword = false;
@@ -426,21 +475,197 @@
 
   function handlePdfAnnotationsChange(tab: PdfTab, next: PdfAnnotation[]) {
     if (annotationsEqual(tab.annotations, next)) return;
-    tab.annotationHistory.push(tab.annotations);
+    tab.editHistory.push({
+      pageSpecs: tab.pageSpecs,
+      annotations: tab.annotations,
+      bookmarks: tab.bookmarks,
+    });
     tab.annotations = cloneAnnotations(next);
     tab.annotationsDirty = !annotationsEqual(tab.annotations, tab.savedAnnotations);
     tab.annotationsVersion += 1;
   }
 
+  async function applyPdfPageMutation(
+    tab: PdfTab,
+    mutation: PagePlanMutationResult | null,
+  ): Promise<number[] | null> {
+    if (!mutation || tab.locked || !tab.docId || tab.pageOperationBusy) {
+      return null;
+    }
+    const previousSnapshot = {
+      pageSpecs: clonePageSpecs(tab.pageSpecs),
+      annotations: cloneAnnotations(tab.annotations),
+      bookmarks: cloneBookmarkTree(tab.bookmarks),
+    };
+    tab.pageOperationBusy = true;
+    try {
+      errorMessage = null;
+      const updatedPages = await ipc.applyPdfPagePlan(tab.docId, mutation.specs);
+      if (!openTabs.some((t) => t.id === tab.id)) {
+        return null;
+      }
+      tab.editHistory.push(previousSnapshot);
+      tab.pageSpecs = clonePageSpecs(mutation.specs);
+      tab.pages = updatedPages;
+      tab.pagesDirty = !pageSpecsEqual(tab.pageSpecs, tab.savedPageSpecs);
+      tab.pagesVersion += 1;
+
+      const remappedAnnotations = remapAnnotationsForPageChange(
+        tab.annotations,
+        mutation.oldToNewIndex,
+      );
+      if (!annotationsEqual(tab.annotations, remappedAnnotations)) {
+        tab.annotations = remappedAnnotations;
+        tab.annotationsDirty = !annotationsEqual(
+          tab.annotations,
+          tab.savedAnnotations,
+        );
+        tab.annotationsVersion += 1;
+      }
+      if (tab.bookmarks.length > 0) {
+        tab.bookmarks = remapBookmarksForPageChange(
+          tab.bookmarks,
+          mutation.oldToNewIndex,
+        );
+        tab.bookmarksDirty = true;
+        tab.bookmarksVersion += 1;
+      }
+      return mutation.selectedIndices;
+    } catch (err) {
+      errorMessage = formatError(err);
+      return null;
+    } finally {
+      tab.pageOperationBusy = false;
+    }
+  }
+
+  function handleRotatePdfPages(
+    tab: PdfTab,
+    selectedIndices: number[],
+    deltaDegrees: number,
+  ): Promise<number[] | null> {
+    return applyPdfPageMutation(
+      tab,
+      rotatePagesInPlan(tab.pageSpecs, selectedIndices, deltaDegrees),
+    );
+  }
+
+  function handleMovePdfPages(
+    tab: PdfTab,
+    selectedIndices: number[],
+    direction: "up" | "down",
+  ): Promise<number[] | null> {
+    return applyPdfPageMutation(
+      tab,
+      movePagesInPlan(tab.pageSpecs, selectedIndices, direction),
+    );
+  }
+
+  function handleReorderPdfPage(
+    tab: PdfTab,
+    fromIndex: number,
+    toIndex: number,
+  ): Promise<number[] | null> {
+    return applyPdfPageMutation(
+      tab,
+      reorderPageInPlan(tab.pageSpecs, fromIndex, toIndex),
+    );
+  }
+
+  function handleDeletePdfPages(
+    tab: PdfTab,
+    selectedIndices: number[],
+  ): Promise<number[] | null> {
+    return applyPdfPageMutation(
+      tab,
+      deletePagesInPlan(tab.pageSpecs, selectedIndices),
+    );
+  }
+
+  function handleInsertBlankPdfPage(
+    tab: PdfTab,
+    afterIndex: number | null,
+  ): Promise<number[] | null> {
+    return applyPdfPageMutation(
+      tab,
+      insertBlankPageInPlan(tab.pageSpecs, tab.pages, afterIndex),
+    );
+  }
+
+  async function handleMergePdfPages(
+    tab: PdfTab,
+    afterIndex: number | null,
+  ): Promise<number[] | null> {
+    if (tab.locked || !tab.docId || tab.pageOperationBusy) return null;
+    const mergePath = await ipc.pickOpenPdfPath();
+    if (!mergePath) return null;
+    try {
+      errorMessage = null;
+      const extPages = await ipc.inspectPdfPages(mergePath);
+      if (extPages.length === 0) return null;
+      return await applyPdfPageMutation(
+        tab,
+        mergeExternalPagesInPlan(tab.pageSpecs, mergePath, extPages.length, afterIndex),
+      );
+    } catch (err) {
+      errorMessage = formatError(err);
+      return null;
+    }
+  }
+
+  async function handleExtractPdfPages(
+    tab: PdfTab,
+    selectedIndices: number[],
+  ): Promise<void> {
+    if (
+      tab.locked ||
+      !tab.docId ||
+      tab.pageOperationBusy ||
+      selectedIndices.length === 0
+    ) {
+      return;
+    }
+    const targetPath = await ipc.pickSavePdfPath(
+      defaultExtractedPdfFileName(tab.title),
+    );
+    if (!targetPath) return;
+    const sorted = Array.from(new Set(selectedIndices)).sort((a, b) => a - b);
+    try {
+      errorMessage = null;
+      await ipc.extractPdfPages(tab.docId, sorted, targetPath);
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
   async function savePdfTab(tab: PdfTab) {
     if (tab.locked || !tab.docId) return;
+    const pagesVersionAtSave = tab.pagesVersion;
     const bookmarksVersionAtSave = tab.bookmarksVersion;
     const annotationsVersionAtSave = tab.annotationsVersion;
-    const shouldSaveBookmarks = tab.bookmarksDirty || !tab.annotationsDirty;
+    const shouldSavePages = tab.pagesDirty;
+    const shouldSaveBookmarks =
+      tab.bookmarksDirty ||
+      (shouldSavePages && tab.bookmarks.length > 0) ||
+      (!shouldSavePages && !tab.annotationsDirty);
     const shouldSaveAnnotations = tab.annotationsDirty;
 
     try {
       errorMessage = null;
+      if (shouldSavePages) {
+        const savedPages = await ipc.savePdfPages(tab.docId);
+        if (
+          openTabs.some((t) => t.id === tab.id) &&
+          tab.pagesVersion === pagesVersionAtSave
+        ) {
+          const freshSpecs = createInitialPageSpecs(savedPages.length);
+          tab.pages = savedPages;
+          tab.pageSpecs = freshSpecs;
+          tab.savedPageSpecs = clonePageSpecs(freshSpecs);
+          tab.pagesDirty = false;
+          tab.pagesVersion += 1;
+        }
+      }
       if (shouldSaveBookmarks) {
         const savedBookmarks = await ipc.savePdfBookmarks(tab.docId, tab.bookmarks);
         if (
@@ -638,6 +863,12 @@
     activePdfTab.annotationStripOpen = !activePdfTab.annotationStripOpen;
   }
 
+  function handleTogglePageManager() {
+    openMenu = null;
+    if (!activePdfTab || activePdfTab.locked) return;
+    activePdfTab.pageManagerOpen = !activePdfTab.pageManagerOpen;
+  }
+
   function handleZoomIn() {
     openMenu = null;
     activeViewport?.zoomIn();
@@ -661,21 +892,44 @@
     activeViewport?.focusFind();
   }
 
-  function applyPdfHistoryStep(direction: "undo" | "redo") {
-    if (!activePdfTab || activePdfTab.locked) return;
+  async function applyPdfHistoryStep(direction: "undo" | "redo") {
+    const tab = activePdfTab;
+    if (!tab || tab.locked || !tab.docId || tab.pageOperationBusy) return;
     pdfViewerRef?.commitPendingEdits();
+    const currentSnapshot = {
+      pageSpecs: tab.pageSpecs,
+      annotations: tab.annotations,
+      bookmarks: tab.bookmarks,
+    };
     const next =
       direction === "undo"
-        ? activePdfTab.annotationHistory.undo(activePdfTab.annotations)
-        : activePdfTab.annotationHistory.redo(activePdfTab.annotations);
-    if (next) {
-      activePdfTab.annotations = next;
-      activePdfTab.annotationsDirty = !annotationsEqual(
-        next,
-        activePdfTab.savedAnnotations,
-      );
-      activePdfTab.annotationsVersion += 1;
+        ? tab.editHistory.undo(currentSnapshot)
+        : tab.editHistory.redo(currentSnapshot);
+    if (!next) return;
+
+    const pageSpecsChanged = !pageSpecsEqual(tab.pageSpecs, next.pageSpecs);
+    if (pageSpecsChanged) {
+      tab.pageOperationBusy = true;
+      try {
+        errorMessage = null;
+        const updatedPages = await ipc.applyPdfPagePlan(tab.docId, next.pageSpecs);
+        if (!openTabs.some((t) => t.id === tab.id)) return;
+        tab.pages = updatedPages;
+        tab.pageSpecs = clonePageSpecs(next.pageSpecs);
+        tab.pagesDirty = !pageSpecsEqual(tab.pageSpecs, tab.savedPageSpecs);
+        tab.pagesVersion += 1;
+      } catch (err) {
+        errorMessage = formatError(err);
+        return;
+      } finally {
+        tab.pageOperationBusy = false;
+      }
     }
+
+    tab.annotations = cloneAnnotations(next.annotations);
+    tab.annotationsDirty = !annotationsEqual(tab.annotations, tab.savedAnnotations);
+    tab.annotationsVersion += 1;
+    tab.bookmarks = cloneBookmarkTree(next.bookmarks);
   }
 
   function handleUndo() {
@@ -684,7 +938,7 @@
       markdownEditorRef?.undo();
       return;
     }
-    applyPdfHistoryStep("undo");
+    void applyPdfHistoryStep("undo");
   }
 
   function handleRedo() {
@@ -693,7 +947,7 @@
       markdownEditorRef?.redo();
       return;
     }
-    applyPdfHistoryStep("redo");
+    void applyPdfHistoryStep("redo");
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
@@ -712,6 +966,10 @@
       }
       if (findBarMode !== "closed") {
         findBarMode = "closed";
+        return;
+      }
+      if (activePdfTab?.pageManagerOpen) {
+        activePdfTab.pageManagerOpen = false;
         return;
       }
       return;
@@ -769,6 +1027,10 @@
       if (isEditableTarget(event.target)) return;
       event.preventDefault();
       handleToggleAnnotationStrip();
+    } else if (key === "m" && event.shiftKey && canAnnotatePdf) {
+      if (isEditableTarget(event.target)) return;
+      event.preventDefault();
+      handleTogglePageManager();
     } else if (key === "z" && canUndoRedo) {
       if (isEditableTarget(event.target)) return;
       event.preventDefault();
@@ -876,6 +1138,7 @@
     {splitPaneOpen}
     {bookmarksDrawerOpen}
     annotationStripOpen={activePdfTab?.annotationStripOpen ?? false}
+    pageManagerOpen={activePdfTab?.pageManagerOpen ?? false}
     activeDocumentKind={activeTab?.kind ?? null}
     canSave={canSaveActive}
     canViewDocument={canViewActive}
@@ -903,6 +1166,7 @@
     onToggleSplitPane={handleToggleSplitPane}
     onToggleBookmarksDrawer={handleToggleBookmarksDrawer}
     onToggleAnnotationStrip={handleToggleAnnotationStrip}
+    onTogglePageManager={handleTogglePageManager}
     onZoomIn={handleZoomIn}
     onZoomOut={handleZoomOut}
     onResetZoom={handleResetZoom}
@@ -983,6 +1247,7 @@
         path={activePdfTab.path}
         title={activePdfTab.title}
         pages={activePdfTab.pages}
+        pagesVersion={activePdfTab.pagesVersion}
         bookmarks={activePdfTab.bookmarks}
         annotations={activePdfTab.annotations}
         locked={activePdfTab.locked}
@@ -991,6 +1256,8 @@
         findBarOpen={findBarMode !== "closed"}
         {bookmarksDrawerOpen}
         annotationStripOpen={activePdfTab.annotationStripOpen}
+        pageManagerOpen={activePdfTab.pageManagerOpen}
+        pageOperationBusy={activePdfTab.pageOperationBusy}
         onUnlock={(password) => handleUnlockPdf(activePdfTab, password)}
         onCancelUnlock={() => handleCloseTab(activePdfTab.id)}
         onCloseFindBar={() => (findBarMode = "closed")}
@@ -1001,8 +1268,24 @@
         onCloseAnnotationStrip={() => {
           activePdfTab.annotationStripOpen = false;
         }}
+        onClosePageManager={() => {
+          activePdfTab.pageManagerOpen = false;
+        }}
         onBookmarksChange={(next) => handlePdfBookmarksChange(activePdfTab, next)}
         onAnnotationsChange={(next) => handlePdfAnnotationsChange(activePdfTab, next)}
+        onRotatePages={(selected, delta) =>
+          handleRotatePdfPages(activePdfTab, selected, delta)
+        }
+        onMovePages={(selected, dir) =>
+          handleMovePdfPages(activePdfTab, selected, dir)
+        }
+        onReorderPage={(from, to) => handleReorderPdfPage(activePdfTab, from, to)}
+        onDeletePages={(selected) => handleDeletePdfPages(activePdfTab, selected)}
+        onInsertBlankPage={(afterIdx) =>
+          handleInsertBlankPdfPage(activePdfTab, afterIdx)
+        }
+        onMergePdf={(afterIdx) => handleMergePdfPages(activePdfTab, afterIdx)}
+        onExtractPages={(selected) => handleExtractPdfPages(activePdfTab, selected)}
       />
     {:else}
       <StartView

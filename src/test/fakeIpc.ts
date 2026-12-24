@@ -7,6 +7,8 @@ import type {
   OpenPdfResponse,
   PdfAnnotation,
   PdfBookmarkItem,
+  PdfPageDimension,
+  PdfPageSpec,
   PdfSearchMatch,
   PdfTextSpan,
   RecentDocument,
@@ -20,8 +22,22 @@ import { cloneBookmarkTree } from "../lib/pdfBookmarks";
 export interface FakePdfPage {
   widthPt?: number;
   heightPt?: number;
+  rotationDegrees?: number;
   text: string;
   textSpans?: PdfTextSpan[];
+}
+
+export interface FakePdfPagesSaveCall {
+  docId: string;
+  path: string;
+  pages: FakePdfPage[];
+}
+
+export interface FakePdfExtractCall {
+  docId: string;
+  pageIndices: number[];
+  outputPath: string;
+  pages: FakePdfPage[];
 }
 
 export interface FakePdfFixture {
@@ -51,6 +67,7 @@ export interface FakeIpcOptions {
   files?: Record<string, string>;
   pdfs?: Record<string, FakePdfFixture>;
   nextOpenPath?: string | null;
+  nextOpenPdfPath?: string | null;
   nextSavePath?: string | null;
   nextSavePdfPath?: string | null;
   isSecondaryWindow?: boolean;
@@ -84,6 +101,8 @@ export interface FakeIpcController {
   renderedPdfPages: FakePdfRenderCall[];
   savedPdfBookmarks: FakePdfBookmarksSaveCall[];
   savedPdfAnnotations: FakePdfAnnotationsSaveCall[];
+  savedPdfPages: FakePdfPagesSaveCall[];
+  extractedPdfs: FakePdfExtractCall[];
   closedPdfDocIds: string[];
   printedPdfDocIds: string[];
   exportedMarkdownPdfs: FakeMarkdownPdfExportCall[];
@@ -93,6 +112,7 @@ export interface FakeIpcController {
   triggerFileDrop(paths: string[]): void;
   triggerExternalChange(path: string, content: string): void;
   setNextOpenPath(path: string | null): void;
+  setNextOpenPdfPath(path: string | null): void;
   setNextSavePath(path: string | null): void;
   setNextSavePdfPath(path: string | null): void;
   windowActions: Array<"minimize" | "toggleMaximize" | "close">;
@@ -140,6 +160,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const pdfs: Record<string, FakePdfFixture> = { ...(options.pdfs ?? {}) };
   let recent: RecentDocument[] = [...(options.initialRecent ?? [])];
   let nextOpenPath: string | null = options.nextOpenPath ?? null;
+  let nextOpenPdfPath: string | null = options.nextOpenPdfPath ?? null;
   let nextSavePath: string | null = options.nextSavePath ?? null;
   let nextSavePdfPath: string | null = options.nextSavePdfPath ?? null;
   const isSecondary = options.isSecondaryWindow ?? false;
@@ -152,6 +173,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const renderedPdfPages: FakePdfRenderCall[] = [];
   const savedPdfBookmarks: FakePdfBookmarksSaveCall[] = [];
   const savedPdfAnnotations: FakePdfAnnotationsSaveCall[] = [];
+  const savedPdfPages: FakePdfPagesSaveCall[] = [];
+  const extractedPdfs: FakePdfExtractCall[] = [];
   const closedPdfDocIds: string[] = [];
   const printedPdfDocIds: string[] = [];
   const exportedMarkdownPdfs: FakeMarkdownPdfExportCall[] = [];
@@ -159,7 +182,33 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const windowActions: Array<"minimize" | "toggleMaximize" | "close"> = [];
 
   let nextPdfId = 1;
-  const openPdfMap = new Map<string, { path: string; fixture: FakePdfFixture }>();
+  const openPdfMap = new Map<
+    string,
+    {
+      path: string;
+      fixture: FakePdfFixture;
+      basePages: FakePdfPage[];
+      livePages: FakePdfPage[];
+    }
+  >();
+
+  function cloneFakePages(pages: FakePdfPage[]): FakePdfPage[] {
+    return pages.map((p) => ({
+      ...p,
+      ...(p.textSpans
+        ? { textSpans: p.textSpans.map((s) => ({ text: s.text, rect: { ...s.rect } })) }
+        : {}),
+    }));
+  }
+
+  function toPageDimensions(pages: FakePdfPage[]): PdfPageDimension[] {
+    return pages.map((p, pageIndex) => ({
+      pageIndex,
+      widthPt: p.widthPt ?? 612,
+      heightPt: p.heightPt ?? 792,
+      rotationDegrees: p.rotationDegrees ?? 0,
+    }));
+  }
 
   function recordRecent(path: string, kind: DocumentKind) {
     const entry: RecentDocument = {
@@ -180,6 +229,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     renderedPdfPages,
     savedPdfBookmarks,
     savedPdfAnnotations,
+    savedPdfPages,
+    extractedPdfs,
     closedPdfDocIds,
     printedPdfDocIds,
     exportedMarkdownPdfs,
@@ -196,6 +247,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     setNextOpenPath(path: string | null) {
       nextOpenPath = path;
+    },
+    setNextOpenPdfPath(path: string | null) {
+      nextOpenPdfPath = path;
     },
     setNextSavePath(path: string | null) {
       nextSavePath = path;
@@ -299,7 +353,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         };
       }
       const docId = `pdf-${nextPdfId++}`;
-      openPdfMap.set(docId, { path, fixture });
+      const basePages = cloneFakePages(fixture.pages);
+      const livePages = cloneFakePages(fixture.pages);
+      openPdfMap.set(docId, { path, fixture, basePages, livePages });
       recordRecent(path, "pdf");
       return {
         status: "opened",
@@ -307,12 +363,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
           docId,
           path,
           title,
-          pageCount: fixture.pages.length,
-          pages: fixture.pages.map((p, pageIndex) => ({
-            pageIndex,
-            widthPt: p.widthPt ?? 612,
-            heightPt: p.heightPt ?? 792,
-          })),
+          pageCount: livePages.length,
+          pages: toPageDimensions(livePages),
           bookmarks: cloneBookmarkTree(fixture.bookmarks ?? []),
           annotations: cloneAnnotations(fixture.annotations ?? []),
         },
@@ -327,7 +379,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
-      const page = entry.fixture.pages[pageIndex];
+      const page = entry.livePages[pageIndex];
       if (!page) {
         throw new Error(`Page index ${pageIndex} out of bounds`);
       }
@@ -355,7 +407,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!query) return [];
       const needle = caseSensitive ? query : query.toLowerCase();
       const matches: PdfSearchMatch[] = [];
-      entry.fixture.pages.forEach((page, pageIndex) => {
+      entry.livePages.forEach((page, pageIndex) => {
         const haystack = caseSensitive ? page.text : page.text.toLowerCase();
         let start = 0;
         let occurrenceOnPage = 0;
@@ -399,7 +451,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
-      const page = entry.fixture.pages[pageIndex];
+      const page = entry.livePages[pageIndex];
       if (!page) {
         throw new Error(`Page index ${pageIndex} out of bounds`);
       }
@@ -421,6 +473,107 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         annotations: cloneAnnotations(persisted),
       });
       return cloneAnnotations(persisted);
+    },
+    async inspectPdfPages(path: string): Promise<PdfPageDimension[]> {
+      const fixture = pdfs[path];
+      if (!fixture) {
+        throw new Error(`PDF Document not found: ${path}`);
+      }
+      return toPageDimensions(fixture.pages);
+    },
+    async applyPdfPagePlan(
+      docId: string,
+      specs: PdfPageSpec[],
+    ): Promise<PdfPageDimension[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      if (specs.length === 0) {
+        throw new Error("A PDF Document must contain at least one page.");
+      }
+      const nextPages: FakePdfPage[] = specs.map((spec) => {
+        let base: FakePdfPage;
+        if (spec.source.kind === "original") {
+          const src = entry.basePages[spec.source.pageIndex];
+          if (!src) {
+            throw new Error(`Source page index ${spec.source.pageIndex} out of bounds`);
+          }
+          base = { ...src };
+        } else if (spec.source.kind === "external") {
+          const ext = pdfs[spec.source.path];
+          if (!ext) {
+            throw new Error(`Merged PDF Document not found: ${spec.source.path}`);
+          }
+          const src = ext.pages[spec.source.pageIndex];
+          if (!src) {
+            throw new Error(
+              `Merged page index ${spec.source.pageIndex} out of bounds`,
+            );
+          }
+          base = { ...src };
+        } else {
+          base = {
+            widthPt: spec.source.widthPt,
+            heightPt: spec.source.heightPt,
+            rotationDegrees: 0,
+            text: "",
+          };
+        }
+        const delta = ((spec.rotationDelta % 360) + 360) % 360;
+        const origRot = base.rotationDegrees ?? 0;
+        const nextRot = (origRot + delta) % 360;
+        const origW = base.widthPt ?? 612;
+        const origH = base.heightPt ?? 792;
+        const swap = delta === 90 || delta === 270;
+        return {
+          ...base,
+          widthPt: swap ? origH : origW,
+          heightPt: swap ? origW : origH,
+          rotationDegrees: nextRot,
+        };
+      });
+      entry.livePages = nextPages;
+      return toPageDimensions(nextPages);
+    },
+    async savePdfPages(docId: string): Promise<PdfPageDimension[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      entry.fixture.pages = cloneFakePages(entry.livePages);
+      entry.basePages = cloneFakePages(entry.livePages);
+      savedPdfPages.push({
+        docId,
+        path: entry.path,
+        pages: cloneFakePages(entry.livePages),
+      });
+      return toPageDimensions(entry.livePages);
+    },
+    async extractPdfPages(
+      docId: string,
+      pageIndices: number[],
+      outputPath: string,
+    ): Promise<void> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      if (pageIndices.length === 0) {
+        throw new Error("Select at least one page to extract.");
+      }
+      const chosen = pageIndices.map((idx) => {
+        const page = entry.livePages[idx];
+        if (!page) throw new Error(`Extract page index ${idx} out of bounds`);
+        return { ...page };
+      });
+      pdfs[outputPath] = { pages: cloneFakePages(chosen) };
+      extractedPdfs.push({
+        docId,
+        pageIndices: [...pageIndices],
+        outputPath,
+        pages: cloneFakePages(chosen),
+      });
     },
     async closePdfDocument(docId: string): Promise<void> {
       openPdfMap.delete(docId);
@@ -448,6 +601,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async pickOpenDocumentPath(): Promise<string | null> {
       return nextOpenPath;
+    },
+    async pickOpenPdfPath(): Promise<string | null> {
+      return nextOpenPdfPath;
     },
     async pickSaveMarkdownPath(_defaultFileName: string): Promise<string | null> {
       return nextSavePath;

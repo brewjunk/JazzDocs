@@ -3,7 +3,7 @@ mod common;
 use common::pdf_fixtures::{write_test_pdf, write_test_pdf_with_outlines, OutlineSpec, PageSpec};
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind,
-    PdfBookmarkItem, PdfNormalizedPoint, PdfNormalizedRect, Theme,
+    PdfBookmarkItem, PdfNormalizedPoint, PdfNormalizedRect, PdfPageSource, PdfPageSpec, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::path::{Path, PathBuf};
@@ -861,4 +861,277 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
     assert!((updated_tb.rects[0].top - 0.50).abs() < 0.01);
     assert!((updated_tb.rects[0].width - 0.45).abs() < 0.01);
     assert!((updated_tb.rects[0].height - 0.18).abs() < 0.01);
+}
+
+#[test]
+fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_trip() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("organize.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[
+            PageSpec::letter(vec!["Alpha Page Content".to_string()]),
+            PageSpec::letter(vec!["Beta Page Content".to_string()]),
+            PageSpec::letter(vec!["Gamma Page Content".to_string()]),
+        ],
+        None,
+    );
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open pdf for page operations")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert_eq!(doc.page_count, 3);
+    assert_eq!(doc.pages[0].rotation_degrees, 0);
+
+    // Reject empty page plan (cannot delete all pages)
+    assert!(core.apply_pdf_page_plan(&doc.doc_id, &[]).is_err());
+
+    let original_plan = vec![
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 0 },
+            rotation_delta: 0,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 1 },
+            rotation_delta: 0,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 2 },
+            rotation_delta: 0,
+        },
+    ];
+
+    // Reorder Gamma first (rotated 90° CW), insert blank Letter page, keep Alpha (rotated 180°), delete Beta
+    let edited_plan = vec![
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 2 },
+            rotation_delta: 90,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::Blank {
+                width_pt: 612.0,
+                height_pt: 792.0,
+            },
+            rotation_delta: 0,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 0 },
+            rotation_delta: 180,
+        },
+    ];
+
+    let live_pages = core
+        .apply_pdf_page_plan(&doc.doc_id, &edited_plan)
+        .expect("apply edited page plan");
+    assert_eq!(live_pages.len(), 3);
+    assert_eq!(live_pages[0].rotation_degrees, 90);
+    assert!(
+        live_pages[0].width_pt > live_pages[0].height_pt,
+        "90-degree rotated Letter page should report landscape dimensions"
+    );
+    assert_eq!(live_pages[1].rotation_degrees, 0);
+    assert_eq!(live_pages[2].rotation_degrees, 180);
+
+    // Live rendering reflects rotated landscape aspect ratio on page 0
+    let rendered0 = core
+        .render_pdf_page(&doc.doc_id, 0, 792)
+        .expect("render rotated page 0");
+    assert!(rendered0.width > rendered0.height);
+
+    // Undo back to original plan restores deleted Beta page intact
+    let undone_pages = core
+        .apply_pdf_page_plan(&doc.doc_id, &original_plan)
+        .expect("undo page plan");
+    assert_eq!(undone_pages.len(), 3);
+    assert_eq!(undone_pages[0].rotation_degrees, 0);
+    let beta_spans = core
+        .get_pdf_page_text(&doc.doc_id, 1)
+        .expect("read restored beta page");
+    assert!(
+        beta_spans.iter().any(|s| s.text.contains("Beta Page")),
+        "undo must restore deleted page content"
+    );
+
+    // Redo edited plan and save to disk via PDFium
+    core.apply_pdf_page_plan(&doc.doc_id, &edited_plan)
+        .expect("redo edited page plan");
+    let saved_pages = core
+        .save_pdf_pages(&doc.doc_id)
+        .expect("save updated page structure");
+    assert_eq!(saved_pages.len(), 3);
+    assert_eq!(saved_pages[0].rotation_degrees, 90);
+    assert_eq!(saved_pages[2].rotation_degrees, 180);
+
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen fresh with real PDFium and verify round-trip page counts, rotations, and content
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen saved pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert_eq!(reopened.page_count, 3);
+    assert_eq!(reopened.pages[0].rotation_degrees, 90);
+    assert!(reopened.pages[0].width_pt > reopened.pages[0].height_pt);
+    assert_eq!(reopened.pages[1].rotation_degrees, 0);
+    assert_eq!(reopened.pages[2].rotation_degrees, 180);
+
+    let p0_text = core
+        .get_pdf_page_text(&reopened.doc_id, 0)
+        .expect("page 0 text");
+    assert!(p0_text.iter().any(|s| s.text.contains("Gamma Page")));
+
+    let p1_text = core
+        .get_pdf_page_text(&reopened.doc_id, 1)
+        .expect("blank page 1 text");
+    assert!(p1_text.is_empty(), "inserted blank page should have no text");
+
+    let p2_text = core
+        .get_pdf_page_text(&reopened.doc_id, 2)
+        .expect("page 2 text");
+    assert!(p2_text.iter().any(|s| s.text.contains("Alpha Page")));
+
+    core.close_pdf_document(&reopened.doc_id);
+}
+
+#[test]
+fn merges_external_pdf_and_extracts_selected_pages_to_new_pdf_via_pdfium() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let main_path = docs_dir.path().join("main.pdf");
+    write_test_pdf(
+        &main_path,
+        &[
+            PageSpec::letter(vec!["Main Page One".to_string()]),
+            PageSpec::letter(vec!["Main Page Two".to_string()]),
+        ],
+        None,
+    );
+
+    let appendix_path = docs_dir.path().join("appendix.pdf");
+    write_test_pdf(
+        &appendix_path,
+        &[
+            PageSpec::letter(vec!["Appendix Alpha".to_string()]),
+            PageSpec::letter(vec!["Appendix Beta".to_string()]),
+        ],
+        None,
+    );
+
+    let inspected = core
+        .inspect_pdf_pages(&appendix_path)
+        .expect("inspect appendix pages");
+    assert_eq!(inspected.len(), 2);
+
+    let doc = match core
+        .open_pdf_document(&main_path, None)
+        .expect("open main pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let appendix_str = appendix_path.to_string_lossy().to_string();
+    let merged_plan = vec![
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 0 },
+            rotation_delta: 0,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::External {
+                path: appendix_str.clone(),
+                page_index: 0,
+            },
+            rotation_delta: 270,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::External {
+                path: appendix_str,
+                page_index: 1,
+            },
+            rotation_delta: 0,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 1 },
+            rotation_delta: 0,
+        },
+    ];
+
+    let merged_pages = core
+        .apply_pdf_page_plan(&doc.doc_id, &merged_plan)
+        .expect("apply merged plan");
+    assert_eq!(merged_pages.len(), 4);
+    assert_eq!(merged_pages[1].rotation_degrees, 270);
+
+    // Extract selected pages [0, 1, 3] (Main One, rotated Appendix Alpha, Main Two) into a new PDF
+    let extracted_path = docs_dir.path().join("excerpt.pdf");
+    core.extract_pdf_pages(&doc.doc_id, &[0, 1, 3], &extracted_path)
+        .expect("extract selected pages");
+
+    // Persist the merged active document too
+    core.save_pdf_pages(&doc.doc_id)
+        .expect("save merged document");
+    core.close_pdf_document(&doc.doc_id);
+
+    // Verify merged document on reopen via PDFium
+    let reopened_main = match core
+        .open_pdf_document(&main_path, None)
+        .expect("reopen merged main pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert_eq!(reopened_main.page_count, 4);
+    assert_eq!(reopened_main.pages[1].rotation_degrees, 270);
+    assert!(core
+        .get_pdf_page_text(&reopened_main.doc_id, 1)
+        .expect("page 1 text")
+        .iter()
+        .any(|s| s.text.contains("Appendix Alpha")));
+    assert!(core
+        .get_pdf_page_text(&reopened_main.doc_id, 2)
+        .expect("page 2 text")
+        .iter()
+        .any(|s| s.text.contains("Appendix Beta")));
+    core.close_pdf_document(&reopened_main.doc_id);
+
+    // Verify extracted PDF on open via PDFium
+    let reopened_excerpt = match core
+        .open_pdf_document(&extracted_path, None)
+        .expect("open extracted pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert_eq!(reopened_excerpt.page_count, 3);
+    assert_eq!(reopened_excerpt.pages[0].rotation_degrees, 0);
+    assert_eq!(reopened_excerpt.pages[1].rotation_degrees, 270);
+    assert_eq!(reopened_excerpt.pages[2].rotation_degrees, 0);
+    assert!(core
+        .get_pdf_page_text(&reopened_excerpt.doc_id, 0)
+        .expect("excerpt page 0")
+        .iter()
+        .any(|s| s.text.contains("Main Page One")));
+    assert!(core
+        .get_pdf_page_text(&reopened_excerpt.doc_id, 1)
+        .expect("excerpt page 1")
+        .iter()
+        .any(|s| s.text.contains("Appendix Alpha")));
+    assert!(core
+        .get_pdf_page_text(&reopened_excerpt.doc_id, 2)
+        .expect("excerpt page 2")
+        .iter()
+        .any(|s| s.text.contains("Main Page Two")));
+    core.close_pdf_document(&reopened_excerpt.doc_id);
 }

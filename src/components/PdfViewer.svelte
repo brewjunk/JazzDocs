@@ -61,6 +61,7 @@
   import PdfAnnotationStrip, {
     type PdfAnnotationTool,
   } from "./PdfAnnotationStrip.svelte";
+  import PdfPageManager from "./PdfPageManager.svelte";
   import ZoomPill from "./ZoomPill.svelte";
 
   const ZOOM_PILL_HIDE_MS = 1500;
@@ -73,6 +74,7 @@
     path: string;
     title: string;
     pages: PdfPageDimension[];
+    pagesVersion: number;
     bookmarks: PdfBookmarkItem[];
     annotations: PdfAnnotation[];
     locked: boolean;
@@ -81,14 +83,30 @@
     findBarOpen: boolean;
     bookmarksDrawerOpen: boolean;
     annotationStripOpen: boolean;
+    pageManagerOpen: boolean;
+    pageOperationBusy: boolean;
     onUnlock: (password: string) => Promise<void>;
     onCancelUnlock: () => void;
     onCloseFindBar: () => void;
     onCloseBookmarksDrawer: () => void;
     onOpenAnnotationStrip: () => void;
     onCloseAnnotationStrip: () => void;
+    onClosePageManager: () => void;
     onBookmarksChange: (next: PdfBookmarkItem[]) => void;
     onAnnotationsChange: (next: PdfAnnotation[]) => void;
+    onRotatePages: (
+      selectedIndices: number[],
+      deltaDegrees: number,
+    ) => Promise<number[] | null>;
+    onMovePages: (
+      selectedIndices: number[],
+      direction: "up" | "down",
+    ) => Promise<number[] | null>;
+    onReorderPage: (fromIndex: number, toIndex: number) => Promise<number[] | null>;
+    onDeletePages: (selectedIndices: number[]) => Promise<number[] | null>;
+    onInsertBlankPage: (afterIndex: number | null) => Promise<number[] | null>;
+    onMergePdf: (afterIndex: number | null) => Promise<number[] | null>;
+    onExtractPages: (selectedIndices: number[]) => Promise<void>;
   }
 
   let {
@@ -97,6 +115,7 @@
     path,
     title,
     pages,
+    pagesVersion,
     bookmarks,
     annotations,
     locked,
@@ -105,14 +124,24 @@
     findBarOpen,
     bookmarksDrawerOpen,
     annotationStripOpen,
+    pageManagerOpen,
+    pageOperationBusy,
     onUnlock,
     onCancelUnlock,
     onCloseFindBar,
     onCloseBookmarksDrawer,
     onOpenAnnotationStrip,
     onCloseAnnotationStrip,
+    onClosePageManager,
     onBookmarksChange,
     onAnnotationsChange,
+    onRotatePages,
+    onMovePages,
+    onReorderPage,
+    onDeletePages,
+    onInsertBlankPage,
+    onMergePdf,
+    onExtractPages,
   }: Props = $props();
 
   let scrollContainer = $state<HTMLDivElement | null>(null);
@@ -173,6 +202,7 @@
   const pageTextCache = new Map<number, PdfTextSpan[]>();
   const inFlightText = new Set<string>();
   let lastDocId: string | null = null;
+  let lastPagesVersion = 0;
   let lastLockedPath: string | null = null;
   let nextUserBookmarkSeq = 1;
 
@@ -988,6 +1018,7 @@
     const currentId = docId;
     if (currentId !== lastDocId) {
       lastDocId = currentId;
+      lastPagesVersion = pagesVersion;
       pageCache.clear();
       inFlightRenders.clear();
       pageTextCache.clear();
@@ -1012,6 +1043,21 @@
         viewportWidth = scrollContainer.clientWidth;
       }
       zoom = computeFitWidthZoom(pages, scrollContainer?.clientWidth ?? 0);
+    }
+  });
+
+  // Invalidate cached page bitmaps & text spans whenever page operations mutate the PDF
+  $effect(() => {
+    const currentVersion = pagesVersion;
+    if (currentVersion !== lastPagesVersion) {
+      lastPagesVersion = currentVersion;
+      pageCache.clear();
+      inFlightRenders.clear();
+      pageTextCache.clear();
+      inFlightText.clear();
+      renderRevision += 1;
+      textRevision += 1;
+      pendingSelection = null;
     }
   });
 
@@ -1069,11 +1115,14 @@
   $effect(() => {
     const currentId = docId;
     const isLocked = locked;
+    const isManagingPages = pageManagerOpen;
     const layoutsToRender = visibleLayouts;
     const currentZoom = zoom;
+    const currentPagesVersion = pagesVersion;
     void currentZoom;
+    void currentPagesVersion;
 
-    if (isLocked || !currentId || layoutsToRender.length === 0) return;
+    if (isLocked || isManagingPages || !currentId || layoutsToRender.length === 0) return;
 
     requestVisibleTextSpans(currentId, layoutsToRender);
 
@@ -1207,6 +1256,22 @@
         </div>
       </form>
     </div>
+  {:else if pageManagerOpen && docId}
+    <PdfPageManager
+      {ipc}
+      {docId}
+      {pages}
+      {pagesVersion}
+      busy={pageOperationBusy}
+      onRotate={onRotatePages}
+      onMove={onMovePages}
+      onReorder={onReorderPage}
+      onDelete={onDeletePages}
+      onInsertBlank={onInsertBlankPage}
+      onMergePdf={onMergePdf}
+      onExtractPages={onExtractPages}
+      onClose={onClosePageManager}
+    />
   {:else}
     {#if findBarOpen}
       <FindReplaceBar
@@ -1304,7 +1369,23 @@
                 draggable="false"
                 class="block h-full w-full select-none"
               />
-            {:else}
+            {:else if pageManagerOpen && docId}
+    <PdfPageManager
+      {ipc}
+      {docId}
+      {pages}
+      {pagesVersion}
+      busy={pageOperationBusy}
+      onRotate={onRotatePages}
+      onMove={onMovePages}
+      onReorder={onReorderPage}
+      onDelete={onDeletePages}
+      onInsertBlank={onInsertBlankPage}
+      onMergePdf={onMergePdf}
+      onExtractPages={onExtractPages}
+      onClose={onClosePageManager}
+    />
+  {:else}
               <div
                 class="flex h-full w-full items-center justify-center bg-white text-xs text-zinc-400"
               >
@@ -1505,7 +1586,23 @@
                             onmousedown={(e) => startTextBoxDrag(e, annot, "resize")}
                             class="absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-xs border border-zinc-900 bg-white shadow-xs"
                           ></button>
-                        {:else}
+                        {:else if pageManagerOpen && docId}
+    <PdfPageManager
+      {ipc}
+      {docId}
+      {pages}
+      {pagesVersion}
+      busy={pageOperationBusy}
+      onRotate={onRotatePages}
+      onMove={onMovePages}
+      onReorder={onReorderPage}
+      onDelete={onDeletePages}
+      onInsertBlank={onInsertBlankPage}
+      onMergePdf={onMergePdf}
+      onExtractPages={onExtractPages}
+      onClose={onClosePageManager}
+    />
+  {:else}
                           <div
                             style={`font-size: ${textBoxFontSizePx(annot, item.layout)}px;`}
                             class="h-full w-full overflow-hidden whitespace-pre-wrap break-words px-1.5 py-1 leading-snug"

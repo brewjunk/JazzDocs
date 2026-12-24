@@ -11,8 +11,8 @@ use thiserror::Error;
 
 pub use crate::pdf::{
     OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
-    PdfNormalizedPoint, PdfNormalizedRect, PdfPageDimension, PdfSearchMatch, PdfTextSpan,
-    RenderedPdfPage,
+    PdfNormalizedPoint, PdfNormalizedRect, PdfPageDimension, PdfPageSource, PdfPageSpec,
+    PdfSearchMatch, PdfTextSpan, RenderedPdfPage,
 };
 
 const MAX_RECENT_DOCUMENTS: usize = 10;
@@ -304,6 +304,43 @@ impl AppCore {
     ) -> Result<Vec<PdfAnnotation>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
         pdf::save_pdf_annotations(doc_id, annotations)
+    }
+
+    pub fn inspect_pdf_pages(&self, path: &Path) -> Result<Vec<PdfPageDimension>, CoreError> {
+        ensure_pdf_extension(path)?;
+        if !path.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("PDF Document not found: {}", path.display()),
+            )
+            .into());
+        }
+        pdf::inspect_pdf_pages(path)
+    }
+
+    pub fn apply_pdf_page_plan(
+        &self,
+        doc_id: &str,
+        specs: &[PdfPageSpec],
+    ) -> Result<Vec<PdfPageDimension>, CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        pdf::apply_pdf_page_plan(doc_id, specs)
+    }
+
+    pub fn save_pdf_pages(&self, doc_id: &str) -> Result<Vec<PdfPageDimension>, CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        pdf::save_pdf_pages(doc_id)
+    }
+
+    pub fn extract_pdf_pages(
+        &self,
+        doc_id: &str,
+        page_indices: &[usize],
+        output_path: &Path,
+    ) -> Result<(), CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        ensure_pdf_extension(output_path)?;
+        pdf::extract_pdf_pages(doc_id, page_indices, output_path)
     }
 
     pub fn close_pdf_document(&self, doc_id: &str) {

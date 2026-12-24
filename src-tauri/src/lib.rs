@@ -7,7 +7,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use core::{
     AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfAnnotation, PdfBookmarkItem,
-    PdfSearchMatch, PdfTextSpan, RecentDocument, SessionState, Theme,
+    PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextSpan, RecentDocument, SessionState,
+    Theme,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -197,6 +198,56 @@ async fn save_pdf_annotations(
 }
 
 #[tauri::command]
+async fn inspect_pdf_pages(
+    core: State<'_, Arc<AppCore>>,
+    path: String,
+) -> Result<Vec<PdfPageDimension>, String> {
+    run_blocking_core(core, "PDF page inspect", move |core| {
+        core.inspect_pdf_pages(&PathBuf::from(path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn apply_pdf_page_plan(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    specs: Vec<PdfPageSpec>,
+) -> Result<Vec<PdfPageDimension>, String> {
+    run_blocking_core(core, "PDF page plan", move |core| {
+        core.apply_pdf_page_plan(&doc_id, &specs)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_pdf_pages(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+) -> Result<Vec<PdfPageDimension>, String> {
+    run_blocking_core(core, "PDF page save", move |core| {
+        core.save_pdf_pages(&doc_id).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn extract_pdf_pages(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    page_indices: Vec<usize>,
+    output_path: String,
+) -> Result<(), String> {
+    run_blocking_core(core, "PDF page extract", move |core| {
+        core.extract_pdf_pages(&doc_id, &page_indices, &PathBuf::from(output_path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
     core.close_pdf_document(&doc_id);
 }
@@ -293,6 +344,10 @@ pub fn run() {
             save_pdf_bookmarks,
             get_pdf_page_text,
             save_pdf_annotations,
+            inspect_pdf_pages,
+            apply_pdf_page_plan,
+            save_pdf_pages,
+            extract_pdf_pages,
             close_pdf_document,
             print_pdf_document,
             export_markdown_to_pdf,

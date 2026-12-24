@@ -879,3 +879,214 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Markup & Dua
     expect(savedInk!.inkStrokes![0].length).toBeGreaterThanOrEqual(3);
   });
 });
+
+describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Insert, Merge, Extract)", () => {
+  it("supports rotating single and multiple pages (90° CW/CCW/180°), reordering, inserting blank pages, deleting, multi-step Undo/Redo, and Ctrl+S save", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/deck.pdf": {
+          pages: [
+            { widthPt: 612, heightPt: 792, text: "Alpha Slide" },
+            { widthPt: 612, heightPt: 792, text: "Beta Slide" },
+            { widthPt: 612, heightPt: 792, text: "Gamma Slide" },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/deck.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("img", { name: /Page 1 of 3/i });
+
+    // Open minimal Page Management view via View -> Manage Pages
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Manage Pages/i }),
+    );
+    expect(await screen.findByTestId("pdf-page-manager")).toBeInTheDocument();
+    expect(screen.getAllByTestId("page-manager-card")).toHaveLength(3);
+
+    // 1. Multi-select pages 1 and 2 via checkboxes and rotate 90° CW
+    await user.click(screen.getByRole("checkbox", { name: "Select page 1" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select page 2" }));
+    await user.click(screen.getByRole("button", { name: "Rotate 90° CW" }));
+
+    await waitFor(() => {
+      const cards = screen.getAllByTestId("page-manager-card");
+      expect(cards[0]).toHaveAttribute("data-rotation", "90");
+      expect(cards[1]).toHaveAttribute("data-rotation", "90");
+      expect(cards[2]).toHaveAttribute("data-rotation", "0");
+    });
+
+    // 2. Select page 3 alone and rotate 180°, then rotate 90° CCW (270° net? 180 + 270 = 90)
+    await user.click(screen.getByRole("button", { name: /Page 3/i }));
+    await user.click(screen.getByRole("button", { name: "Rotate 180°" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")[2]).toHaveAttribute(
+        "data-rotation",
+        "180",
+      );
+    });
+    await user.click(screen.getByRole("button", { name: "Rotate 90° CCW" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")[2]).toHaveAttribute(
+        "data-rotation",
+        "90",
+      );
+    });
+
+    // 3. Reorder page 3 (Gamma) up to index 1
+    await user.click(screen.getByRole("button", { name: "Move Up" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")[1]).toHaveAttribute(
+        "data-selected",
+        "true",
+      );
+    });
+
+    // 4. Insert a blank page after the selected page (becomes 4 pages)
+    await user.click(screen.getByRole("button", { name: "Insert Blank" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(4);
+    });
+
+    // 5. Delete the newly inserted blank page (back to 3 pages)
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(3);
+    });
+
+    // 6. Multi-step Ctrl+Z Undo and Ctrl+Y Redo
+    // Undo #1 restores the deleted blank page (4 pages)
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(4);
+    });
+
+    // Undo #2 removes the inserted blank page (3 pages)
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(3);
+    });
+
+    // Redo #1 re-inserts the blank page (4 pages)
+    await user.keyboard("{Control>}y{/Control}");
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(4);
+    });
+
+    // 7. Save with Ctrl+S persists updated page structure and clears dirty indicator
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfPages).toHaveLength(1);
+    });
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+
+    const persistedPages = fake.savedPdfPages[0].pages;
+    expect(persistedPages).toHaveLength(4);
+    expect(persistedPages[0]).toMatchObject({
+      text: "Alpha Slide",
+      rotationDegrees: 90,
+    });
+    expect(persistedPages[1]).toMatchObject({
+      text: "Gamma Slide",
+      rotationDegrees: 90,
+    });
+    expect(persistedPages[2]).toMatchObject({
+      text: "",
+      rotationDegrees: 0,
+    });
+    expect(persistedPages[3]).toMatchObject({
+      text: "Beta Slide",
+      rotationDegrees: 90,
+    });
+
+    // Close Page Manager and return to reading view showing all 4 pages
+    await user.click(screen.getByRole("button", { name: "Close page manager" }));
+    expect(screen.queryByTestId("pdf-page-manager")).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("img", { name: /Page 1 of 4/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("merges another PDF file into the active document and extracts selected pages into a new PDF file", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/report.pdf": {
+          pages: [
+            { widthPt: 612, heightPt: 792, text: "Report Cover" },
+            { widthPt: 612, heightPt: 792, text: "Report Summary" },
+          ],
+        },
+        "C:/Docs/appendix.pdf": {
+          pages: [
+            { widthPt: 612, heightPt: 792, text: "Appendix Table" },
+            { widthPt: 612, heightPt: 792, text: "Appendix Notes" },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/report.pdf",
+      nextOpenPdfPath: "C:/Docs/appendix.pdf",
+      nextSavePdfPath: "C:/Docs/report-excerpt.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("img", { name: /Page 1 of 2/i });
+
+    // Open Page Manager with Ctrl+Shift+M
+    await user.keyboard("{Control>}{Shift>}m{/Shift}{/Control}");
+    expect(await screen.findByTestId("pdf-page-manager")).toBeInTheDocument();
+
+    // Select page 1 so merged pages insert right after page 1
+    await user.click(screen.getByRole("checkbox", { name: "Select page 1" }));
+    await user.click(screen.getByRole("button", { name: "Merge PDF…" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(4);
+    });
+
+    // Undo merge reverts to 2 pages; Redo brings all 4 pages back
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(2);
+    });
+    await user.keyboard("{Control>}y{/Control}");
+    await waitFor(() => {
+      expect(screen.getAllByTestId("page-manager-card")).toHaveLength(4);
+    });
+
+    // Select page 1 (Report Cover) and page 2 (Appendix Table) and extract into a new PDF
+    await user.click(screen.getByRole("button", { name: /^Page 1$/i }));
+    await user.click(screen.getByRole("checkbox", { name: "Select page 2" }));
+    await user.click(screen.getByRole("button", { name: "Extract Selected…" }));
+
+    await waitFor(() => {
+      expect(fake.extractedPdfs).toHaveLength(1);
+    });
+    expect(fake.extractedPdfs[0].outputPath).toBe("C:/Docs/report-excerpt.pdf");
+    expect(fake.extractedPdfs[0].pageIndices).toEqual([0, 1]);
+    expect(fake.extractedPdfs[0].pages.map((p) => p.text)).toEqual([
+      "Report Cover",
+      "Appendix Table",
+    ]);
+
+    // Ctrl+S saves the merged 4-page active document
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfPages).toHaveLength(1);
+    });
+    expect(fake.savedPdfPages[0].pages.map((p) => p.text)).toEqual([
+      "Report Cover",
+      "Appendix Table",
+      "Appendix Notes",
+      "Report Summary",
+    ]);
+  });
+});

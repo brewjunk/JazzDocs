@@ -11,6 +11,8 @@ import type {
   OpenPdfResponse,
   PdfAnnotation,
   PdfBookmarkItem,
+  PdfPageDimension,
+  PdfPageSpec,
   PdfSearchMatch,
   PdfTextSpan,
   RecentDocument,
@@ -98,6 +100,25 @@ export function createTauriIpc(): JazzDocsIpc {
         annotations,
       });
     },
+    inspectPdfPages(path: string) {
+      return invoke<PdfPageDimension[]>("inspect_pdf_pages", { path });
+    },
+    applyPdfPagePlan(docId: string, specs: PdfPageSpec[]) {
+      return invoke<PdfPageDimension[]>("apply_pdf_page_plan", {
+        docId,
+        specs,
+      });
+    },
+    savePdfPages(docId: string) {
+      return invoke<PdfPageDimension[]>("save_pdf_pages", { docId });
+    },
+    extractPdfPages(docId: string, pageIndices: number[], outputPath: string) {
+      return invoke<void>("extract_pdf_pages", {
+        docId,
+        pageIndices,
+        outputPath,
+      });
+    },
     closePdfDocument(docId: string) {
       return invoke<void>("close_pdf_document", { docId });
     },
@@ -135,6 +156,14 @@ export function createTauriIpc(): JazzDocsIpc {
           { name: "PDF Document", extensions: ["pdf"] },
           { name: "Markdown Document", extensions: ["md", "markdown"] },
         ],
+      });
+      return typeof selected === "string" ? selected : null;
+    },
+    async pickOpenPdfPath() {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "PDF Document", extensions: ["pdf"] }],
       });
       return typeof selected === "string" ? selected : null;
     },

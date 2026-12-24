@@ -15,6 +15,7 @@
     splitPaneOpen: boolean;
     bookmarksDrawerOpen: boolean;
     annotationStripOpen: boolean;
+    pageManagerOpen: boolean;
     activeDocumentKind: DocumentKind | null;
     canSave: boolean;
     canViewDocument: boolean;
@@ -42,6 +43,7 @@
     onToggleSplitPane: () => void;
     onToggleBookmarksDrawer: () => void;
     onToggleAnnotationStrip: () => void;
+    onTogglePageManager: () => void;
     onZoomIn: () => void;
     onZoomOut: () => void;
     onResetZoom: () => void;
@@ -59,6 +61,7 @@
     splitPaneOpen,
     bookmarksDrawerOpen,
     annotationStripOpen,
+    pageManagerOpen,
     activeDocumentKind,
     canSave,
     canViewDocument,
@@ -86,6 +89,7 @@
     onToggleSplitPane,
     onToggleBookmarksDrawer,
     onToggleAnnotationStrip,
+    onTogglePageManager,
     onZoomIn,
     onZoomOut,
     onResetZoom,
@@ -342,6 +346,22 @@
               <span>Ctrl+Shift+A</span>
               <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
                 {annotationStripOpen ? "✓" : ""}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={pageManagerOpen}
+            disabled={!canAnnotatePdf}
+            onclick={onTogglePageManager}
+            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Manage Pages</span>
+            <span class="flex items-center gap-2 text-zinc-400">
+              <span>Ctrl+Shift+M</span>
+              <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+                {pageManagerOpen ? "✓" : ""}
               </span>
             </span>
           </button>

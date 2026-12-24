@@ -30,6 +30,27 @@ pub struct PdfPageDimension {
     pub page_index: usize,
     pub width_pt: f32,
     pub height_pt: f32,
+    #[serde(default)]
+    pub rotation_degrees: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PdfPageSource {
+    #[serde(rename_all = "camelCase")]
+    Original { page_index: usize },
+    #[serde(rename_all = "camelCase")]
+    External { path: String, page_index: usize },
+    #[serde(rename_all = "camelCase")]
+    Blank { width_pt: f32, height_pt: f32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPageSpec {
+    pub source: PdfPageSource,
+    #[serde(default)]
+    pub rotation_delta: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,6 +209,25 @@ enum PdfRequest {
         annotations: Vec<PdfAnnotation>,
         reply: mpsc::SyncSender<Result<Vec<PdfAnnotation>, CoreError>>,
     },
+    InspectPages {
+        path: PathBuf,
+        reply: mpsc::SyncSender<Result<Vec<PdfPageDimension>, CoreError>>,
+    },
+    ApplyPagePlan {
+        doc_id: String,
+        specs: Vec<PdfPageSpec>,
+        reply: mpsc::SyncSender<Result<Vec<PdfPageDimension>, CoreError>>,
+    },
+    SavePages {
+        doc_id: String,
+        reply: mpsc::SyncSender<Result<Vec<PdfPageDimension>, CoreError>>,
+    },
+    ExtractPages {
+        doc_id: String,
+        page_indices: Vec<usize>,
+        output_path: PathBuf,
+        reply: mpsc::SyncSender<Result<(), CoreError>>,
+    },
     Close {
         doc_id: String,
         reply: mpsc::SyncSender<()>,
@@ -196,6 +236,8 @@ enum PdfRequest {
 
 struct OpenPdfEntry<'a> {
     doc: PdfDocument<'a>,
+    base_doc: Option<PdfDocument<'a>>,
+    external_docs: HashMap<PathBuf, PdfDocument<'a>>,
     path: PathBuf,
     password: Option<String>,
 }
@@ -1190,21 +1232,316 @@ fn embed_annotations_in_pdf(
     save_lopdf_atomically(&mut doc, path)
 }
 
+fn rotation_to_degrees(rotation: PdfPageRenderRotation) -> u16 {
+    match rotation {
+        PdfPageRenderRotation::None => 0,
+        PdfPageRenderRotation::Degrees90 => 90,
+        PdfPageRenderRotation::Degrees180 => 180,
+        PdfPageRenderRotation::Degrees270 => 270,
+    }
+}
+
+fn degrees_to_rotation(degrees: i32) -> PdfPageRenderRotation {
+    match degrees.rem_euclid(360) {
+        90 => PdfPageRenderRotation::Degrees90,
+        180 => PdfPageRenderRotation::Degrees180,
+        270 => PdfPageRenderRotation::Degrees270,
+        _ => PdfPageRenderRotation::None,
+    }
+}
+
+fn temp_atomic_pdf_path(path: &Path) -> PathBuf {
+    let parent_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document.pdf");
+    parent_dir.join(format!(".{file_name}.jazzdocs-{nonce}.tmp"))
+}
+
 fn read_page_dimensions(doc: &PdfDocument<'_>) -> Result<Vec<PdfPageDimension>, CoreError> {
     let page_count = doc.pages().len() as usize;
     let mut pages = Vec::with_capacity(page_count);
     for idx in 0..page_count {
-        let size = doc
+        let page = doc
             .pages()
-            .page_size(idx as PdfPageIndex)
-            .map_err(|e| CoreError::Pdf(format!("Failed to read size of page {idx}: {e}")))?;
+            .get(idx as PdfPageIndex)
+            .map_err(|e| CoreError::Pdf(format!("Failed to load page {idx}: {e}")))?;
+        let rotation_degrees =
+            rotation_to_degrees(page.rotation().unwrap_or(PdfPageRenderRotation::None));
         pages.push(PdfPageDimension {
             page_index: idx,
-            width_pt: size.width().value,
-            height_pt: size.height().value,
+            width_pt: page.width().value,
+            height_pt: page.height().value,
+            rotation_degrees,
         });
     }
     Ok(pages)
+}
+
+fn apply_page_plan_to_entry<'a>(
+    entry: &mut OpenPdfEntry<'a>,
+    pdfium: &'a Pdfium,
+    specs: &[PdfPageSpec],
+) -> Result<Vec<PdfPageDimension>, CoreError> {
+    if specs.is_empty() {
+        return Err(CoreError::Pdf(
+            "A PDF Document must contain at least one page.".to_string(),
+        ));
+    }
+
+    if entry.base_doc.is_none() {
+        let base = pdfium
+            .load_pdf_from_file(&entry.path, entry.password.as_deref())
+            .map_err(|e| {
+                CoreError::Pdf(format!(
+                    "Failed to load base PDF Document '{}': {e}",
+                    entry.path.display()
+                ))
+            })?;
+        entry.base_doc = Some(base);
+    }
+
+    // Pre-load any referenced external PDF files into entry.external_docs
+    for spec in specs {
+        if let PdfPageSource::External { path, .. } = &spec.source {
+            let ext_path = PathBuf::from(path);
+            if !entry.external_docs.contains_key(&ext_path) {
+                let ext_doc = pdfium.load_pdf_from_file(&ext_path, None).map_err(|e| {
+                    CoreError::Pdf(format!(
+                        "Failed to open PDF Document '{}' for merge: {e}",
+                        ext_path.display()
+                    ))
+                })?;
+                entry.external_docs.insert(ext_path, ext_doc);
+            }
+        }
+    }
+
+    let base_doc = entry
+        .base_doc
+        .as_ref()
+        .ok_or_else(|| CoreError::Pdf("Base PDF Document unavailable".to_string()))?;
+
+    let mut new_doc = pdfium
+        .create_new_pdf()
+        .map_err(|e| CoreError::Pdf(format!("Failed to create PDFium working document: {e}")))?;
+
+    for (dest_idx, spec) in specs.iter().enumerate() {
+        let dest_page_index = dest_idx as PdfPageIndex;
+        match &spec.source {
+            PdfPageSource::Original { page_index } => {
+                let src_len = base_doc.pages().len() as usize;
+                if *page_index >= src_len {
+                    return Err(CoreError::Pdf(format!(
+                        "Source page index {page_index} out of bounds (base document has {src_len} pages)"
+                    )));
+                }
+                new_doc
+                    .pages_mut()
+                    .copy_page_from_document(base_doc, *page_index as PdfPageIndex, dest_page_index)
+                    .map_err(|e| {
+                        CoreError::Pdf(format!("Failed to copy page {page_index}: {e}"))
+                    })?;
+            }
+            PdfPageSource::External { path, page_index } => {
+                let ext_path = PathBuf::from(path);
+                let ext_doc = entry.external_docs.get(&ext_path).ok_or_else(|| {
+                    CoreError::Pdf(format!("Merged PDF Document '{path}' is not loaded"))
+                })?;
+                let src_len = ext_doc.pages().len() as usize;
+                if *page_index >= src_len {
+                    return Err(CoreError::Pdf(format!(
+                        "Merged page index {page_index} out of bounds in '{path}' ({src_len} pages)"
+                    )));
+                }
+                new_doc
+                    .pages_mut()
+                    .copy_page_from_document(ext_doc, *page_index as PdfPageIndex, dest_page_index)
+                    .map_err(|e| {
+                        CoreError::Pdf(format!(
+                            "Failed to copy page {page_index} from '{path}': {e}"
+                        ))
+                    })?;
+            }
+            PdfPageSource::Blank {
+                width_pt,
+                height_pt,
+            } => {
+                let w = if width_pt.is_finite() && *width_pt > 0.0 {
+                    *width_pt
+                } else {
+                    612.0
+                };
+                let h = if height_pt.is_finite() && *height_pt > 0.0 {
+                    *height_pt
+                } else {
+                    792.0
+                };
+                new_doc
+                    .pages_mut()
+                    .create_page_at_index(
+                        PdfPagePaperSize::Custom(PdfPoints::new(w), PdfPoints::new(h)),
+                        dest_page_index,
+                    )
+                    .map_err(|e| {
+                        CoreError::Pdf(format!(
+                            "Failed to insert blank page at index {dest_idx}: {e}"
+                        ))
+                    })?;
+            }
+        }
+
+        let delta = spec.rotation_delta.rem_euclid(360);
+        if delta != 0 {
+            let mut page = new_doc.pages_mut().get(dest_page_index).map_err(|e| {
+                CoreError::Pdf(format!("Failed to load page {dest_idx} for rotation: {e}"))
+            })?;
+            let current =
+                rotation_to_degrees(page.rotation().unwrap_or(PdfPageRenderRotation::None)) as i32;
+            page.set_rotation(degrees_to_rotation(current + delta));
+        }
+    }
+
+    let dimensions = read_page_dimensions(&new_doc)?;
+    entry.doc = new_doc;
+    Ok(dimensions)
+}
+
+fn save_pages_and_reload<'a>(
+    open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
+    pdfium: &'a Pdfium,
+    doc_id: String,
+) -> Result<Vec<PdfPageDimension>, CoreError> {
+    let entry = open_docs
+        .remove(&doc_id)
+        .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
+    let path = entry.path;
+    let password = entry.password;
+    let tmp_path = temp_atomic_pdf_path(&path);
+
+    if let Err(err) = entry.doc.save_to_file(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        // Restore entry so the open document stays usable
+        open_docs.insert(
+            doc_id,
+            OpenPdfEntry {
+                doc: entry.doc,
+                base_doc: entry.base_doc,
+                external_docs: entry.external_docs,
+                path: path.clone(),
+                password,
+            },
+        );
+        return Err(CoreError::Pdf(format!(
+            "Failed to write updated PDF Document '{}': {err}",
+            path.display()
+        )));
+    }
+
+    // Release all PDFium handles before atomic rename so Windows does not hold a file lock
+    drop(entry.doc);
+    drop(entry.base_doc);
+    drop(entry.external_docs);
+
+    if let Err(err) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        // Attempt to reopen original file so the handle isn't lost
+        if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
+            open_docs.insert(
+                doc_id,
+                OpenPdfEntry {
+                    doc: reopened,
+                    base_doc: None,
+                    external_docs: HashMap::new(),
+                    path,
+                    password,
+                },
+            );
+        }
+        return Err(CoreError::Io(err));
+    }
+
+    let reloaded = pdfium
+        .load_pdf_from_file(&path, password.as_deref())
+        .map_err(|e| {
+            CoreError::Pdf(format!(
+                "Saved PDF pages, but failed to reload PDF Document '{}': {e}",
+                path.display()
+            ))
+        })?;
+    let dimensions = read_page_dimensions(&reloaded)?;
+    open_docs.insert(
+        doc_id,
+        OpenPdfEntry {
+            doc: reloaded,
+            base_doc: None,
+            external_docs: HashMap::new(),
+            path,
+            password,
+        },
+    );
+    Ok(dimensions)
+}
+
+fn extract_pages_to_file<'a>(
+    doc: &PdfDocument<'a>,
+    pdfium: &'a Pdfium,
+    page_indices: &[usize],
+    output_path: &Path,
+) -> Result<(), CoreError> {
+    if page_indices.is_empty() {
+        return Err(CoreError::Pdf(
+            "Select at least one page to extract.".to_string(),
+        ));
+    }
+    let total_pages = doc.pages().len() as usize;
+    for &idx in page_indices {
+        if idx >= total_pages {
+            return Err(CoreError::Pdf(format!(
+                "Extract page index {idx} out of bounds (document has {total_pages} pages)"
+            )));
+        }
+    }
+
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut extracted = pdfium
+        .create_new_pdf()
+        .map_err(|e| CoreError::Pdf(format!("Failed to create PDFium extract document: {e}")))?;
+
+    for (dest_idx, &src_idx) in page_indices.iter().enumerate() {
+        extracted
+            .pages_mut()
+            .copy_page_from_document(doc, src_idx as PdfPageIndex, dest_idx as PdfPageIndex)
+            .map_err(|e| {
+                CoreError::Pdf(format!("Failed to extract page {src_idx}: {e}"))
+            })?;
+    }
+
+    let tmp_path = temp_atomic_pdf_path(output_path);
+    if let Err(err) = extracted.save_to_file(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(CoreError::Pdf(format!(
+            "Failed to save extracted PDF Document '{}': {err}",
+            output_path.display()
+        )));
+    }
+    drop(extracted);
+
+    if let Err(err) = std::fs::rename(&tmp_path, output_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(CoreError::Io(err));
+    }
+    Ok(())
 }
 
 fn render_page_to_png(
@@ -1342,8 +1679,10 @@ fn embed_and_reload<'a, T>(
         .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
     let path = entry.path;
     let password = entry.password;
-    // Drop PDFium document handle first so Windows does not hold a file lock
+    // Drop PDFium document handles first so Windows does not hold a file lock
     drop(entry.doc);
+    drop(entry.base_doc);
+    drop(entry.external_docs);
     let embed_result = embed_fn(&path);
     match pdfium.load_pdf_from_file(&path, password.as_deref()) {
         Ok(reloaded) => {
@@ -1352,6 +1691,8 @@ fn embed_and_reload<'a, T>(
                 doc_id,
                 OpenPdfEntry {
                     doc: reloaded,
+                    base_doc: None,
+                    external_docs: HashMap::new(),
                     path,
                     password,
                 },
@@ -1408,6 +1749,8 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                         doc_id.clone(),
                                         OpenPdfEntry {
                                             doc,
+                                            base_doc: None,
+                                            external_docs: HashMap::new(),
                                             path,
                                             password,
                                         },
@@ -1520,6 +1863,54 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                             |path| embed_annotations_in_pdf(path, &annotations),
                             read_annotations,
                         );
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::InspectPages { path, reply } => {
+                        let res = pdfium
+                            .load_pdf_from_file(&path, None)
+                            .map_err(|e| {
+                                CoreError::Pdf(format!(
+                                    "Failed to inspect PDF Document '{}': {e}",
+                                    path.display()
+                                ))
+                            })
+                            .and_then(|doc| read_page_dimensions(&doc));
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::ApplyPagePlan {
+                        doc_id,
+                        specs,
+                        reply,
+                    } => {
+                        let res = match open_docs.get_mut(&doc_id) {
+                            Some(entry) => apply_page_plan_to_entry(entry, &pdfium, &specs),
+                            None => Err(CoreError::Pdf(format!(
+                                "PDF Document '{doc_id}' is not open"
+                            ))),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::SavePages { doc_id, reply } => {
+                        let res = save_pages_and_reload(&mut open_docs, &pdfium, doc_id);
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::ExtractPages {
+                        doc_id,
+                        page_indices,
+                        output_path,
+                        reply,
+                    } => {
+                        let res = match open_docs.get(&doc_id) {
+                            Some(entry) => extract_pages_to_file(
+                                &entry.doc,
+                                &pdfium,
+                                &page_indices,
+                                &output_path,
+                            ),
+                            None => Err(CoreError::Pdf(format!(
+                                "PDF Document '{doc_id}' is not open"
+                            ))),
+                        };
                         let _ = reply.send(res);
                     }
                     PdfRequest::Close { doc_id, reply } => {
@@ -1662,6 +2053,51 @@ pub fn save_pdf_annotations(
     request_worker(|reply| PdfRequest::SaveAnnotations {
         doc_id: doc_id_owned,
         annotations: annotations_owned,
+        reply,
+    })?
+}
+
+pub fn inspect_pdf_pages(path: &Path) -> Result<Vec<PdfPageDimension>, CoreError> {
+    let path_buf = path.to_path_buf();
+    request_worker(|reply| PdfRequest::InspectPages {
+        path: path_buf,
+        reply,
+    })?
+}
+
+pub fn apply_pdf_page_plan(
+    doc_id: &str,
+    specs: &[PdfPageSpec],
+) -> Result<Vec<PdfPageDimension>, CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    let specs_owned = specs.to_vec();
+    request_worker(|reply| PdfRequest::ApplyPagePlan {
+        doc_id: doc_id_owned,
+        specs: specs_owned,
+        reply,
+    })?
+}
+
+pub fn save_pdf_pages(doc_id: &str) -> Result<Vec<PdfPageDimension>, CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    request_worker(|reply| PdfRequest::SavePages {
+        doc_id: doc_id_owned,
+        reply,
+    })?
+}
+
+pub fn extract_pdf_pages(
+    doc_id: &str,
+    page_indices: &[usize],
+    output_path: &Path,
+) -> Result<(), CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    let indices_owned = page_indices.to_vec();
+    let out_buf = output_path.to_path_buf();
+    request_worker(|reply| PdfRequest::ExtractPages {
+        doc_id: doc_id_owned,
+        page_indices: indices_owned,
+        output_path: out_buf,
         reply,
     })?
 }

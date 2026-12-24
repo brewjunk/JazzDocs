@@ -33,6 +33,17 @@ export interface PdfPageDimension {
   pageIndex: number;
   widthPt: number;
   heightPt: number;
+  rotationDegrees?: number;
+}
+
+export type PdfPageSource =
+  | { kind: "original"; pageIndex: number }
+  | { kind: "external"; path: string; pageIndex: number }
+  | { kind: "blank"; widthPt: number; heightPt: number };
+
+export interface PdfPageSpec {
+  source: PdfPageSource;
+  rotationDelta: number;
 }
 
 export interface PdfBookmarkItem {
@@ -154,6 +165,17 @@ export interface JazzDocsIpc {
     docId: string,
     annotations: PdfAnnotation[],
   ): Promise<PdfAnnotation[]>;
+  inspectPdfPages(path: string): Promise<PdfPageDimension[]>;
+  applyPdfPagePlan(
+    docId: string,
+    specs: PdfPageSpec[],
+  ): Promise<PdfPageDimension[]>;
+  savePdfPages(docId: string): Promise<PdfPageDimension[]>;
+  extractPdfPages(
+    docId: string,
+    pageIndices: number[],
+    outputPath: string,
+  ): Promise<void>;
   closePdfDocument(docId: string): Promise<void>;
   printPdfDocument(docId: string): Promise<void>;
   exportMarkdownToPdf(
@@ -167,6 +189,7 @@ export interface JazzDocsIpc {
     title: string,
   ): Promise<void>;
   pickOpenDocumentPath(): Promise<string | null>;
+  pickOpenPdfPath(): Promise<string | null>;
   pickSaveMarkdownPath(defaultFileName: string): Promise<string | null>;
   pickSavePdfPath(defaultFileName: string): Promise<string | null>;
   onFileDrop(handler: (paths: string[]) => void): Promise<() => void>;
