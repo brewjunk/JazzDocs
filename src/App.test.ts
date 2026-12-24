@@ -22,6 +22,7 @@ describe("JazzDocs Shell & Theme", () => {
     await waitFor(() => {
       expect(fake.themeChanges).toEqual(["dark"]);
       expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(document.documentElement.style.colorScheme).toBe("dark");
     });
     expect(screen.getByRole("button", { name: /Switch to Light Mode/i })).toBeInTheDocument();
   });
@@ -33,6 +34,7 @@ describe("JazzDocs Shell & Theme", () => {
 
     await waitFor(() => {
       expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(document.documentElement.style.colorScheme).toBe("dark");
     });
     expect(screen.getByRole("button", { name: /Switch to Light Mode/i })).toBeInTheDocument();
   });
@@ -96,7 +98,7 @@ describe("Start View & Markdown Document Authoring", () => {
     expect(fake.savedFiles["C:/Docs/should-not-be-used.md"]).toBeUndefined();
   });
 
-  it("opens an existing .md file via File -> Open and saves a copy via File -> Save As", async () => {
+  it("opens an existing Markdown Document via File -> Open and saves a copy via File -> Save As", async () => {
     const fake = createFakeIpc({
       files: { "C:/Docs/existing.md": "Original text" },
       nextOpenPath: "C:/Docs/existing.md",
@@ -121,7 +123,7 @@ describe("Start View & Markdown Document Authoring", () => {
     expect(screen.getByText("copy.md")).toBeInTheDocument();
   });
 
-  it("opens a dropped .md file via drag-and-drop and updates Recent Documents", async () => {
+  it("opens a dropped Markdown Document via drag-and-drop and updates Recent Documents", async () => {
     const fake = createFakeIpc({
       files: { "C:/Docs/dropped.md": "# Dropped Content" },
     });

@@ -77,3 +77,18 @@ fn opening_unsupported_format_returns_error_and_does_not_record_recent() {
     assert!(matches!(err, CoreError::UnsupportedFormat(_)));
     assert!(core.list_recent_documents().expect("recent").is_empty());
 }
+
+#[test]
+fn saving_markdown_document_with_unsupported_extension_returns_error() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let txt_path = docs_dir.path().join("draft.txt");
+    let err = core
+        .save_markdown_document(&txt_path, "# Draft")
+        .expect_err("should reject non-markdown save path");
+    assert!(matches!(err, CoreError::UnsupportedFormat(_)));
+    assert!(!txt_path.exists());
+    assert!(core.list_recent_documents().expect("recent").is_empty());
+}

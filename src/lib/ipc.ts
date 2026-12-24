@@ -7,7 +7,7 @@ export interface AppPreferences {
 export interface RecentDocument {
   path: string;
   title: string;
-  kind: "markdown" | "pdf";
+  kind: "markdown";
 }
 
 export interface MarkdownDocument {

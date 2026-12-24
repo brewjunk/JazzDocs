@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import MarkdownEditor from "./components/MarkdownEditor.svelte";
+  import StartView from "./components/StartView.svelte";
+  import Titlebar, { type MenuId } from "./components/Titlebar.svelte";
   import type {
     JazzDocsIpc,
     MarkdownDocument,
@@ -10,8 +13,6 @@
   interface Props {
     ipc: JazzDocsIpc;
   }
-
-  type MenuId = "file" | "edit" | "view" | "share" | null;
 
   let { ipc }: Props = $props();
 
@@ -26,9 +27,14 @@
     activeDocument !== null && activeDocument.content !== savedContent,
   );
 
+  function formatError(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
   function applyTheme(next: Theme) {
     theme = next;
     document.documentElement.classList.toggle("dark", next === "dark");
+    document.documentElement.style.colorScheme = next;
   }
 
   async function refreshRecent() {
@@ -59,11 +65,11 @@
       savedContent = doc.content;
       await refreshRecent();
     } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
+      errorMessage = formatError(err);
     }
   }
 
-  async function handleOpenFile() {
+  async function handleOpenDocument() {
     openMenu = null;
     const selected = await ipc.pickOpenMarkdownPath();
     if (selected) {
@@ -71,32 +77,8 @@
     }
   }
 
-  async function handleSave() {
-    openMenu = null;
+  async function saveActiveDocument(targetPath: string) {
     if (!activeDocument) return;
-    if (!activeDocument.path) {
-      await handleSaveAs();
-      return;
-    }
-    try {
-      errorMessage = null;
-      const saved = await ipc.saveMarkdownDocument(
-        activeDocument.path,
-        activeDocument.content,
-      );
-      activeDocument = saved;
-      savedContent = saved.content;
-      await refreshRecent();
-    } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
-    }
-  }
-
-  async function handleSaveAs() {
-    openMenu = null;
-    if (!activeDocument) return;
-    const targetPath = await ipc.pickSaveMarkdownPath(activeDocument.title);
-    if (!targetPath) return;
     try {
       errorMessage = null;
       const saved = await ipc.saveMarkdownDocument(
@@ -107,8 +89,26 @@
       savedContent = saved.content;
       await refreshRecent();
     } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
+      errorMessage = formatError(err);
     }
+  }
+
+  async function handleSave() {
+    openMenu = null;
+    if (!activeDocument) return;
+    if (!activeDocument.path) {
+      await handleSaveAs();
+      return;
+    }
+    await saveActiveDocument(activeDocument.path);
+  }
+
+  async function handleSaveAs() {
+    openMenu = null;
+    if (!activeDocument) return;
+    const targetPath = await ipc.pickSaveMarkdownPath(activeDocument.title);
+    if (!targetPath) return;
+    await saveActiveDocument(targetPath);
   }
 
   function handleCloseDocument() {
@@ -118,7 +118,7 @@
     errorMessage = null;
   }
 
-  function toggleMenu(menu: Exclude<MenuId, null>) {
+  function handleToggleMenu(menu: Exclude<MenuId, null>) {
     openMenu = openMenu === menu ? null : menu;
   }
 
@@ -138,7 +138,7 @@
       }
     } else if (key === "o") {
       event.preventDefault();
-      void handleOpenFile();
+      void handleOpenDocument();
     } else if (key === "n") {
       event.preventDefault();
       void handleNewMarkdown();
@@ -190,209 +190,22 @@
   }}
   role="presentation"
 >
-  <header
-    data-tauri-drag-region
-    class="relative z-20 flex h-10 shrink-0 select-none items-center justify-between border-b border-zinc-200 bg-zinc-50 px-2 dark:border-zinc-800 dark:bg-zinc-900"
-  >
-    <nav
-      aria-label="Application menu"
-      class="flex items-center gap-0.5"
-      onclick={(e) => e.stopPropagation()}
-      role="presentation"
-    >
-      <div class="relative">
-        <button
-          type="button"
-          aria-expanded={openMenu === "file"}
-          aria-haspopup="menu"
-          onclick={() => toggleMenu("file")}
-          class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        >
-          File
-        </button>
-        {#if openMenu === "file"}
-          <div
-            role="menu"
-            class="absolute left-0 top-full mt-1 w-48 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onclick={handleNewMarkdown}
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>New Markdown</span>
-              <span class="text-zinc-400">Ctrl+N</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onclick={handleOpenFile}
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>Open…</span>
-              <span class="text-zinc-400">Ctrl+O</span>
-            </button>
-            <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!activeDocument}
-              onclick={handleSave}
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>Save</span>
-              <span class="text-zinc-400">Ctrl+S</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!activeDocument}
-              onclick={handleSaveAs}
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>Save As…</span>
-              <span class="text-zinc-400">Ctrl+Shift+S</span>
-            </button>
-            {#if activeDocument}
-              <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
-              <button
-                type="button"
-                role="menuitem"
-                onclick={handleCloseDocument}
-                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                <span>Close Document</span>
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </div>
-
-      <div class="relative">
-        <button
-          type="button"
-          aria-expanded={openMenu === "edit"}
-          aria-haspopup="menu"
-          onclick={() => toggleMenu("edit")}
-          class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        >
-          Edit
-        </button>
-        {#if openMenu === "edit"}
-          <div
-            role="menu"
-            class="absolute left-0 top-full mt-1 w-44 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            <div class="px-3 py-1.5 text-xs text-zinc-400 dark:text-zinc-500">
-              No edit actions yet
-            </div>
-          </div>
-        {/if}
-      </div>
-
-      <div class="relative">
-        <button
-          type="button"
-          aria-expanded={openMenu === "view"}
-          aria-haspopup="menu"
-          onclick={() => toggleMenu("view")}
-          class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        >
-          View
-        </button>
-        {#if openMenu === "view"}
-          <div
-            role="menu"
-            class="absolute left-0 top-full mt-1 w-48 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onclick={handleToggleTheme}
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>{theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}</span>
-            </button>
-          </div>
-        {/if}
-      </div>
-
-      <div class="relative">
-        <button
-          type="button"
-          aria-expanded={openMenu === "share"}
-          aria-haspopup="menu"
-          onclick={() => toggleMenu("share")}
-          class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        >
-          Share
-        </button>
-        {#if openMenu === "share"}
-          <div
-            role="menu"
-            class="absolute left-0 top-full mt-1 w-48 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            <div class="px-3 py-1.5 text-xs text-zinc-400 dark:text-zinc-500">
-              Email sharing coming soon
-            </div>
-          </div>
-        {/if}
-      </div>
-    </nav>
-
-    <div
-      data-tauri-drag-region
-      class="flex min-w-0 flex-1 items-center justify-center px-4 text-xs text-zinc-600 dark:text-zinc-400"
-    >
-      {#if activeDocument}
-        <span class="truncate font-medium text-zinc-800 dark:text-zinc-200">
-          {activeDocument.title}
-        </span>
-        {#if isDirty}
-          <span aria-label="Unsaved changes" class="ml-1.5 text-amber-500">●</span>
-        {/if}
-      {:else}
-        <span class="font-medium tracking-tight text-zinc-500 dark:text-zinc-400">JazzDocs</span>
-      {/if}
-    </div>
-
-    <div class="flex items-center gap-1">
-      <button
-        type="button"
-        onclick={handleToggleTheme}
-        aria-label={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
-        title={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
-        class="rounded px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-      >
-        {theme === "light" ? "Dark" : "Light"}
-      </button>
-      <button
-        type="button"
-        onclick={() => ipc.minimizeWindow()}
-        aria-label="Minimize"
-        class="rounded px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
-      >
-        &#x2212;
-      </button>
-      <button
-        type="button"
-        onclick={() => ipc.toggleMaximizeWindow()}
-        aria-label="Maximize"
-        class="rounded px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
-      >
-        &#x25A1;
-      </button>
-      <button
-        type="button"
-        onclick={() => ipc.closeWindow()}
-        aria-label="Close"
-        class="rounded px-2 py-1 text-xs text-zinc-600 hover:bg-red-500 hover:text-white dark:text-zinc-300 dark:hover:bg-red-600"
-      >
-        &#x2715;
-      </button>
-    </div>
-  </header>
+  <Titlebar
+    {theme}
+    {activeDocument}
+    {isDirty}
+    {openMenu}
+    onToggleMenu={handleToggleMenu}
+    onNewMarkdown={() => void handleNewMarkdown()}
+    onOpenDocument={() => void handleOpenDocument()}
+    onSave={() => void handleSave()}
+    onSaveAs={() => void handleSaveAs()}
+    onCloseDocument={handleCloseDocument}
+    onToggleTheme={() => void handleToggleTheme()}
+    onMinimize={() => void ipc.minimizeWindow()}
+    onToggleMaximize={() => void ipc.toggleMaximizeWindow()}
+    onCloseWindow={() => void ipc.closeWindow()}
+  />
 
   {#if errorMessage}
     <div
@@ -412,70 +225,14 @@
 
   <main class="flex flex-1 flex-col overflow-auto">
     {#if activeDocument}
-      <div class="mx-auto flex w-full max-w-3xl flex-1 flex-col px-8 py-6">
-        <textarea
-          aria-label="Markdown Document editor"
-          bind:value={activeDocument.content}
-          placeholder="Start writing Markdown..."
-          class="flex-1 resize-none bg-transparent font-mono text-sm leading-relaxed text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100 dark:placeholder:text-zinc-600"
-        ></textarea>
-      </div>
+      <MarkdownEditor bind:content={activeDocument.content} />
     {:else}
-      <section class="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-12">
-        <h1 class="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-          JazzDocs
-        </h1>
-        <p class="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-          Minimalist PDF &amp; Markdown viewer and editor
-        </p>
-
-        <div class="mt-6 flex gap-3">
-          <button
-            type="button"
-            onclick={handleNewMarkdown}
-            class="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-          >
-            New Markdown
-          </button>
-          <button
-            type="button"
-            onclick={handleOpenFile}
-            class="rounded-md border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            Open File
-          </button>
-        </div>
-
-        <div class="mt-8">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Recent Documents
-          </h2>
-          {#if recentDocuments.length === 0}
-            <p class="mt-2 text-sm text-zinc-400 dark:text-zinc-500">
-              No recent documents yet.
-            </p>
-          {:else}
-            <ul class="mt-2 divide-y divide-zinc-100 dark:divide-zinc-800/80">
-              {#each recentDocuments as doc (doc.path)}
-                <li>
-                  <button
-                    type="button"
-                    onclick={() => openMarkdownByPath(doc.path)}
-                    class="flex w-full items-center justify-between rounded px-2 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-900"
-                  >
-                    <span class="truncate font-medium text-zinc-800 dark:text-zinc-200">
-                      {doc.title}
-                    </span>
-                    <span class="ml-3 truncate text-xs text-zinc-400 dark:text-zinc-500">
-                      {doc.path}
-                    </span>
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
-      </section>
+      <StartView
+        {recentDocuments}
+        onNewMarkdown={() => void handleNewMarkdown()}
+        onOpenDocument={() => void handleOpenDocument()}
+        onOpenRecent={(path) => void openMarkdownByPath(path)}
+      />
     {/if}
   </main>
 </div>

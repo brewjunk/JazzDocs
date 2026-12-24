@@ -1,3 +1,4 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,7 +33,6 @@ pub struct AppPreferences {
 #[serde(rename_all = "lowercase")]
 pub enum DocumentKind {
     Markdown,
-    Pdf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,38 +67,42 @@ impl AppCore {
         self.app_data_dir.join("recent_documents.json")
     }
 
-    pub fn get_preferences(&self) -> Result<AppPreferences, CoreError> {
-        let path = self.preferences_path();
+    fn read_json_or_default<T: DeserializeOwned + Default>(
+        &self,
+        path: &Path,
+    ) -> Result<T, CoreError> {
         if !path.exists() {
-            return Ok(AppPreferences::default());
+            return Ok(T::default());
         }
         let raw = fs::read_to_string(path)?;
-        let prefs: AppPreferences = serde_json::from_str(&raw)?;
-        Ok(prefs)
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), CoreError> {
+        let json = serde_json::to_string_pretty(value)?;
+        fs::write(path, json)?;
+        Ok(())
+    }
+
+    pub fn get_preferences(&self) -> Result<AppPreferences, CoreError> {
+        self.read_json_or_default(&self.preferences_path())
     }
 
     pub fn set_theme(&self, theme: Theme) -> Result<AppPreferences, CoreError> {
         let mut prefs = self.get_preferences()?;
         prefs.theme = theme;
-        let json = serde_json::to_string_pretty(&prefs)?;
-        fs::write(self.preferences_path(), json)?;
+        self.write_json(&self.preferences_path(), &prefs)?;
         Ok(prefs)
     }
 
     pub fn list_recent_documents(&self) -> Result<Vec<RecentDocument>, CoreError> {
-        let path = self.recent_documents_path();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(path)?;
-        let recent: Vec<RecentDocument> = serde_json::from_str(&raw)?;
-        Ok(recent)
+        self.read_json_or_default(&self.recent_documents_path())
     }
 
     fn record_recent_document(&self, path: &Path, kind: DocumentKind) -> Result<(), CoreError> {
         let mut recent = self.list_recent_documents()?;
         let path_str = path.to_string_lossy().to_string();
-        let title = file_title(path);
+        let title = document_title(path);
         recent.retain(|entry| !paths_equal(&entry.path, &path_str));
         recent.insert(
             0,
@@ -109,9 +113,7 @@ impl AppCore {
             },
         );
         recent.truncate(MAX_RECENT_DOCUMENTS);
-        let json = serde_json::to_string_pretty(&recent)?;
-        fs::write(self.recent_documents_path(), json)?;
-        Ok(())
+        self.write_json(&self.recent_documents_path(), &recent)
     }
 
     pub fn create_markdown_document(&self) -> MarkdownDocument {
@@ -128,7 +130,7 @@ impl AppCore {
         self.record_recent_document(path, DocumentKind::Markdown)?;
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
-            title: file_title(path),
+            title: document_title(path),
             content,
         })
     }
@@ -138,6 +140,7 @@ impl AppCore {
         path: &Path,
         content: &str,
     ) -> Result<MarkdownDocument, CoreError> {
+        ensure_markdown_extension(path)?;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -147,7 +150,7 @@ impl AppCore {
         self.record_recent_document(path, DocumentKind::Markdown)?;
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
-            title: file_title(path),
+            title: document_title(path),
             content: content.to_string(),
         })
     }
@@ -166,7 +169,7 @@ fn ensure_markdown_extension(path: &Path) -> Result<(), CoreError> {
     }
 }
 
-fn file_title(path: &Path) -> String {
+fn document_title(path: &Path) -> String {
     path.file_name()
         .and_then(|n| n.to_str())
         .map(|s| s.to_string())

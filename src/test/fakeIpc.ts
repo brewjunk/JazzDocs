@@ -44,7 +44,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     const entry: RecentDocument = {
       path,
       title: titleFromPath(path),
-      kind: path.toLowerCase().endsWith(".pdf") ? "pdf" : "markdown",
+      kind: "markdown",
     };
     recent = [entry, ...recent.filter((r) => r.path !== path)].slice(0, 10);
   }
