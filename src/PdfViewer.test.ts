@@ -1013,7 +1013,7 @@ describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Inse
     ).toBeInTheDocument();
   });
 
-  it("merges another PDF file into the active document and extracts selected pages into a new PDF file", async () => {
+  it("merges another PDF Document into the active document and extracts selected pages into a new PDF Document", async () => {
     const fake = createFakeIpc({
       pdfs: {
         "C:/Docs/report.pdf": {
@@ -1052,7 +1052,9 @@ describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Inse
       expect(screen.getAllByTestId("page-manager-card")).toHaveLength(4);
     });
 
-    // Undo merge reverts to 2 pages; Redo brings all 4 pages back
+    // Undo merge reverts to 2 pages (even if a page checkbox has focus); Redo brings all 4 pages back
+    const page1Checkbox = screen.getByRole("checkbox", { name: "Select page 1" });
+    page1Checkbox.focus();
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => {
       expect(screen.getAllByTestId("page-manager-card")).toHaveLength(2);

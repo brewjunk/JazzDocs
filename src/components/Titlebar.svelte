@@ -20,7 +20,7 @@
     canSave: boolean;
     canViewDocument: boolean;
     canToggleBookmarks: boolean;
-    canAnnotatePdf: boolean;
+    canEditPdf: boolean;
     canUndoRedo: boolean;
     canPrint: boolean;
     tabs: TitlebarTab[];
@@ -66,7 +66,7 @@
     canSave,
     canViewDocument,
     canToggleBookmarks,
-    canAnnotatePdf,
+    canEditPdf,
     canUndoRedo,
     canPrint,
     tabs,
@@ -337,7 +337,7 @@
             type="button"
             role="menuitemcheckbox"
             aria-checked={annotationStripOpen}
-            disabled={!canAnnotatePdf}
+            disabled={!canEditPdf}
             onclick={onToggleAnnotationStrip}
             class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -353,7 +353,7 @@
             type="button"
             role="menuitemcheckbox"
             aria-checked={pageManagerOpen}
-            disabled={!canAnnotatePdf}
+            disabled={!canEditPdf}
             onclick={onTogglePageManager}
             class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >

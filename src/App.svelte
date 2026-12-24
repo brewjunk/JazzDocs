@@ -20,7 +20,7 @@
     annotationsEqual,
     cloneAnnotations,
   } from "./lib/pdfAnnotations";
-  import { cloneBookmarkTree } from "./lib/pdfBookmarks";
+  import { bookmarksEqual, cloneBookmarkTree } from "./lib/pdfBookmarks";
   import {
     clonePageSpecs,
     createInitialPageSpecs,
@@ -61,6 +61,7 @@
     pageManagerOpen: boolean;
     pageOperationBusy: boolean;
     bookmarks: PdfBookmarkItem[];
+    savedBookmarks: PdfBookmarkItem[];
     bookmarksDirty: boolean;
     bookmarksVersion: number;
     annotations: PdfAnnotation[];
@@ -131,7 +132,7 @@
     activePdfTab !== null && !activePdfTab.locked,
   );
 
-  const canAnnotatePdf = $derived(
+  const canEditPdf = $derived(
     activePdfTab !== null && !activePdfTab.locked,
   );
 
@@ -209,7 +210,8 @@
       pagesVersion: 0,
       pageManagerOpen: false,
       pageOperationBusy: false,
-      bookmarks: doc.bookmarks,
+      bookmarks: cloneBookmarkTree(doc.bookmarks),
+      savedBookmarks: cloneBookmarkTree(doc.bookmarks),
       bookmarksDirty: false,
       bookmarksVersion: 0,
       annotations: initialAnnotations,
@@ -245,6 +247,7 @@
       pageManagerOpen: false,
       pageOperationBusy: false,
       bookmarks: [],
+      savedBookmarks: [],
       bookmarksDirty: false,
       bookmarksVersion: 0,
       annotations: [],
@@ -420,7 +423,8 @@
         tab.pagesVersion = 0;
         tab.pageManagerOpen = false;
         tab.pageOperationBusy = false;
-        tab.bookmarks = result.document.bookmarks;
+        tab.bookmarks = cloneBookmarkTree(result.document.bookmarks);
+        tab.savedBookmarks = cloneBookmarkTree(result.document.bookmarks);
         tab.bookmarksDirty = false;
         tab.annotations = initialAnnotations;
         tab.savedAnnotations = cloneAnnotations(initialAnnotations);
@@ -469,7 +473,7 @@
 
   function handlePdfBookmarksChange(tab: PdfTab, next: PdfBookmarkItem[]) {
     tab.bookmarks = next;
-    tab.bookmarksDirty = true;
+    tab.bookmarksDirty = !bookmarksEqual(tab.bookmarks, tab.savedBookmarks);
     tab.bookmarksVersion += 1;
   }
 
@@ -523,12 +527,15 @@
         tab.annotationsVersion += 1;
       }
       if (tab.bookmarks.length > 0) {
-        tab.bookmarks = remapBookmarksForPageChange(
+        const remappedBookmarks = remapBookmarksForPageChange(
           tab.bookmarks,
           mutation.oldToNewIndex,
         );
-        tab.bookmarksDirty = true;
-        tab.bookmarksVersion += 1;
+        if (!bookmarksEqual(tab.bookmarks, remappedBookmarks)) {
+          tab.bookmarks = remappedBookmarks;
+          tab.bookmarksDirty = !bookmarksEqual(tab.bookmarks, tab.savedBookmarks);
+          tab.bookmarksVersion += 1;
+        }
       }
       return mutation.selectedIndices;
     } catch (err) {
@@ -598,11 +605,13 @@
   ): Promise<number[] | null> {
     if (tab.locked || !tab.docId || tab.pageOperationBusy) return null;
     const mergePath = await ipc.pickOpenPdfPath();
-    if (!mergePath) return null;
+    if (!mergePath || !openTabs.some((t) => t.id === tab.id)) return null;
     try {
       errorMessage = null;
       const extPages = await ipc.inspectPdfPages(mergePath);
-      if (extPages.length === 0) return null;
+      if (extPages.length === 0 || !openTabs.some((t) => t.id === tab.id)) {
+        return null;
+      }
       return await applyPdfPageMutation(
         tab,
         mergeExternalPagesInPlan(tab.pageSpecs, mergePath, extPages.length, afterIndex),
@@ -639,7 +648,7 @@
   }
 
   async function savePdfTab(tab: PdfTab) {
-    if (tab.locked || !tab.docId) return;
+    if (tab.locked || !tab.docId || tab.pageOperationBusy) return;
     const pagesVersionAtSave = tab.pagesVersion;
     const bookmarksVersionAtSave = tab.bookmarksVersion;
     const annotationsVersionAtSave = tab.annotationsVersion;
@@ -650,6 +659,9 @@
       (!shouldSavePages && !tab.annotationsDirty);
     const shouldSaveAnnotations = tab.annotationsDirty;
 
+    if (shouldSavePages) {
+      tab.pageOperationBusy = true;
+    }
     try {
       errorMessage = null;
       if (shouldSavePages) {
@@ -664,6 +676,9 @@
           tab.savedPageSpecs = clonePageSpecs(freshSpecs);
           tab.pagesDirty = false;
           tab.pagesVersion += 1;
+          // Pre-save page-plan snapshots reference the prior on-disk base document,
+          // so reset history cleanly once the new page structure becomes the base.
+          tab.editHistory.clear();
         }
       }
       if (shouldSaveBookmarks) {
@@ -672,7 +687,8 @@
           openTabs.some((t) => t.id === tab.id) &&
           tab.bookmarksVersion === bookmarksVersionAtSave
         ) {
-          tab.bookmarks = savedBookmarks;
+          tab.bookmarks = cloneBookmarkTree(savedBookmarks);
+          tab.savedBookmarks = cloneBookmarkTree(savedBookmarks);
           tab.bookmarksDirty = false;
         }
       }
@@ -692,6 +708,10 @@
       }
     } catch (err) {
       errorMessage = formatError(err);
+    } finally {
+      if (shouldSavePages) {
+        tab.pageOperationBusy = false;
+      }
     }
   }
 
@@ -903,8 +923,8 @@
     };
     const next =
       direction === "undo"
-        ? tab.editHistory.undo(currentSnapshot)
-        : tab.editHistory.redo(currentSnapshot);
+        ? tab.editHistory.peekUndo()
+        : tab.editHistory.peekRedo();
     if (!next) return;
 
     const pageSpecsChanged = !pageSpecsEqual(tab.pageSpecs, next.pageSpecs);
@@ -926,10 +946,19 @@
       }
     }
 
+    // Commit stack transition only after any async PDFium page plan update succeeded
+    if (direction === "undo") {
+      tab.editHistory.commitUndo(currentSnapshot);
+    } else {
+      tab.editHistory.commitRedo(currentSnapshot);
+    }
+
     tab.annotations = cloneAnnotations(next.annotations);
     tab.annotationsDirty = !annotationsEqual(tab.annotations, tab.savedAnnotations);
     tab.annotationsVersion += 1;
     tab.bookmarks = cloneBookmarkTree(next.bookmarks);
+    tab.bookmarksDirty = !bookmarksEqual(tab.bookmarks, tab.savedBookmarks);
+    tab.bookmarksVersion += 1;
   }
 
   function handleUndo() {
@@ -951,10 +980,13 @@
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
-    return (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement
-    );
+    if (target instanceof HTMLTextAreaElement) return true;
+    if (target instanceof HTMLInputElement) {
+      return !["checkbox", "radio", "button", "submit", "reset"].includes(
+        target.type,
+      );
+    }
+    return false;
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -1023,11 +1055,11 @@
     } else if (key === "-" && canViewActive) {
       event.preventDefault();
       handleZoomOut();
-    } else if (key === "a" && event.shiftKey && canAnnotatePdf) {
+    } else if (key === "a" && event.shiftKey && canEditPdf) {
       if (isEditableTarget(event.target)) return;
       event.preventDefault();
       handleToggleAnnotationStrip();
-    } else if (key === "m" && event.shiftKey && canAnnotatePdf) {
+    } else if (key === "m" && event.shiftKey && canEditPdf) {
       if (isEditableTarget(event.target)) return;
       event.preventDefault();
       handleTogglePageManager();
@@ -1143,7 +1175,7 @@
     canSave={canSaveActive}
     canViewDocument={canViewActive}
     {canToggleBookmarks}
-    {canAnnotatePdf}
+    {canEditPdf}
     {canUndoRedo}
     canPrint={canPrintActive}
     tabs={titlebarTabs}

@@ -393,16 +393,7 @@ fn encode_pdf_string(value: &str) -> lopdf::Object {
 }
 
 fn save_lopdf_atomically(doc: &mut lopdf::Document, path: &Path) -> Result<(), CoreError> {
-    let parent_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("document.pdf");
-    let tmp_path = parent_dir.join(format!(".{file_name}.jazzdocs-{nonce}.tmp"));
+    let tmp_path = temp_atomic_pdf_path(path);
 
     if let Err(err) = doc.save(&tmp_path) {
         let _ = std::fs::remove_file(&tmp_path);
@@ -1306,10 +1297,12 @@ fn apply_page_plan_to_entry<'a>(
         entry.base_doc = Some(base);
     }
 
-    // Pre-load any referenced external PDF files into entry.external_docs
+    // Pre-load any referenced external PDF Documents into entry.external_docs
+    let mut referenced_external: HashSet<PathBuf> = HashSet::new();
     for spec in specs {
         if let PdfPageSource::External { path, .. } = &spec.source {
             let ext_path = PathBuf::from(path);
+            referenced_external.insert(ext_path.clone());
             if !entry.external_docs.contains_key(&ext_path) {
                 let ext_doc = pdfium.load_pdf_from_file(&ext_path, None).map_err(|e| {
                     CoreError::Pdf(format!(
@@ -1321,6 +1314,10 @@ fn apply_page_plan_to_entry<'a>(
             }
         }
     }
+    // Release handles to external PDF Documents no longer referenced (e.g. after Undo)
+    entry
+        .external_docs
+        .retain(|path, _| referenced_external.contains(path));
 
     let base_doc = entry
         .base_doc
@@ -1417,6 +1414,13 @@ fn save_pages_and_reload<'a>(
     pdfium: &'a Pdfium,
     doc_id: String,
 ) -> Result<Vec<PdfPageDimension>, CoreError> {
+    if let Some(entry) = open_docs.get(&doc_id) {
+        if entry.password.is_some() {
+            return Err(CoreError::Pdf(
+                "Saving page edits into encrypted PDF Documents is not supported yet.".to_string(),
+            ));
+        }
+    }
     let entry = open_docs
         .remove(&doc_id)
         .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;

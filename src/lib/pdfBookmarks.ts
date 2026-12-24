@@ -7,6 +7,27 @@ export function cloneBookmarkTree(items: PdfBookmarkItem[]): PdfBookmarkItem[] {
   }));
 }
 
+export function bookmarksEqual(
+  a: PdfBookmarkItem[],
+  b: PdfBookmarkItem[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.pageIndex !== y.pageIndex ||
+      x.yPt !== y.yPt ||
+      !bookmarksEqual(x.children, y.children)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function addBookmarkToTree(
   items: PdfBookmarkItem[],
   bookmark: PdfBookmarkItem,

@@ -326,22 +326,13 @@ export function remapAnnotationsForPageChange(
   annotations: PdfAnnotation[],
   oldToNewIndex: Map<number, number>,
 ): PdfAnnotation[] {
+  const cloned = cloneAnnotations(annotations);
   const result: PdfAnnotation[] = [];
-  for (const annot of annotations) {
+  for (const annot of cloned) {
     const mapped = oldToNewIndex.get(annot.pageIndex);
     if (mapped === undefined) continue;
-    result.push({
-      ...annot,
-      pageIndex: mapped,
-      rects: annot.rects.map((r) => ({ ...r })),
-      ...(annot.inkStrokes !== undefined
-        ? {
-            inkStrokes: annot.inkStrokes.map((stroke) =>
-              stroke.map((pt) => ({ ...pt })),
-            ),
-          }
-        : {}),
-    });
+    annot.pageIndex = mapped;
+    result.push(annot);
   }
   return result;
 }
@@ -386,14 +377,24 @@ export class PdfEditHistory {
     this.redoStack = [];
   }
 
-  undo(currentState: PdfEditSnapshot): PdfEditSnapshot | null {
+  peekUndo(): PdfEditSnapshot | null {
+    if (this.undoStack.length === 0) return null;
+    return cloneSnapshot(this.undoStack[this.undoStack.length - 1]);
+  }
+
+  peekRedo(): PdfEditSnapshot | null {
+    if (this.redoStack.length === 0) return null;
+    return cloneSnapshot(this.redoStack[this.redoStack.length - 1]);
+  }
+
+  commitUndo(currentState: PdfEditSnapshot): PdfEditSnapshot | null {
     const previous = this.undoStack.pop();
     if (!previous) return null;
     this.redoStack.push(cloneSnapshot(currentState));
     return cloneSnapshot(previous);
   }
 
-  redo(currentState: PdfEditSnapshot): PdfEditSnapshot | null {
+  commitRedo(currentState: PdfEditSnapshot): PdfEditSnapshot | null {
     const next = this.redoStack.pop();
     if (!next) return null;
     this.undoStack.push(cloneSnapshot(currentState));

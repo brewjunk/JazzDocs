@@ -57,7 +57,6 @@ export const DEFAULT_INK_STROKE_WIDTH = INK_THICKNESS_OPTIONS[1].widthPt;
 
 export const NOTE_PIN_SIZE_NORM = 0.032;
 
-const MAX_HISTORY_STEPS = 100;
 const RECT_EPSILON = 1e-4;
 
 export function sameHexColor(a: string, b: string): boolean {
@@ -145,38 +144,6 @@ export function annotationsEqual(
     }
   }
   return true;
-}
-
-export class PdfAnnotationHistory {
-  private undoStack: PdfAnnotation[][] = [];
-  private redoStack: PdfAnnotation[][] = [];
-
-  push(previousState: PdfAnnotation[]): void {
-    this.undoStack.push(cloneAnnotations(previousState));
-    if (this.undoStack.length > MAX_HISTORY_STEPS) {
-      this.undoStack.shift();
-    }
-    this.redoStack = [];
-  }
-
-  undo(currentState: PdfAnnotation[]): PdfAnnotation[] | null {
-    const previous = this.undoStack.pop();
-    if (!previous) return null;
-    this.redoStack.push(cloneAnnotations(currentState));
-    return cloneAnnotations(previous);
-  }
-
-  redo(currentState: PdfAnnotation[]): PdfAnnotation[] | null {
-    const next = this.redoStack.pop();
-    if (!next) return null;
-    this.undoStack.push(cloneAnnotations(currentState));
-    return cloneAnnotations(next);
-  }
-
-  clear(): void {
-    this.undoStack = [];
-    this.redoStack = [];
-  }
 }
 
 export function annotationKindLabel(kind: PdfAnnotationKind): string {

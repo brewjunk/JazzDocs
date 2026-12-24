@@ -1369,23 +1369,7 @@
                 draggable="false"
                 class="block h-full w-full select-none"
               />
-            {:else if pageManagerOpen && docId}
-    <PdfPageManager
-      {ipc}
-      {docId}
-      {pages}
-      {pagesVersion}
-      busy={pageOperationBusy}
-      onRotate={onRotatePages}
-      onMove={onMovePages}
-      onReorder={onReorderPage}
-      onDelete={onDeletePages}
-      onInsertBlank={onInsertBlankPage}
-      onMergePdf={onMergePdf}
-      onExtractPages={onExtractPages}
-      onClose={onClosePageManager}
-    />
-  {:else}
+            {:else}
               <div
                 class="flex h-full w-full items-center justify-center bg-white text-xs text-zinc-400"
               >
@@ -1586,23 +1570,7 @@
                             onmousedown={(e) => startTextBoxDrag(e, annot, "resize")}
                             class="absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-xs border border-zinc-900 bg-white shadow-xs"
                           ></button>
-                        {:else if pageManagerOpen && docId}
-    <PdfPageManager
-      {ipc}
-      {docId}
-      {pages}
-      {pagesVersion}
-      busy={pageOperationBusy}
-      onRotate={onRotatePages}
-      onMove={onMovePages}
-      onReorder={onReorderPage}
-      onDelete={onDeletePages}
-      onInsertBlank={onInsertBlankPage}
-      onMergePdf={onMergePdf}
-      onExtractPages={onExtractPages}
-      onClose={onClosePageManager}
-    />
-  {:else}
+                        {:else}
                           <div
                             style={`font-size: ${textBoxFontSizePx(annot, item.layout)}px;`}
                             class="h-full w-full overflow-hidden whitespace-pre-wrap break-words px-1.5 py-1 leading-snug"

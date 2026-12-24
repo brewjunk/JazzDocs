@@ -2,6 +2,7 @@
   import type { JazzDocsIpc, PdfPageDimension } from "../lib/ipc";
 
   const THUMBNAIL_PIXEL_WIDTH = 240;
+  const MAX_CONCURRENT_THUMB_RENDERS = 4;
 
   interface Props {
     ipc: JazzDocsIpc;
@@ -76,11 +77,37 @@
     }
   });
 
-  // Render thumbnails lazily whenever docId, pagesVersion, or pages change
+  function pumpThumbnailQueue(currentDocId: string, cacheKey: string, pageCount: number) {
+    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+      if (inFlightThumbs.size >= MAX_CONCURRENT_THUMB_RENDERS) break;
+      if (thumbnails.has(pageIndex)) continue;
+      const flightKey = `${cacheKey}:${pageIndex}`;
+      if (inFlightThumbs.has(flightKey)) continue;
+      inFlightThumbs.add(flightKey);
+      void ipc
+        .renderPdfPage(currentDocId, pageIndex, THUMBNAIL_PIXEL_WIDTH)
+        .then((rendered) => {
+          if (lastCacheKey !== cacheKey) return;
+          thumbnails.set(pageIndex, rendered.dataUrl);
+          thumbRevision += 1;
+        })
+        .catch(() => {
+          // Document may have changed or closed while rendering
+        })
+        .finally(() => {
+          inFlightThumbs.delete(flightKey);
+          if (lastCacheKey === cacheKey) {
+            pumpThumbnailQueue(currentDocId, cacheKey, pages.length);
+          }
+        });
+    }
+  }
+
+  // Render thumbnails in bounded batches whenever docId, pagesVersion, or pages change
   $effect(() => {
     const currentDocId = docId;
     const currentVersion = pagesVersion;
-    const currentPages = pages;
+    const pageCount = pages.length;
     const cacheKey = `${currentDocId}@${currentVersion}`;
 
     if (cacheKey !== lastCacheKey) {
@@ -90,25 +117,7 @@
       thumbRevision += 1;
     }
 
-    for (const page of currentPages) {
-      if (thumbnails.has(page.pageIndex)) continue;
-      const flightKey = `${cacheKey}:${page.pageIndex}`;
-      if (inFlightThumbs.has(flightKey)) continue;
-      inFlightThumbs.add(flightKey);
-      void ipc
-        .renderPdfPage(currentDocId, page.pageIndex, THUMBNAIL_PIXEL_WIDTH)
-        .then((rendered) => {
-          if (lastCacheKey !== cacheKey) return;
-          thumbnails.set(page.pageIndex, rendered.dataUrl);
-          thumbRevision += 1;
-        })
-        .catch(() => {
-          // Document may have changed or closed while rendering
-        })
-        .finally(() => {
-          inFlightThumbs.delete(flightKey);
-        });
-    }
+    pumpThumbnailQueue(currentDocId, cacheKey, pageCount);
   });
 
   function togglePageCheckbox(index: number) {
