@@ -319,6 +319,7 @@ impl AppCore {
     ) -> Result<(), CoreError> {
         let print_dir = self.app_data_dir.join("print");
         fs::create_dir_all(&print_dir)?;
+        prune_old_print_pdfs(&print_dir, 5);
         let stem = sanitize_print_stem(title);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -515,5 +516,35 @@ fn sanitize_print_stem(title: &str) -> String {
         "Document".to_string()
     } else {
         cleaned
+    }
+}
+
+fn prune_old_print_pdfs(print_dir: &Path, keep_recent: usize) {
+    let Ok(entries) = fs::read_dir(print_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        })
+        .map(|e| {
+            let mtime = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (mtime, e.path())
+        })
+        .collect();
+
+    if files.len() <= keep_recent {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, stale_path) in files.into_iter().skip(keep_recent) {
+        let _ = fs::remove_file(stale_path);
     }
 }

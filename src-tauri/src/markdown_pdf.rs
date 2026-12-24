@@ -15,6 +15,31 @@ const BODY_LINE_HEIGHT: f32 = 15.0;
 const CODE_FONT_SIZE: f32 = 9.0;
 const CODE_LINE_HEIGHT: f32 = 12.8;
 
+#[derive(Debug, Clone, Copy)]
+struct Rgb(f32, f32, f32);
+
+impl Rgb {
+    const INK: Self = Self(0.094, 0.094, 0.106);
+    const HEADING_INK: Self = Self(0.035, 0.035, 0.043);
+    const QUOTE_INK: Self = Self(0.247, 0.247, 0.275);
+    const MUTED: Self = Self(0.443, 0.443, 0.478);
+    const BORDER: Self = Self(0.831, 0.831, 0.847);
+    const RULE: Self = Self(0.894, 0.894, 0.906);
+    const SURFACE: Self = Self(0.957, 0.957, 0.961);
+    const CODE_PILL: Self = Self(0.945, 0.945, 0.953);
+    const LINK: Self = Self(0.114, 0.306, 0.847);
+    const ACCENT: Self = Self(0.145, 0.388, 0.922);
+    const QUOTE_BAR: Self = Self(0.631, 0.631, 0.667);
+
+    fn fill(self) -> String {
+        format!("{:.3} {:.3} {:.3} rg", self.0, self.1, self.2)
+    }
+
+    fn stroke(self) -> String {
+        format!("{:.3} {:.3} {:.3} RG", self.0, self.1, self.2)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FontKey {
     Regular,     // /F1 Helvetica
@@ -53,6 +78,25 @@ struct StyledSpan {
     code: bool,
     strike: bool,
     link: bool,
+}
+
+impl StyledSpan {
+    fn effective_font_size(&self, base_size: f32) -> f32 {
+        if self.code {
+            base_size * 0.90
+        } else {
+            base_size
+        }
+    }
+
+    fn pad_x(&self) -> f32 {
+        if self.code { 2.5 } else { 0.0 }
+    }
+
+    fn width(&self, base_size: f32) -> f32 {
+        let eff = self.effective_font_size(base_size);
+        measure_text_width(&self.text, self.font, eff) + self.pad_x() * 2.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +153,8 @@ enum Block {
 
 enum ImageEncoding {
     RawRgb(Vec<u8>),
-    Jpeg(Vec<u8>),
+    JpegRgb(Vec<u8>),
+    JpegGray(Vec<u8>),
 }
 
 struct EmbeddedImage {
@@ -189,7 +234,7 @@ impl PdfLayout {
                     self.render_heading(*level, spans, is_first);
                 }
                 Block::Paragraph { spans } => {
-                    self.render_paragraph(spans, MARGIN_X_PT, CONTENT_WIDTH_PT, (0.094, 0.094, 0.106));
+                    self.render_paragraph(spans, MARGIN_X_PT, CONTENT_WIDTH_PT, Rgb::INK);
                     self.advance_y(8.0);
                 }
                 Block::CodeBlock { language, lines } => {
@@ -223,7 +268,8 @@ impl PdfLayout {
                     let page = self.current_page();
                     let _ = writeln!(
                         &mut page.stream,
-                        "q 0.831 0.831 0.847 RG 0.75 w {MARGIN_X_PT:.2} {y:.2} m {:.2} {y:.2} l S Q",
+                        "q {} 0.75 w {MARGIN_X_PT:.2} {y:.2} m {:.2} {y:.2} l S Q",
+                        Rgb::BORDER.stroke(),
                         MARGIN_X_PT + CONTENT_WIDTH_PT
                     );
                     self.advance_y(10.0);
@@ -271,7 +317,7 @@ impl PdfLayout {
         for line in &wrapped {
             self.ensure_space(line_height);
             let baseline = self.cursor_y - font_size;
-            self.draw_styled_line(line, MARGIN_X_PT, baseline, font_size, (0.035, 0.035, 0.043));
+            self.draw_styled_line(line, MARGIN_X_PT, baseline, font_size, Rgb::HEADING_INK);
             self.advance_y(line_height);
         }
 
@@ -280,7 +326,8 @@ impl PdfLayout {
             let page = self.current_page();
             let _ = writeln!(
                 &mut page.stream,
-                "q 0.894 0.894 0.906 RG 0.75 w {MARGIN_X_PT:.2} {rule_y:.2} m {:.2} {rule_y:.2} l S Q",
+                "q {} 0.75 w {MARGIN_X_PT:.2} {rule_y:.2} m {:.2} {rule_y:.2} l S Q",
+                Rgb::RULE.stroke(),
                 MARGIN_X_PT + CONTENT_WIDTH_PT
             );
             self.advance_y(6.0);
@@ -294,7 +341,7 @@ impl PdfLayout {
         spans: &[StyledSpan],
         x: f32,
         max_width: f32,
-        color: (f32, f32, f32),
+        color: Rgb,
     ) {
         let wrapped = wrap_styled_spans(spans, BODY_FONT_SIZE, max_width);
         for line in &wrapped {
@@ -309,7 +356,6 @@ impl PdfLayout {
         let indent = 14.0;
         let x = MARGIN_X_PT + indent;
         let max_width = CONTENT_WIDTH_PT - indent;
-        let quote_color = (0.247, 0.247, 0.275);
 
         for (p_idx, spans) in paragraphs.iter().enumerate() {
             let wrapped = wrap_styled_spans(spans, BODY_FONT_SIZE, max_width);
@@ -320,12 +366,13 @@ impl PdfLayout {
                 let page = self.current_page();
                 let _ = writeln!(
                     &mut page.stream,
-                    "q 0.631 0.631 0.667 rg {:.2} {:.2} 2.5 {:.2} re f Q",
+                    "q {} {:.2} {:.2} 2.5 {:.2} re f Q",
+                    Rgb::QUOTE_BAR.fill(),
                     MARGIN_X_PT + 3.0,
                     top_y - BODY_LINE_HEIGHT,
                     BODY_LINE_HEIGHT
                 );
-                self.draw_styled_line(line, x, baseline, BODY_FONT_SIZE, quote_color);
+                self.draw_styled_line(line, x, baseline, BODY_FONT_SIZE, Rgb::QUOTE_INK);
                 self.advance_y(BODY_LINE_HEIGHT);
             }
             if p_idx + 1 < paragraphs.len() {
@@ -338,8 +385,14 @@ impl PdfLayout {
         for item in items {
             let indent_pt = (item.indent.min(6) as f32) * 14.0;
             let marker_x = MARGIN_X_PT + indent_pt + 4.0;
-            let text_x = MARGIN_X_PT + indent_pt + 20.0;
-            let max_width = (CONTENT_WIDTH_PT - indent_pt - 20.0).max(120.0);
+            let marker_gap = match &item.marker {
+                ListMarker::Ordered(label) => {
+                    (measure_text_width(label, FontKey::Regular, BODY_FONT_SIZE) + 6.0).max(16.0)
+                }
+                _ => 16.0,
+            };
+            let text_x = marker_x + marker_gap;
+            let max_width = (MARGIN_X_PT + CONTENT_WIDTH_PT - text_x).max(120.0);
             let wrapped = wrap_styled_spans(&item.spans, BODY_FONT_SIZE, max_width);
 
             self.ensure_space(BODY_LINE_HEIGHT);
@@ -352,7 +405,8 @@ impl PdfLayout {
                     let cy = first_baseline + 3.2;
                     let _ = writeln!(
                         &mut page.stream,
-                        "q 0.247 0.247 0.275 rg {:.2} {:.2} 3.2 3.2 re f Q",
+                        "q {} {:.2} {:.2} 3.2 3.2 re f Q",
+                        Rgb::QUOTE_INK.fill(),
                         marker_x + 2.0,
                         cy - 1.6
                     );
@@ -362,7 +416,8 @@ impl PdfLayout {
                     let encoded = pdf_winansi_literal(label);
                     let _ = writeln!(
                         &mut page.stream,
-                        "BT 0.247 0.247 0.275 rg /F1 {BODY_FONT_SIZE:.2} Tf 1 0 0 1 {marker_x:.2} {first_baseline:.2} Tm ({encoded}) Tj ET"
+                        "BT {} /F1 {BODY_FONT_SIZE:.2} Tf 1 0 0 1 {marker_x:.2} {first_baseline:.2} Tm ({encoded}) Tj ET",
+                        Rgb::QUOTE_INK.fill()
                     );
                 }
                 ListMarker::Task(checked) => {
@@ -373,7 +428,9 @@ impl PdfLayout {
                     if *checked {
                         let _ = writeln!(
                             &mut page.stream,
-                            "q 0.145 0.388 0.922 rg 0.145 0.388 0.922 RG 0.8 w {box_x:.2} {box_y:.2} {box_size:.2} {box_size:.2} re B Q"
+                            "q {} {} 0.8 w {box_x:.2} {box_y:.2} {box_size:.2} {box_size:.2} re B Q",
+                            Rgb::ACCENT.fill(),
+                            Rgb::ACCENT.stroke()
                         );
                         // White checkmark stroke inside checked box
                         let _ = writeln!(
@@ -389,7 +446,8 @@ impl PdfLayout {
                     } else {
                         let _ = writeln!(
                             &mut page.stream,
-                            "q 1 1 1 rg 0.443 0.443 0.478 RG 0.9 w {box_x:.2} {box_y:.2} {box_size:.2} {box_size:.2} re B Q"
+                            "q 1 1 1 rg {} 0.9 w {box_x:.2} {box_y:.2} {box_size:.2} {box_size:.2} re B Q",
+                            Rgb::MUTED.stroke()
                         );
                     }
                 }
@@ -400,7 +458,7 @@ impl PdfLayout {
                     self.ensure_space(BODY_LINE_HEIGHT);
                 }
                 let baseline = self.cursor_y - BODY_FONT_SIZE;
-                self.draw_styled_line(line, text_x, baseline, BODY_FONT_SIZE, (0.094, 0.094, 0.106));
+                self.draw_styled_line(line, text_x, baseline, BODY_FONT_SIZE, Rgb::INK);
                 self.advance_y(BODY_LINE_HEIGHT);
             }
             if wrapped.is_empty() {
@@ -460,14 +518,17 @@ impl PdfLayout {
                 let page = self.current_page();
                 let _ = writeln!(
                     &mut page.stream,
-                    "q 0.957 0.957 0.961 rg 0.894 0.894 0.906 RG 0.6 w {MARGIN_X_PT:.2} {box_bottom:.2} {CONTENT_WIDTH_PT:.2} {box_height:.2} re B Q"
+                    "q {} {} 0.6 w {MARGIN_X_PT:.2} {box_bottom:.2} {CONTENT_WIDTH_PT:.2} {box_height:.2} re B Q",
+                    Rgb::SURFACE.fill(),
+                    Rgb::RULE.stroke()
                 );
                 if line_idx == 0 && !language.is_empty() {
                     let lang_y = top_y - pad_y - 7.0;
                     let encoded = pdf_winansi_literal(language);
                     let _ = writeln!(
                         &mut page.stream,
-                        "BT 0.443 0.443 0.478 rg /F2 7.5 Tf 1 0 0 1 {:.2} {lang_y:.2} Tm ({encoded}) Tj ET",
+                        "BT {} /F2 7.5 Tf 1 0 0 1 {:.2} {lang_y:.2} Tm ({encoded}) Tj ET",
+                        Rgb::MUTED.fill(),
                         MARGIN_X_PT + pad_x
                     );
                 }
@@ -476,7 +537,8 @@ impl PdfLayout {
                     let encoded = pdf_winansi_literal(code_line);
                     let _ = writeln!(
                         &mut page.stream,
-                        "BT 0.094 0.094 0.106 rg /F5 {CODE_FONT_SIZE:.2} Tf 1 0 0 1 {:.2} {text_y:.2} Tm ({encoded}) Tj ET",
+                        "BT {} /F5 {CODE_FONT_SIZE:.2} Tf 1 0 0 1 {:.2} {text_y:.2} Tm ({encoded}) Tj ET",
+                        Rgb::INK.fill(),
                         MARGIN_X_PT + pad_x
                     );
                     text_y -= CODE_LINE_HEIGHT;
@@ -505,9 +567,7 @@ impl PdfLayout {
         let cell_line_height = 13.0;
         let inner_col_width = (col_width - 2.0 * cell_pad_x).max(24.0);
 
-        let draw_row = |layout: &mut PdfLayout,
-                        cells: &[Vec<StyledSpan>],
-                        is_header: bool| {
+        let layout_row = |cells: &[Vec<StyledSpan>], is_header: bool| {
             let wrapped_cells: Vec<Vec<Vec<StyledSpan>>> = (0..col_count)
                 .map(|c| {
                     let raw = cells.get(c).cloned().unwrap_or_default();
@@ -535,6 +595,13 @@ impl PdfLayout {
                 .max()
                 .unwrap_or(1);
             let row_height = cell_pad_y * 2.0 + (max_lines as f32) * cell_line_height;
+            (wrapped_cells, row_height)
+        };
+
+        let draw_laid_out_row = |layout: &mut PdfLayout,
+                                 wrapped_cells: &[Vec<Vec<StyledSpan>>],
+                                 row_height: f32,
+                                 is_header: bool| {
             layout.ensure_space(row_height);
 
             let top_y = layout.cursor_y;
@@ -546,18 +613,21 @@ impl PdfLayout {
                 if is_header {
                     let _ = writeln!(
                         &mut page.stream,
-                        "q 0.957 0.957 0.961 rg {MARGIN_X_PT:.2} {bottom_y:.2} {CONTENT_WIDTH_PT:.2} {row_height:.2} re f Q"
+                        "q {} {MARGIN_X_PT:.2} {bottom_y:.2} {CONTENT_WIDTH_PT:.2} {row_height:.2} re f Q",
+                        Rgb::SURFACE.fill()
                     );
                 }
                 let _ = writeln!(
                     &mut page.stream,
-                    "q 0.831 0.831 0.847 RG 0.6 w {MARGIN_X_PT:.2} {bottom_y:.2} {CONTENT_WIDTH_PT:.2} {row_height:.2} re S Q"
+                    "q {} 0.6 w {MARGIN_X_PT:.2} {bottom_y:.2} {CONTENT_WIDTH_PT:.2} {row_height:.2} re S Q",
+                    Rgb::BORDER.stroke()
                 );
                 for c in 1..col_count {
                     let vx = MARGIN_X_PT + (c as f32) * col_width;
                     let _ = writeln!(
                         &mut page.stream,
-                        "q 0.831 0.831 0.847 RG 0.6 w {vx:.2} {bottom_y:.2} m {vx:.2} {top_y:.2} l S Q"
+                        "q {} 0.6 w {vx:.2} {bottom_y:.2} m {vx:.2} {top_y:.2} l S Q",
+                        Rgb::BORDER.stroke()
                     );
                 }
             }
@@ -573,16 +643,22 @@ impl PdfLayout {
                         Alignment::Right => cell_left + (inner_col_width - line_w).max(0.0),
                     };
                     let baseline = top_y - cell_pad_y - (l_idx as f32) * cell_line_height - cell_font_size;
-                    layout.draw_styled_line(line, x, baseline, cell_font_size, (0.094, 0.094, 0.106));
+                    layout.draw_styled_line(line, x, baseline, cell_font_size, Rgb::INK);
                 }
             }
 
             layout.advance_y(row_height);
         };
 
-        draw_row(self, header, true);
-        for row in rows {
-            draw_row(self, row, false);
+        let (header_cells, header_h) = layout_row(header, true);
+        let laid_out_rows: Vec<_> = rows.iter().map(|r| layout_row(r, false)).collect();
+        // Keep table header together with at least the first body row
+        let min_table_start = header_h + laid_out_rows.first().map_or(0.0, |(_, h)| *h);
+        self.ensure_space(min_table_start);
+
+        draw_laid_out_row(self, &header_cells, header_h, true);
+        for (cells, row_h) in &laid_out_rows {
+            draw_laid_out_row(self, cells, *row_h, false);
         }
     }
 
@@ -648,7 +724,7 @@ impl PdfLayout {
             strike: false,
             link: false,
         }];
-        self.render_paragraph(&span, MARGIN_X_PT, CONTENT_WIDTH_PT, (0.443, 0.443, 0.478));
+        self.render_paragraph(&span, MARGIN_X_PT, CONTENT_WIDTH_PT, Rgb::MUTED);
     }
 
     fn draw_styled_line(
@@ -657,7 +733,7 @@ impl PdfLayout {
         start_x: f32,
         baseline_y: f32,
         font_size: f32,
-        base_color: (f32, f32, f32),
+        base_color: Rgb,
     ) {
         let page = self.current_page();
         let mut x = start_x;
@@ -665,14 +741,15 @@ impl PdfLayout {
             if span.text.is_empty() {
                 continue;
             }
-            let effective_size = if span.code { font_size * 0.90 } else { font_size };
+            let effective_size = span.effective_font_size(font_size);
             let text_w = measure_text_width(&span.text, span.font, effective_size);
-            let pad = if span.code { 2.5 } else { 0.0 };
+            let pad = span.pad_x();
 
             if span.code {
                 let _ = writeln!(
                     &mut page.stream,
-                    "q 0.945 0.945 0.953 rg {:.2} {:.2} {:.2} {:.2} re f Q",
+                    "q {} {:.2} {:.2} {:.2} {:.2} re f Q",
+                    Rgb::CODE_PILL.fill(),
                     x,
                     baseline_y - 2.2,
                     text_w + pad * 2.0,
@@ -680,15 +757,12 @@ impl PdfLayout {
                 );
             }
 
-            let (r, g, b) = if span.link {
-                (0.114, 0.306, 0.847)
-            } else {
-                base_color
-            };
+            let color = if span.link { Rgb::LINK } else { base_color };
             let encoded = pdf_winansi_literal(&span.text);
             let _ = writeln!(
                 &mut page.stream,
-                "BT {r:.3} {g:.3} {b:.3} rg {} {effective_size:.2} Tf 1 0 0 1 {:.2} {baseline_y:.2} Tm ({encoded}) Tj ET",
+                "BT {} {} {effective_size:.2} Tf 1 0 0 1 {:.2} {baseline_y:.2} Tm ({encoded}) Tj ET",
+                color.fill(),
                 span.font.pdf_name(),
                 x + pad
             );
@@ -697,7 +771,8 @@ impl PdfLayout {
                 let underline_y = baseline_y - 1.4;
                 let _ = writeln!(
                     &mut page.stream,
-                    "q {r:.3} {g:.3} {b:.3} RG 0.6 w {:.2} {underline_y:.2} m {:.2} {underline_y:.2} l S Q",
+                    "q {} 0.6 w {:.2} {underline_y:.2} m {:.2} {underline_y:.2} l S Q",
+                    color.stroke(),
                     x + pad,
                     x + pad + text_w
                 );
@@ -706,7 +781,8 @@ impl PdfLayout {
                 let strike_y = baseline_y + effective_size * 0.32;
                 let _ = writeln!(
                     &mut page.stream,
-                    "q {r:.3} {g:.3} {b:.3} RG 0.7 w {:.2} {strike_y:.2} m {:.2} {strike_y:.2} l S Q",
+                    "q {} 0.7 w {:.2} {strike_y:.2} m {:.2} {strike_y:.2} l S Q",
+                    color.stroke(),
                     x + pad,
                     x + pad + text_w
                 );
@@ -716,7 +792,7 @@ impl PdfLayout {
         }
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn into_pdf_bytes(mut self) -> Vec<u8> {
         // Add subtle page numbers on multi-page Documents
         let total_pages = self.pages.len();
         if total_pages > 1 {
@@ -727,7 +803,8 @@ impl PdfLayout {
                 let encoded = pdf_winansi_literal(&footer);
                 let _ = writeln!(
                     &mut page.stream,
-                    "BT 0.443 0.443 0.478 rg /F1 8.50 Tf 1 0 0 1 {x:.2} 28.00 Tm ({encoded}) Tj ET"
+                    "BT {} /F1 8.50 Tf 1 0 0 1 {x:.2} 28.00 Tm ({encoded}) Tj ET",
+                    Rgb::MUTED.fill()
                 );
             }
         }
@@ -791,34 +868,22 @@ impl PdfLayout {
         for (i, img) in self.images.iter().enumerate() {
             let obj_num = image_base + i;
             offsets.push(pdf.len());
-            match &img.encoding {
-                ImageEncoding::RawRgb(raw) => {
-                    pdf.extend_from_slice(
-                        format!(
-                            "{obj_num} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
-                            img.width_px,
-                            img.height_px,
-                            raw.len()
-                        )
-                        .as_bytes(),
-                    );
-                    pdf.extend_from_slice(raw);
-                    pdf.extend_from_slice(b"\nendstream\nendobj\n");
-                }
-                ImageEncoding::Jpeg(jpeg) => {
-                    pdf.extend_from_slice(
-                        format!(
-                            "{obj_num} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
-                            img.width_px,
-                            img.height_px,
-                            jpeg.len()
-                        )
-                        .as_bytes(),
-                    );
-                    pdf.extend_from_slice(jpeg);
-                    pdf.extend_from_slice(b"\nendstream\nendobj\n");
-                }
-            }
+            let (color_space, filter_entry, data) = match &img.encoding {
+                ImageEncoding::RawRgb(raw) => ("/DeviceRGB", "", raw.as_slice()),
+                ImageEncoding::JpegRgb(jpeg) => ("/DeviceRGB", " /Filter /DCTDecode", jpeg.as_slice()),
+                ImageEncoding::JpegGray(jpeg) => ("/DeviceGray", " /Filter /DCTDecode", jpeg.as_slice()),
+            };
+            pdf.extend_from_slice(
+                format!(
+                    "{obj_num} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {color_space} /BitsPerComponent 8{filter_entry} /Length {} >>\nstream\n",
+                    img.width_px,
+                    img.height_px,
+                    data.len()
+                )
+                .as_bytes(),
+            );
+            pdf.extend_from_slice(data);
+            pdf.extend_from_slice(b"\nendstream\nendobj\n");
         }
 
         // Pages & Content Streams
@@ -885,7 +950,27 @@ pub fn render_markdown_to_pdf_bytes(
     let blocks = parse_gfm_blocks(markdown);
     let mut layout = PdfLayout::new(base_dir);
     layout.render_blocks(&blocks);
-    Ok(layout.finish())
+    Ok(layout.into_pdf_bytes())
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (h1, h2) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
 fn resolve_local_image_path(src: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
@@ -900,10 +985,11 @@ fn resolve_local_image_path(src: &str, base_dir: Option<&Path>) -> Option<PathBu
     {
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix("file:///") {
+    let decoded = percent_decode_path(trimmed);
+    if let Some(rest) = decoded.strip_prefix("file:///") {
         return Some(PathBuf::from(rest));
     }
-    let candidate = PathBuf::from(trimmed);
+    let candidate = PathBuf::from(decoded);
     if candidate.is_absolute() {
         return Some(candidate);
     }
@@ -911,10 +997,14 @@ fn resolve_local_image_path(src: &str, base_dir: Option<&Path>) -> Option<PathBu
 }
 
 fn decode_image_for_pdf(bytes: &[u8]) -> Option<(u32, u32, ImageEncoding)> {
-    // Fast-path raw JPEG embedding via /DCTDecode
+    // Fast-path raw JPEG embedding via /DCTDecode for RGB (3) or Grayscale (1) JPEGs
     if bytes.starts_with(&[0xFF, 0xD8]) {
-        if let Some((w, h)) = parse_jpeg_dimensions(bytes) {
-            return Some((w, h, ImageEncoding::Jpeg(bytes.to_vec())));
+        if let Some((w, h, components)) = parse_jpeg_header(bytes) {
+            match components {
+                3 => return Some((w, h, ImageEncoding::JpegRgb(bytes.to_vec()))),
+                1 => return Some((w, h, ImageEncoding::JpegGray(bytes.to_vec()))),
+                _ => {}
+            }
         }
     }
 
@@ -939,7 +1029,7 @@ fn decode_image_for_pdf(bytes: &[u8]) -> Option<(u32, u32, ImageEncoding)> {
     Some((w, h, ImageEncoding::RawRgb(rgb)))
 }
 
-fn parse_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+fn parse_jpeg_header(bytes: &[u8]) -> Option<(u32, u32, u8)> {
     let mut i = 2usize;
     while i + 9 < bytes.len() {
         if bytes[i] != 0xFF {
@@ -965,11 +1055,12 @@ fn parse_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             break;
         }
         // SOF0 / SOF1 / SOF2
-        if matches!(marker, 0xC0 | 0xC1 | 0xC2) && seg_len >= 7 {
+        if matches!(marker, 0xC0 | 0xC1 | 0xC2) && seg_len >= 8 {
             let height = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
             let width = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+            let components = bytes[i + 7];
             if width > 0 && height > 0 {
-                return Some((width, height));
+                return Some((width, height, components));
             }
         }
         i += seg_len;
@@ -1004,14 +1095,19 @@ fn measure_text_width(text: &str, font: FontKey, font_size: f32) -> f32 {
 }
 
 fn measure_line_width(spans: &[StyledSpan], font_size: f32) -> f32 {
-    spans
-        .iter()
-        .map(|s| {
-            let eff = if s.code { font_size * 0.90 } else { font_size };
-            let pad = if s.code { 5.0 } else { 0.0 };
-            measure_text_width(&s.text, s.font, eff) + pad
-        })
-        .sum()
+    spans.iter().map(|s| s.width(font_size)).sum()
+}
+
+fn push_wrapped_line(lines: &mut Vec<Vec<StyledSpan>>, mut current_line: Vec<StyledSpan>) {
+    if current_line
+        .last()
+        .is_some_and(|s| s.text.chars().all(|c| c == ' '))
+    {
+        current_line.pop();
+    }
+    if !current_line.is_empty() {
+        lines.push(merge_adjacent_spans(current_line));
+    }
 }
 
 fn wrap_styled_spans(spans: &[StyledSpan], font_size: f32, max_width: f32) -> Vec<Vec<StyledSpan>> {
@@ -1048,19 +1144,11 @@ fn wrap_styled_spans(spans: &[StyledSpan], font_size: f32, max_width: f32) -> Ve
         if is_ws && current_line.is_empty() {
             continue;
         }
-        let eff_size = if token.code { font_size * 0.90 } else { font_size };
-        let token_w = measure_text_width(&token.text, token.font, eff_size)
-            + if token.code { 5.0 } else { 0.0 };
+        let eff_size = token.effective_font_size(font_size);
+        let token_w = token.width(font_size);
 
         if !current_line.is_empty() && current_width + token_w > max_width {
-            // Trim trailing whitespace on the line being finalized
-            if current_line
-                .last()
-                .is_some_and(|s| s.text.chars().all(|c| c == ' '))
-            {
-                current_line.pop();
-            }
-            lines.push(merge_adjacent_spans(std::mem::take(&mut current_line)));
+            push_wrapped_line(&mut lines, std::mem::take(&mut current_line));
             current_width = 0.0;
             if is_ws {
                 continue;
@@ -1078,7 +1166,7 @@ fn wrap_styled_spans(spans: &[StyledSpan], font_size: f32, max_width: f32) -> Ve
                         text: std::mem::take(&mut piece),
                         ..token.clone()
                     });
-                    lines.push(merge_adjacent_spans(std::mem::take(&mut current_line)));
+                    push_wrapped_line(&mut lines, std::mem::take(&mut current_line));
                     current_width = 0.0;
                     piece_w = 0.0;
                 }
@@ -1099,18 +1187,7 @@ fn wrap_styled_spans(spans: &[StyledSpan], font_size: f32, max_width: f32) -> Ve
         current_width += token_w;
     }
 
-    if !current_line.is_empty() {
-        if current_line
-            .last()
-            .is_some_and(|s| s.text.chars().all(|c| c == ' '))
-        {
-            current_line.pop();
-        }
-        if !current_line.is_empty() {
-            lines.push(merge_adjacent_spans(current_line));
-        }
-    }
-
+    push_wrapped_line(&mut lines, current_line);
     lines
 }
 
@@ -1160,6 +1237,18 @@ fn unicode_to_winansi(ch: char) -> Option<u8> {
 fn pdf_winansi_literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
+        if let Some(ascii_fallback) = match ch {
+            '\u{2192}' => Some("->"),
+            '\u{2190}' => Some("<-"),
+            '\u{2194}' => Some("<->"),
+            '\u{2265}' => Some(">="),
+            '\u{2264}' => Some("<="),
+            '\u{2260}' => Some("!="),
+            _ => None,
+        } {
+            out.push_str(ascii_fallback);
+            continue;
+        }
         let byte = unicode_to_winansi(ch).unwrap_or(b'?');
         match byte {
             b'\\' => out.push_str("\\\\"),
@@ -1263,12 +1352,8 @@ fn parse_gfm_blocks(markdown: &str) -> Vec<Block> {
             let mut paragraphs: Vec<Vec<StyledSpan>> = Vec::new();
             let mut current_para = Vec::<String>::new();
             while i < lines.len() && lines[i].trim_start().starts_with('>') {
-                let stripped = lines[i]
-                    .trim_start()
-                    .strip_prefix('>')
-                    .unwrap_or("")
-                    .strip_prefix(' ')
-                    .unwrap_or(lines[i].trim_start().strip_prefix('>').unwrap_or(""));
+                let after_gt = lines[i].trim_start().strip_prefix('>').unwrap_or("");
+                let stripped = after_gt.strip_prefix(' ').unwrap_or(after_gt);
                 if stripped.trim().is_empty() {
                     if !current_para.is_empty() {
                         paragraphs.push(parse_inline_spans(&current_para.join(" ")));
@@ -1316,7 +1401,11 @@ fn parse_gfm_blocks(markdown: &str) -> Vec<Block> {
         while i < lines.len() {
             let next = lines[i];
             let next_trimmed = next.trim();
+            let starts_table = i + 1 < lines.len()
+                && next.contains('|')
+                && parse_table_separator(lines[i + 1]).is_some();
             if next_trimmed.is_empty()
+                || starts_table
                 || parse_fence_open(next_trimmed).is_some()
                 || parse_heading(next_trimmed).is_some()
                 || is_horizontal_rule(next_trimmed)
@@ -1362,7 +1451,17 @@ fn parse_heading(trimmed: &str) -> Option<(u8, &str)> {
     if !rest.starts_with(' ') && !rest.is_empty() {
         return None;
     }
-    Some((hashes as u8, rest.trim().trim_end_matches('#').trim()))
+    let content = rest.trim();
+    // CommonMark: only strip closing `#` sequence if preceded by whitespace (or entire line is `#`)
+    let without_closing = content.trim_end_matches('#');
+    let final_text = if without_closing.len() < content.len()
+        && (without_closing.is_empty() || without_closing.ends_with(' '))
+    {
+        without_closing.trim_end()
+    } else {
+        content
+    };
+    Some((hashes as u8, final_text))
 }
 
 fn is_horizontal_rule(trimmed: &str) -> bool {
@@ -1432,9 +1531,23 @@ fn parse_table_separator(line: &str) -> Option<Vec<Alignment>> {
 }
 
 fn parse_list_item(line: &str) -> Option<ListItem> {
-    let leading_spaces = line.chars().take_while(|&c| c == ' ' || c == '\t').count();
-    let indent = leading_spaces / 2;
-    let rest = line[leading_spaces..].trim_end();
+    let mut byte_offset = 0usize;
+    let mut visual_spaces = 0usize;
+    for ch in line.chars() {
+        match ch {
+            ' ' => {
+                visual_spaces += 1;
+                byte_offset += 1;
+            }
+            '\t' => {
+                visual_spaces += 2;
+                byte_offset += 1;
+            }
+            _ => break,
+        }
+    }
+    let indent = visual_spaces / 2;
+    let rest = line[byte_offset..].trim_end();
 
     // Unordered or Task checklist: -, *, +
     if let Some(after_bullet) = rest
@@ -1574,21 +1687,31 @@ fn parse_inline_spans(input: &str) -> Vec<StyledSpan> {
             }
         }
 
-        // Bold **...** or __...__
+        // Bold **...** or __...__ (respecting word boundaries for underscores)
         if rest.starts_with("**") || rest.starts_with("__") {
             let delim = &rest[..2];
-            if let Some(end) = rest[2..].find(delim) {
-                if end > 0 {
-                    flush(&mut buf, &mut spans);
-                    spans.push(StyledSpan {
-                        text: rest[2..2 + end].to_string(),
-                        font: FontKey::Bold,
-                        code: false,
-                        strike: false,
-                        link: false,
-                    });
-                    i += end + 4;
-                    continue;
+            let prev_alnum = input[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric());
+            if delim != "__" || !prev_alnum {
+                if let Some(end) = rest[2..].find(delim) {
+                    let after_close_alnum = rest[2 + end + 2..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric());
+                    if end > 0 && (delim != "__" || !after_close_alnum) {
+                        flush(&mut buf, &mut spans);
+                        spans.push(StyledSpan {
+                            text: rest[2..2 + end].to_string(),
+                            font: FontKey::Bold,
+                            code: false,
+                            strike: false,
+                            link: false,
+                        });
+                        i += end + 4;
+                        continue;
+                    }
                 }
             }
         }
@@ -1611,21 +1734,34 @@ fn parse_inline_spans(input: &str) -> Vec<StyledSpan> {
             }
         }
 
-        // Italic *...* or _..._
+        // Italic *...* or _..._ (respecting word boundaries for underscores)
         if rest.starts_with('*') || rest.starts_with('_') {
             let delim = &rest[..1];
-            if let Some(end) = rest[1..].find(delim) {
-                if end > 0 && !rest[1..1 + end].starts_with(' ') {
-                    flush(&mut buf, &mut spans);
-                    spans.push(StyledSpan {
-                        text: rest[1..1 + end].to_string(),
-                        font: FontKey::Italic,
-                        code: false,
-                        strike: false,
-                        link: false,
-                    });
-                    i += end + 2;
-                    continue;
+            let prev_alnum = input[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric());
+            if delim != "_" || !prev_alnum {
+                if let Some(end) = rest[1..].find(delim) {
+                    let after_close_alnum = rest[1 + end + 1..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric());
+                    if end > 0
+                        && !rest[1..1 + end].starts_with(' ')
+                        && (delim != "_" || !after_close_alnum)
+                    {
+                        flush(&mut buf, &mut spans);
+                        spans.push(StyledSpan {
+                            text: rest[1..1 + end].to_string(),
+                            font: FontKey::Italic,
+                            code: false,
+                            strike: false,
+                            link: false,
+                        });
+                        i += end + 2;
+                        continue;
+                    }
                 }
             }
         }

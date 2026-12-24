@@ -1,5 +1,5 @@
-use image::{ImageBuffer, Rgba};
-use jazzdocs_lib::core::{AppCore, CoreError, OpenPdfResponse, Theme};
+use image::{ImageBuffer, Rgba, RgbaImage};
+use jazzdocs_lib::core::{AppCore, CoreError, OpenPdfResponse, PdfDocumentInfo, Theme};
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,25 @@ fn write_solid_png(path: &Path, width: u32, height: u32, rgba: [u8; 4]) {
     img.save(path).expect("save test png");
 }
 
+fn open_pdf_doc(core: &AppCore, path: &Path) -> PdfDocumentInfo {
+    match core
+        .open_pdf_document(path, None)
+        .expect("open PDF Document with PDFium")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    }
+}
+
+fn render_page_rgba(core: &AppCore, doc_id: &str, page_index: usize) -> RgbaImage {
+    let rendered = core
+        .render_pdf_page(doc_id, page_index, 612)
+        .expect("render PDF page");
+    image::load_from_memory(&rendered.png_bytes)
+        .expect("decode rendered png")
+        .to_rgba8()
+}
+
 #[test]
 fn exports_gfm_markdown_with_local_image_to_valid_light_paper_pdf() {
     let data_dir = TempDir::new().expect("temp data dir");
@@ -19,14 +38,14 @@ fn exports_gfm_markdown_with_local_image_to_valid_light_paper_pdf() {
 
     let assets_dir = docs_dir.path().join("images");
     fs::create_dir_all(&assets_dir).expect("create images dir");
-    let diagram_path = assets_dir.join("chart.png");
+    let diagram_path = assets_dir.join("system chart.png");
     // Distinct vivid blue PNG so we can confirm the local image is painted onto the PDF page
     write_solid_png(&diagram_path, 160, 80, [20, 90, 210, 255]);
 
     let md_path = docs_dir.path().join("architecture.md");
-    let markdown = r#"# Architecture Overview
+    let markdown = r#"# Architecture Overview & C#
 
-JazzDocs exports **bold**, *italic*, `inline_code`, ~~deprecated~~, and [links](https://example.com).
+JazzDocs exports **bold**, *italic*, `inline_code`, snake_case_identifier, ~~deprecated~~, and [links](https://example.com).
 
 ## Checklist
 
@@ -52,7 +71,7 @@ fn main() {
 
 ---
 
-![System Chart](images/chart.png)
+![System Chart](images/system%20chart.png)
 "#;
     fs::write(&md_path, markdown).expect("write source markdown");
 
@@ -60,24 +79,19 @@ fn main() {
     core.export_markdown_to_pdf(markdown, Some(&md_path), &output_pdf)
         .expect("export markdown to pdf");
 
-    assert!(output_pdf.exists(), "exported PDF file must exist");
+    assert!(output_pdf.exists(), "exported PDF Document must exist");
 
     // Verify with real PDFium through the AppCore seam
-    let opened = core
-        .open_pdf_document(&output_pdf, None)
-        .expect("open exported PDF with PDFium");
-    let doc = match opened {
-        OpenPdfResponse::Opened { document } => document,
-        other => panic!("expected Opened, got {other:?}"),
-    };
+    let doc = open_pdf_doc(&core, &output_pdf);
 
     assert!(doc.page_count >= 1);
     assert!((doc.pages[0].width_pt - 612.0).abs() < 0.5);
     assert!((doc.pages[0].height_pt - 792.0).abs() < 0.5);
 
-    // Confirm all GFM element text is searchable in the generated PDF
+    // Confirm all GFM element text (including trailing # in heading and snake_case prose) is searchable
     for expected in [
-        "Architecture Overview",
+        "Architecture Overview & C#",
+        "snake_case_identifier",
         "Crisp light-paper typography",
         "Verify printed margins",
         "PDFium",
@@ -95,12 +109,7 @@ fn main() {
     }
 
     // Render page 0 and verify white paper background + painted local blue image
-    let rendered = core
-        .render_pdf_page(&doc.doc_id, 0, 612)
-        .expect("render exported page 0");
-    let img = image::load_from_memory(&rendered.png_bytes)
-        .expect("decode rendered png")
-        .to_rgba8();
+    let img = render_page_rgba(&core, &doc.doc_id, 0);
 
     // Margin corner must be crisp white paper
     let corner = img.get_pixel(4, 4);
@@ -111,12 +120,7 @@ fn main() {
         .pixels()
         .any(|p| p.0[2] > 180 && p.0[0] < 60 && p.0[1] < 130);
     if !found_blue_image && doc.page_count > 1 {
-        let page1 = core
-            .render_pdf_page(&doc.doc_id, 1, 612)
-            .expect("render exported page 1");
-        let img1 = image::load_from_memory(&page1.png_bytes)
-            .expect("decode rendered page 1 png")
-            .to_rgba8();
+        let img1 = render_page_rgba(&core, &doc.doc_id, 1);
         found_blue_image = img1
             .pixels()
             .any(|p| p.0[2] > 180 && p.0[0] < 60 && p.0[1] < 130);
@@ -147,14 +151,8 @@ fn exported_pdf_always_uses_light_paper_styling_even_in_dark_mode() {
     core.export_markdown_to_pdf(markdown, None, &dark_pdf)
         .expect("export in dark mode");
 
-    let light_doc = match core.open_pdf_document(&light_pdf, None).expect("open light") {
-        OpenPdfResponse::Opened { document } => document,
-        other => panic!("unexpected: {other:?}"),
-    };
-    let dark_doc = match core.open_pdf_document(&dark_pdf, None).expect("open dark") {
-        OpenPdfResponse::Opened { document } => document,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let light_doc = open_pdf_doc(&core, &light_pdf);
+    let dark_doc = open_pdf_doc(&core, &dark_pdf);
 
     let light_page = core
         .render_pdf_page(&light_doc.doc_id, 0, 612)
@@ -168,9 +166,7 @@ fn exported_pdf_always_uses_light_paper_styling_even_in_dark_mode() {
         "Exported PDF in Dark Mode must be identical to Light Mode"
     );
 
-    let img = image::load_from_memory(&dark_page.png_bytes)
-        .expect("decode dark export png")
-        .to_rgba8();
+    let img = render_page_rgba(&core, &dark_doc.doc_id, 0);
     assert_eq!(img.get_pixel(4, 4).0, [255, 255, 255, 255]);
 
     core.close_pdf_document(&light_doc.doc_id);
@@ -194,13 +190,7 @@ fn paginates_long_markdown_cleanly_across_multiple_pages_and_rejects_non_pdf_out
     core.export_markdown_to_pdf(&markdown, None, &output_pdf)
         .expect("export multi-page pdf");
 
-    let doc = match core
-        .open_pdf_document(&output_pdf, None)
-        .expect("open multi-page pdf")
-    {
-        OpenPdfResponse::Opened { document } => document,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let doc = open_pdf_doc(&core, &output_pdf);
 
     assert!(
         doc.page_count >= 2,
@@ -281,24 +271,13 @@ fn prints_active_markdown_document_as_light_paper_pdf_via_desktop_adapter() {
     );
 
     // Confirm printed PDF is valid and contains the Markdown text on white paper
-    let doc = match core
-        .open_pdf_document(printed_pdf, None)
-        .expect("open printed pdf")
-    {
-        OpenPdfResponse::Opened { document } => document,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let doc = open_pdf_doc(&core, printed_pdf);
     let matches = core
         .search_pdf_document(&doc.doc_id, "Ready for printer", false)
         .expect("search printed pdf");
     assert!(!matches.is_empty());
 
-    let page0 = core
-        .render_pdf_page(&doc.doc_id, 0, 612)
-        .expect("render printed page 0");
-    let img = image::load_from_memory(&page0.png_bytes)
-        .expect("decode png")
-        .to_rgba8();
+    let img = render_page_rgba(&core, &doc.doc_id, 0);
     assert_eq!(img.get_pixel(4, 4).0, [255, 255, 255, 255]);
 
     core.close_pdf_document(&doc.doc_id);
