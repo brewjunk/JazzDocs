@@ -61,6 +61,15 @@ pub enum PdfAnnotationKind {
     Ink,
 }
 
+impl PdfAnnotationKind {
+    fn is_text_markup(self) -> bool {
+        matches!(
+            self,
+            Self::Highlight | Self::Underline | Self::Strikethrough
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfNormalizedPoint {
@@ -773,12 +782,7 @@ fn read_annotations(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfAnnotation> {
                 .unwrap_or_default();
 
             let mut rects = Vec::new();
-            if matches!(
-                kind,
-                PdfAnnotationKind::Highlight
-                    | PdfAnnotationKind::Underline
-                    | PdfAnnotationKind::Strikethrough
-            ) {
+            if kind.is_text_markup() {
                 for qp in annot.attachment_points().iter() {
                     if let Some(r) = normalize_pdf_rect(qp.to_rect(), page_box) {
                         rects.push(r);
@@ -796,17 +800,19 @@ fn read_annotations(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfAnnotation> {
                 continue;
             }
 
-            let default_color = match kind {
-                PdfAnnotationKind::TextBox => DEFAULT_TEXT_BOX_COLOR,
-                _ => DEFAULT_ANNOTATION_COLOR,
+            // Per ISO 32000-1 Table 174, /FreeText text color lives in /DA (rg),
+            // whereas /C is the background fill color.
+            let color = if kind == PdfAnnotationKind::TextBox {
+                extra
+                    .da_color
+                    .unwrap_or_else(|| DEFAULT_TEXT_BOX_COLOR.to_string())
+            } else {
+                annot
+                    .stroke_color()
+                    .or_else(|_| annot.fill_color())
+                    .map(format_hex_color)
+                    .unwrap_or_else(|_| DEFAULT_ANNOTATION_COLOR.to_string())
             };
-            let color = annot
-                .stroke_color()
-                .or_else(|_| annot.fill_color())
-                .map(format_hex_color)
-                .ok()
-                .or(extra.da_color)
-                .unwrap_or_else(|| default_color.to_string());
 
             let note = annot.contents().unwrap_or_default();
             let id = annot
@@ -814,12 +820,7 @@ fn read_annotations(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfAnnotation> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("annot-p{page_index}-{annot_idx}"));
 
-            let quoted_text = if matches!(
-                kind,
-                PdfAnnotationKind::Highlight
-                    | PdfAnnotationKind::Underline
-                    | PdfAnnotationKind::Strikethrough
-            ) {
+            let quoted_text = if kind.is_text_markup() {
                 let text_ref = page_text_opt.get_or_insert_with(|| page.text().ok());
                 text_ref
                     .as_ref()
@@ -951,6 +952,22 @@ fn is_managed_annotation_subtype(doc: &lopdf::Document, obj: &lopdf::Object) -> 
     )
 }
 
+fn resolved_stroke_width(annot: &PdfAnnotation) -> f64 {
+    f64::from(
+        annot
+            .stroke_width
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .unwrap_or(DEFAULT_INK_STROKE_WIDTH),
+    )
+}
+
+fn solid_border_style(width: f64) -> lopdf::Dictionary {
+    let mut bs = lopdf::Dictionary::new();
+    bs.set("W", lopdf::Object::Real(width));
+    bs.set("S", lopdf::Object::Name(b"S".to_vec()));
+    bs
+}
+
 fn embed_annotations_in_pdf(
     path: &Path,
     annotations: &[PdfAnnotation],
@@ -1017,12 +1034,7 @@ fn embed_annotations_in_pdf(
                 let mut ink_list: Vec<lopdf::Object> = Vec::new();
 
                 if annot.kind == PdfAnnotationKind::Ink {
-                    let stroke_w = f64::from(
-                        annot
-                            .stroke_width
-                            .filter(|w| w.is_finite() && *w > 0.0)
-                            .unwrap_or(DEFAULT_INK_STROKE_WIDTH),
-                    );
+                    let stroke_w = resolved_stroke_width(annot);
                     for stroke in &annot.ink_strokes {
                         if stroke.is_empty() {
                             continue;
@@ -1069,12 +1081,7 @@ fn embed_annotations_in_pdf(
                         max_urx = max_urx.max(urx);
                         max_ury = max_ury.max(ury);
 
-                        if matches!(
-                            annot.kind,
-                            PdfAnnotationKind::Highlight
-                                | PdfAnnotationKind::Underline
-                                | PdfAnnotationKind::Strikethrough
-                        ) {
+                        if annot.kind.is_text_markup() {
                             // ISO 32000-1 Table 179 QuadPoints: top-left, top-right, bottom-left, bottom-right
                             quad_points.push(lopdf::Object::Real(llx));
                             quad_points.push(lopdf::Object::Real(ury));
@@ -1120,14 +1127,18 @@ fn embed_annotations_in_pdf(
                 if !ink_list.is_empty() {
                     dict.set("InkList", lopdf::Object::Array(ink_list));
                 }
-                dict.set(
-                    "C",
-                    lopdf::Object::Array(vec![
-                        lopdf::Object::Real(r),
-                        lopdf::Object::Real(g),
-                        lopdf::Object::Real(b),
-                    ]),
-                );
+                // For /FreeText, /C specifies background fill color (ISO 32000-1 Table 174),
+                // while text color lives in /DA. Omit /C on TextBox to keep a transparent background.
+                if annot.kind != PdfAnnotationKind::TextBox {
+                    dict.set(
+                        "C",
+                        lopdf::Object::Array(vec![
+                            lopdf::Object::Real(r),
+                            lopdf::Object::Real(g),
+                            lopdf::Object::Real(b),
+                        ]),
+                    );
+                }
                 let opacity = if annot.kind == PdfAnnotationKind::Highlight {
                     0.4_f64
                 } else {
@@ -1151,22 +1162,11 @@ fn embed_annotations_in_pdf(
                         .unwrap_or(DEFAULT_TEXT_BOX_FONT_SIZE);
                     let da = format!("/Helv {font_size:.1} Tf {r:.4} {g:.4} {b:.4} rg");
                     dict.set("DA", encode_pdf_string(&da));
-                    let mut bs = lopdf::Dictionary::new();
-                    bs.set("W", lopdf::Object::Real(1.0));
-                    bs.set("S", lopdf::Object::Name(b"S".to_vec()));
-                    dict.set("BS", lopdf::Object::Dictionary(bs));
+                    dict.set("BS", lopdf::Object::Dictionary(solid_border_style(1.0)));
                 }
                 if annot.kind == PdfAnnotationKind::Ink {
-                    let stroke_w = f64::from(
-                        annot
-                            .stroke_width
-                            .filter(|w| w.is_finite() && *w > 0.0)
-                            .unwrap_or(DEFAULT_INK_STROKE_WIDTH),
-                    );
-                    let mut bs = lopdf::Dictionary::new();
-                    bs.set("W", lopdf::Object::Real(stroke_w));
-                    bs.set("S", lopdf::Object::Name(b"S".to_vec()));
-                    dict.set("BS", lopdf::Object::Dictionary(bs));
+                    let stroke_w = resolved_stroke_width(annot);
+                    dict.set("BS", lopdf::Object::Dictionary(solid_border_style(stroke_w)));
                 }
 
                 let annot_id = doc.new_object_id();

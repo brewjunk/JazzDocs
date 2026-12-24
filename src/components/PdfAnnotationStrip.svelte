@@ -4,7 +4,7 @@
     INK_PALETTE,
     INK_THICKNESS_OPTIONS,
     sameHexColor,
-    type HighlightColorSwatch,
+    type AnnotationColorSwatch,
   } from "../lib/pdfAnnotations";
 
   export type PdfAnnotationTool =
@@ -52,11 +52,11 @@
     onClose,
   }: Props = $props();
 
-  function isSelectedSwatch(swatch: HighlightColorSwatch): boolean {
+  function isSelectedSwatch(swatch: AnnotationColorSwatch): boolean {
     return sameHexColor(swatch.hex, activeHighlightColor);
   }
 
-  function isSelectedInkSwatch(swatch: HighlightColorSwatch): boolean {
+  function isSelectedInkSwatch(swatch: AnnotationColorSwatch): boolean {
     return sameHexColor(swatch.hex, activeInkColor);
   }
 

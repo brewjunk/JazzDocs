@@ -7,13 +7,13 @@ import type {
 } from "./ipc";
 import type { PdfPageLayout } from "./pdfViewport";
 
-export interface HighlightColorSwatch {
+export interface AnnotationColorSwatch {
   id: string;
   name: string;
   hex: string;
 }
 
-export const HIGHLIGHT_PALETTE: readonly HighlightColorSwatch[] = [
+export const HIGHLIGHT_PALETTE: readonly AnnotationColorSwatch[] = [
   { id: "amber", name: "Amber", hex: "#F4D06F" },
   { id: "sage", name: "Sage", hex: "#A8D5BA" },
   { id: "sky", name: "Sky", hex: "#A9C9E8" },
@@ -32,7 +32,7 @@ export const DEFAULT_TEXT_BOX_HEIGHT_NORM = 0.08;
 export const MIN_TEXT_BOX_WIDTH_NORM = 0.08;
 export const MIN_TEXT_BOX_HEIGHT_NORM = 0.04;
 
-export const INK_PALETTE: readonly HighlightColorSwatch[] = [
+export const INK_PALETTE: readonly AnnotationColorSwatch[] = [
   { id: "charcoal", name: "Charcoal", hex: "#18181B" },
   { id: "crimson", name: "Crimson", hex: "#DC2626" },
   { id: "cobalt", name: "Cobalt", hex: "#2563EB" },
@@ -196,12 +196,33 @@ export function annotationKindLabel(kind: PdfAnnotationKind): string {
   }
 }
 
+export function isTextMarkupKind(kind: PdfAnnotationKind): boolean {
+  return (
+    kind === "highlight" || kind === "underline" || kind === "strikethrough"
+  );
+}
+
 export function clampTextBoxRect(rect: PdfNormalizedRect): PdfNormalizedRect {
   const width = Math.max(MIN_TEXT_BOX_WIDTH_NORM, Math.min(0.96, rect.width));
   const height = Math.max(MIN_TEXT_BOX_HEIGHT_NORM, Math.min(0.96, rect.height));
   const left = Math.max(0.01, Math.min(0.99 - width, rect.left));
   const top = Math.max(0.01, Math.min(0.99 - height, rect.top));
   return { left, top, width, height };
+}
+
+export function clampTextBoxResizeRect(
+  origin: PdfNormalizedRect,
+  nextWidth: number,
+  nextHeight: number,
+): PdfNormalizedRect {
+  const maxWidth = Math.max(MIN_TEXT_BOX_WIDTH_NORM, 0.99 - origin.left);
+  const maxHeight = Math.max(MIN_TEXT_BOX_HEIGHT_NORM, 0.99 - origin.top);
+  return {
+    left: origin.left,
+    top: origin.top,
+    width: Math.max(MIN_TEXT_BOX_WIDTH_NORM, Math.min(maxWidth, nextWidth)),
+    height: Math.max(MIN_TEXT_BOX_HEIGHT_NORM, Math.min(maxHeight, nextHeight)),
+  };
 }
 
 export function computeInkBounds(

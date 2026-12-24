@@ -372,7 +372,7 @@
                     {#if annot.kind === "highlight" || annot.kind === "note" || annot.kind === "textBox"}
                       <button
                         type="button"
-                        aria-label={`Edit Note for ${annotationSummaryLabel(annot)}`}
+                        aria-label={`${annot.kind === "textBox" ? "Edit Text Box" : "Edit Note"} for ${annotationSummaryLabel(annot)}`}
                         title={annot.kind === "textBox" ? "Edit Text Box" : "Edit Note"}
                         onclick={() => void startNoteEdit(annot)}
                         class="rounded px-1 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-300/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
