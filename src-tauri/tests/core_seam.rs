@@ -1,0 +1,79 @@
+use jazzdocs_lib::core::{AppCore, CoreError, DocumentKind, Theme};
+use std::fs;
+use tempfile::TempDir;
+
+#[test]
+fn theme_defaults_to_light_and_persists_across_restarts() {
+    let data_dir = TempDir::new().expect("temp dir");
+
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    assert_eq!(core.get_preferences().expect("get prefs").theme, Theme::Light);
+
+    let updated = core.set_theme(Theme::Dark).expect("set dark theme");
+    assert_eq!(updated.theme, Theme::Dark);
+
+    // Simulate app restart with a fresh AppCore instance over the same data dir
+    let restarted = AppCore::new(data_dir.path().to_path_buf()).expect("reinit core");
+    assert_eq!(restarted.get_preferences().expect("get prefs after restart").theme, Theme::Dark);
+}
+
+#[test]
+fn creates_saves_and_reopens_markdown_document_updating_recent_documents() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let blank = core.create_markdown_document();
+    assert_eq!(blank.path, None);
+    assert_eq!(blank.title, "Untitled.md");
+    assert_eq!(blank.content, "");
+
+    let first_path = docs_dir.path().join("draft.md");
+    let saved = core
+        .save_markdown_document(&first_path, "# First Draft\n\nHello world.")
+        .expect("save first markdown");
+    assert_eq!(saved.path.as_deref(), Some(first_path.to_string_lossy().as_ref()));
+    assert_eq!(saved.title, "draft.md");
+    assert_eq!(saved.content, "# First Draft\n\nHello world.");
+    assert_eq!(
+        fs::read_to_string(&first_path).expect("read from disk"),
+        "# First Draft\n\nHello world."
+    );
+
+    let second_path = docs_dir.path().join("meeting.md");
+    fs::write(&second_path, "## Agenda").expect("seed second file");
+    let opened = core
+        .open_markdown_document(&second_path)
+        .expect("open second markdown");
+    assert_eq!(opened.title, "meeting.md");
+    assert_eq!(opened.content, "## Agenda");
+
+    // Reopening the first document moves it back to the top without duplicating
+    core.open_markdown_document(&first_path)
+        .expect("reopen first markdown");
+
+    let restarted = AppCore::new(data_dir.path().to_path_buf()).expect("reinit core");
+    let recent = restarted
+        .list_recent_documents()
+        .expect("list recent after restart");
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].title, "draft.md");
+    assert_eq!(recent[0].kind, DocumentKind::Markdown);
+    assert_eq!(recent[1].title, "meeting.md");
+}
+
+#[test]
+fn opening_unsupported_format_returns_error_and_does_not_record_recent() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let txt_path = docs_dir.path().join("notes.txt");
+    fs::write(&txt_path, "plain text").expect("seed txt");
+
+    let err = core
+        .open_markdown_document(&txt_path)
+        .expect_err("should reject .txt");
+    assert!(matches!(err, CoreError::UnsupportedFormat(_)));
+    assert!(core.list_recent_documents().expect("recent").is_empty());
+}
