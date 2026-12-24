@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -82,6 +82,9 @@ export function createTauriIpc(): JazzDocsIpc {
     },
     isSecondaryWindow() {
       return new URLSearchParams(window.location.search).get("newWindow") === "1";
+    },
+    resolveAssetUrl(path: string) {
+      return convertFileSrc(path);
     },
     async minimizeWindow() {
       await getCurrentWindow().minimize();

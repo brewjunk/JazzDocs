@@ -190,6 +190,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     isSecondaryWindow(): boolean {
       return isSecondary;
     },
+    resolveAssetUrl(path: string): string {
+      return `asset://localhost/${encodeURIComponent(path)}`;
+    },
     async minimizeWindow(): Promise<void> {
       windowActions.push("minimize");
     },

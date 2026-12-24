@@ -1,8 +1,35 @@
+import { EditorView } from "@codemirror/view";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
 import { createFakeIpc } from "./test/fakeIpc";
+
+async function editViaSplitPane(
+  user: ReturnType<typeof userEvent.setup>,
+  nextMarkdown: string,
+) {
+  let rawPane = screen.queryByRole("textbox", {
+    name: /Raw Markdown split pane/i,
+  });
+  if (!rawPane) {
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }),
+    );
+    rawPane = await screen.findByRole("textbox", {
+      name: /Raw Markdown split pane/i,
+    });
+  }
+  const view = EditorView.findFromDOM(rawPane);
+  if (!view) {
+    throw new Error("Expected CodeMirror EditorView on raw split pane");
+  }
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: nextMarkdown },
+    selection: { anchor: nextMarkdown.length },
+  });
+}
 
 describe("JazzDocs Shell & Theme", () => {
   it("renders integrated titlebar menus, right-side Theme toggle, and no bottom status bar", async () => {
@@ -61,7 +88,9 @@ describe("Start View & Markdown Document Authoring", () => {
     await user.click(recentBtn);
 
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-    expect(editor).toHaveValue("# Hello JazzDocs");
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent("Hello JazzDocs");
+    });
     expect(screen.getByText("notes.md")).toBeInTheDocument();
   });
 
@@ -73,11 +102,11 @@ describe("Start View & Markdown Document Authoring", () => {
     await user.click(screen.getByRole("button", { name: "New Markdown" }));
 
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-    expect(editor).toHaveValue("");
+    expect(editor.textContent?.trim()).toBe("");
     expect(screen.getByText("Untitled.md")).toBeInTheDocument();
 
-    await user.type(editor, "# New Draft");
-    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+    await editViaSplitPane(user, "# New Draft");
+    expect(await screen.findByLabelText("Unsaved changes")).toBeInTheDocument();
 
     await user.keyboard("{Control>}s{/Control}");
 
@@ -89,11 +118,11 @@ describe("Start View & Markdown Document Authoring", () => {
 
     // Subsequent Ctrl+S saves directly without prompting for a new path
     fake.setNextSavePath("C:/Docs/should-not-be-used.md");
-    await user.type(editor, "\nSecond line");
+    await editViaSplitPane(user, "# New Draft\n\nSecond line");
     await user.keyboard("{Control>}s{/Control}");
 
     await waitFor(() => {
-      expect(fake.savedFiles["C:/Docs/brand-new.md"]).toBe("# New Draft\nSecond line");
+      expect(fake.savedFiles["C:/Docs/brand-new.md"]).toBe("# New Draft\n\nSecond line");
     });
     expect(fake.savedFiles["C:/Docs/should-not-be-used.md"]).toBeUndefined();
   });
@@ -111,9 +140,11 @@ describe("Start View & Markdown Document Authoring", () => {
     await user.click(screen.getByRole("menuitem", { name: /Open/i }));
 
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-    expect(editor).toHaveValue("Original text");
+    await waitFor(() => {
+      expect(editor).toHaveTextContent("Original text");
+    });
 
-    await user.type(editor, " updated");
+    await editViaSplitPane(user, "Original text updated");
     await user.click(screen.getByRole("button", { name: "File" }));
     await user.click(screen.getByRole("menuitem", { name: /Save As/i }));
 
@@ -134,7 +165,9 @@ describe("Start View & Markdown Document Authoring", () => {
     });
 
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-    expect(editor).toHaveValue("# Dropped Content");
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent("Dropped Content");
+    });
     expect(screen.getByText("dropped.md")).toBeInTheDocument();
 
     // Closing returns to Start view where Recent Documents now includes dropped.md
@@ -161,13 +194,15 @@ describe("Inline Tabs", () => {
     // Open first Document: no tablist, just clean filename
     await user.click(screen.getByRole("button", { name: "Open File" }));
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-    expect(editor).toHaveValue("# Alpha");
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent("Alpha");
+    });
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.getByText("alpha.md")).toBeInTheDocument();
 
     // Make alpha.md dirty
-    await user.type(editor, " edited");
-    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+    await editViaSplitPane(user, "# Alpha edited");
+    expect(await screen.findByLabelText("Unsaved changes")).toBeInTheDocument();
 
     // Open second Document: inline tablist appears with both tabs
     fake.setNextOpenPath("C:/Docs/beta.md");
@@ -183,14 +218,22 @@ describe("Inline Tabs", () => {
     expect(tabs[0]).toHaveAttribute("aria-selected", "false");
     expect(tabs[1]).toHaveTextContent("beta.md");
     expect(tabs[1]).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("textbox", { name: /Markdown Document editor/i })).toHaveValue("# Beta");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: /Markdown Document editor/i }).querySelector("h1"),
+      ).toHaveTextContent("Beta");
+    });
     // alpha.md tab still shows dirty indicator
     expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
 
     // Switching back to alpha.md restores its edited content
     await user.click(tabs[0]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("textbox", { name: /Markdown Document editor/i })).toHaveValue("# Alpha edited");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: /Markdown Document editor/i }).querySelector("h1"),
+      ).toHaveTextContent("Alpha edited");
+    });
 
     // Closing beta.md hides the tablist and shows only alpha.md filename
     await user.click(screen.getByRole("button", { name: "Close beta.md" }));
@@ -278,7 +321,11 @@ describe("New Windows & Session Startup Preference", () => {
     expect(tabs[0]).toHaveTextContent("one.md");
     expect(tabs[1]).toHaveTextContent("two.md");
     expect(tabs[1]).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("textbox", { name: /Markdown Document editor/i })).toHaveValue("# Second");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: /Markdown Document editor/i }).querySelector("h1"),
+      ).toHaveTextContent("Second");
+    });
   });
 });
 
@@ -293,14 +340,16 @@ describe("External Markdown Document Reload", () => {
 
     await user.click(screen.getByRole("button", { name: "Open File" }));
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-    expect(editor).toHaveValue("# Version 1");
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent("Version 1");
+    });
 
     await waitFor(() => {
       fake.triggerExternalChange("C:/Docs/live.md", "# Version 2");
     });
 
     await waitFor(() => {
-      expect(editor).toHaveValue("# Version 2");
+      expect(editor.querySelector("h1")).toHaveTextContent("Version 2");
     });
     expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
@@ -316,29 +365,33 @@ describe("External Markdown Document Reload", () => {
 
     await user.click(screen.getByRole("button", { name: "Open File" }));
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-    await user.type(editor, " local");
-    expect(editor).toHaveValue("# Original local");
+    await editViaSplitPane(user, "# Original local");
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent("Original local");
+    });
 
     // External change on dirty document shows banner with all 3 actions
     fake.triggerExternalChange("C:/Docs/conflict.md", "# From Disk");
     expect(await screen.findByRole("button", { name: "Reload" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Keep mine" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save As" })).toBeInTheDocument();
-    expect(editor).toHaveValue("# Original local");
+    expect(editor.querySelector("h1")).toHaveTextContent("Original local");
 
     // 1. Reload replaces content with disk version and clears banner + dirty state
     await user.click(screen.getByRole("button", { name: "Reload" }));
-    expect(editor).toHaveValue("# From Disk");
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent("From Disk");
+    });
     expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
 
     // 2. Keep mine dismisses banner while preserving local edits (still dirty)
-    await user.type(editor, " mine");
+    await editViaSplitPane(user, "# From Disk mine");
     fake.triggerExternalChange("C:/Docs/conflict.md", "# Disk Again");
     expect(await screen.findByRole("button", { name: "Keep mine" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Keep mine" }));
     expect(screen.queryByRole("button", { name: "Keep mine" })).not.toBeInTheDocument();
-    expect(editor).toHaveValue("# From Disk mine");
+    expect(editor.querySelector("h1")).toHaveTextContent("From Disk mine");
     expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
 
     // 3. Save As saves local edits to a new path and clears banner

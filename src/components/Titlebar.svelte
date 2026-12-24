@@ -12,6 +12,7 @@
   interface Props {
     theme: Theme;
     reopenLastSession: boolean;
+    splitPaneOpen: boolean;
     tabs: TitlebarTab[];
     activeTabId: string | null;
     openMenu: MenuId;
@@ -23,6 +24,14 @@
     onSaveAs: () => void;
     onCloseDocument: () => void;
     onToggleReopenLastSession: () => void;
+    onUndo: () => void;
+    onRedo: () => void;
+    onFind: () => void;
+    onFindReplace: () => void;
+    onToggleSplitPane: () => void;
+    onZoomIn: () => void;
+    onZoomOut: () => void;
+    onResetZoom: () => void;
     onSelectTab: (id: string) => void;
     onCloseTab: (id: string) => void;
     onToggleTheme: () => void;
@@ -34,6 +43,7 @@
   let {
     theme,
     reopenLastSession,
+    splitPaneOpen,
     tabs,
     activeTabId,
     openMenu,
@@ -45,6 +55,14 @@
     onSaveAs,
     onCloseDocument,
     onToggleReopenLastSession,
+    onUndo,
+    onRedo,
+    onFind,
+    onFindReplace,
+    onToggleSplitPane,
+    onZoomIn,
+    onZoomOut,
+    onResetZoom,
     onSelectTab,
     onCloseTab,
     onToggleTheme,
@@ -171,11 +189,49 @@
       {#if openMenu === "edit"}
         <div
           role="menu"
-          class="absolute left-0 top-full mt-1 w-44 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+          class="absolute left-0 top-full mt-1 w-52 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
-          <div class="px-3 py-1.5 text-xs text-zinc-400 dark:text-zinc-500">
-            No edit actions yet
-          </div>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!activeTab}
+            onclick={onUndo}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Undo</span>
+            <span class="text-zinc-400">Ctrl+Z</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!activeTab}
+            onclick={onRedo}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Redo</span>
+            <span class="text-zinc-400">Ctrl+Y</span>
+          </button>
+          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!activeTab}
+            onclick={onFind}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Find…</span>
+            <span class="text-zinc-400">Ctrl+F</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!activeTab}
+            onclick={onFindReplace}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Find &amp; Replace…</span>
+            <span class="text-zinc-400">Ctrl+H</span>
+          </button>
         </div>
       {/if}
     </div>
@@ -193,8 +249,56 @@
       {#if openMenu === "view"}
         <div
           role="menu"
-          class="absolute left-0 top-full mt-1 w-48 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+          class="absolute left-0 top-full mt-1 w-56 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={splitPaneOpen}
+            disabled={!activeTab}
+            onclick={onToggleSplitPane}
+            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Raw Split Pane</span>
+            <span class="flex items-center gap-2 text-zinc-400">
+              <span>Ctrl+\</span>
+              <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+                {splitPaneOpen ? "✓" : ""}
+              </span>
+            </span>
+          </button>
+          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!activeTab}
+            onclick={onZoomIn}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Zoom In</span>
+            <span class="text-zinc-400">Ctrl++</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!activeTab}
+            onclick={onZoomOut}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Zoom Out</span>
+            <span class="text-zinc-400">Ctrl+-</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!activeTab}
+            onclick={onResetZoom}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Reset Zoom</span>
+            <span class="text-zinc-400">Ctrl+0</span>
+          </button>
+          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
           <button
             type="button"
             role="menuitem"

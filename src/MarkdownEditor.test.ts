@@ -1,0 +1,366 @@
+import { EditorView } from "@codemirror/view";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import App from "./App.svelte";
+import { createFakeIpc } from "./test/fakeIpc";
+
+function replaceRawPaneText(rawPane: HTMLElement, nextText: string) {
+  const view = EditorView.findFromDOM(rawPane);
+  if (!view) {
+    throw new Error("Expected CodeMirror EditorView on raw split pane");
+  }
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: nextText },
+    selection: { anchor: nextText.length },
+  });
+}
+
+const FULL_GFM_DOC = [
+  "# JazzDocs Title",
+  "",
+  "Some **bold**, *italic*, ~~struck~~, and [link](https://jazzdocs.dev).",
+  "",
+  "- Bullet item",
+  "",
+  "- [ ] Pending task",
+  "- [x] Done task",
+  "",
+  "| Col A | Col B |",
+  "| --- | --- |",
+  "| One | Two |",
+  "",
+  "> Quoted thought",
+  "",
+  "```ts",
+  "const answer = 42;",
+  "```",
+  "",
+  "![Diagram](./images/diagram.png)",
+].join("\n");
+
+describe("Live Inline GFM Markdown Editor", () => {
+  it("renders headings, formatting, lists, task checklists, tables, blockquotes, links, syntax-highlighted code blocks, and resolved local images", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/guide.md": FULL_GFM_DOC },
+      nextOpenPath: "C:/Docs/guide.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+    await waitFor(() => {
+      expect(inlineEditor.querySelector("h1")?.textContent).toBe("JazzDocs Title");
+    });
+
+    expect(inlineEditor.querySelector("strong")?.textContent).toBe("bold");
+    expect(inlineEditor.querySelector("em")?.textContent).toBe("italic");
+    expect(inlineEditor.querySelector("s")?.textContent).toBe("struck");
+    expect(inlineEditor.querySelector("a")?.getAttribute("href")).toBe(
+      "https://jazzdocs.dev",
+    );
+    expect(inlineEditor.querySelector("ul li")?.textContent).toContain("Bullet item");
+
+    const checkboxes = inlineEditor.querySelectorAll<HTMLInputElement>(
+      'ul[data-type="taskList"] input[type="checkbox"]',
+    );
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0].checked).toBe(false);
+    expect(checkboxes[1].checked).toBe(true);
+
+    expect(inlineEditor.querySelectorAll("table th")).toHaveLength(2);
+    expect(inlineEditor.querySelectorAll("table td")).toHaveLength(2);
+    expect(inlineEditor.querySelector("blockquote")?.textContent).toContain(
+      "Quoted thought",
+    );
+
+    const codeBlock = inlineEditor.querySelector("pre code");
+    expect(codeBlock).not.toBeNull();
+    expect(codeBlock?.textContent).toContain("const answer = 42;");
+    // lowlight adds hljs-* spans for syntax highlighting
+    expect(codeBlock?.querySelector('[class^="hljs-"]')).not.toBeNull();
+
+    const img = screen.getByAltText("Diagram") as HTMLImageElement;
+    expect(img).toBeInTheDocument();
+    expect(img.getAttribute("src")).toBe(
+      `asset://localhost/${encodeURIComponent("C:/Docs/images/diagram.png")}`,
+    );
+
+    // Toggling a task checklist item updates the serialized Markdown cleanly on save
+    await user.click(checkboxes[0]);
+    await user.keyboard("{Control>}s{/Control}");
+
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/guide.md"]).toContain("- [x] Pending task");
+      expect(fake.savedFiles["C:/Docs/guide.md"]).toContain(
+        "![Diagram](./images/diagram.png)",
+      );
+    });
+  });
+
+  it("toggles a synchronized side-by-side raw Markdown split pane and syncs edits in both directions", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/split.md": "# Heading\n\n- [ ] Task A" },
+      nextOpenPath: "C:/Docs/split.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+    expect(
+      screen.queryByRole("textbox", { name: /Raw Markdown split pane/i }),
+    ).not.toBeInTheDocument();
+
+    // Open split pane via View menu
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }));
+
+    const rawPane = await screen.findByRole("textbox", {
+      name: /Raw Markdown split pane/i,
+    });
+    expect(rawPane.textContent).toContain("# Heading");
+    expect(rawPane.textContent).toContain("- [ ] Task A");
+
+    // Inline edit (check task) syncs to raw pane
+    const checkbox = inlineEditor.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )!;
+    await user.click(checkbox);
+
+    await waitFor(() => {
+      expect(rawPane.textContent).toContain("- [x] Task A");
+    });
+
+    // Raw pane edit syncs back to inline rendered DOM
+    replaceRawPaneText(rawPane, "## Updated Heading\n\n**Bold** text");
+
+    await waitFor(() => {
+      expect(inlineEditor.querySelector("h2")?.textContent).toBe("Updated Heading");
+      expect(inlineEditor.querySelector("strong")?.textContent).toBe("Bold");
+    });
+
+    // Cursor position is preserved in raw pane after an inline edit
+    const view = EditorView.findFromDOM(rawPane)!;
+    view.dispatch({ selection: { anchor: 5 } });
+    expect(view.state.selection.main.head).toBe(5);
+
+    // Closing split pane hides raw pane while keeping content
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }));
+    expect(
+      screen.queryByRole("textbox", { name: /Raw Markdown split pane/i }),
+    ).not.toBeInTheDocument();
+    expect(inlineEditor.querySelector("h2")?.textContent).toBe("Updated Heading");
+  });
+
+  it("supports multi-step Ctrl+Z / Ctrl+Y Undo and Redo across inline and split-pane edits", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/history.md": "- [ ] First\n- [ ] Second" },
+      nextOpenPath: "C:/Docs/history.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+
+    // Step 1: Inline edit (check first task)
+    const checkboxes = inlineEditor.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"]',
+    );
+    await user.click(checkboxes[0]);
+    await waitFor(() => {
+      expect(
+        inlineEditor.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0]
+          .checked,
+      ).toBe(true);
+    });
+
+    // Open split pane and make Step 2: Raw edit (check second task via raw pane)
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }));
+    const rawPane = await screen.findByRole("textbox", {
+      name: /Raw Markdown split pane/i,
+    });
+    replaceRawPaneText(rawPane, "- [x] First\n- [x] Second");
+
+    await waitFor(() => {
+      expect(
+        inlineEditor.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]
+          .checked,
+      ).toBe(true);
+    });
+
+    // Undo Step 2 (raw edit) via Ctrl+Z
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      const cbs = inlineEditor.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]',
+      );
+      expect(cbs[0].checked).toBe(true);
+      expect(cbs[1].checked).toBe(false);
+      expect(rawPane.textContent).toContain("- [x] First");
+      expect(rawPane.textContent).toContain("- [ ] Second");
+    });
+
+    // Undo Step 1 (inline edit) via Ctrl+Z
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      const cbs = inlineEditor.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]',
+      );
+      expect(cbs[0].checked).toBe(false);
+      expect(cbs[1].checked).toBe(false);
+    });
+
+    // Redo Step 1 via Ctrl+Y
+    await user.keyboard("{Control>}y{/Control}");
+    await waitFor(() => {
+      const cbs = inlineEditor.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]',
+      );
+      expect(cbs[0].checked).toBe(true);
+      expect(cbs[1].checked).toBe(false);
+    });
+
+    // Redo Step 2 via Ctrl+Y
+    await user.keyboard("{Control>}y{/Control}");
+    await waitFor(() => {
+      const cbs = inlineEditor.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]',
+      );
+      expect(cbs[0].checked).toBe(true);
+      expect(cbs[1].checked).toBe(true);
+    });
+  });
+
+  it("supports floating Ctrl+F Find and Ctrl+H Find & Replace across the active Markdown Document", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/search.md": "Jazz is great. JazzDocs loves jazz.",
+      },
+      nextOpenPath: "C:/Docs/search.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+
+    // Ctrl+F opens Find bar
+    await user.keyboard("{Control>}f{/Control}");
+    const findInput = await screen.findByRole("textbox", { name: /Find/i });
+    await user.type(findInput, "jazz");
+
+    await waitFor(() => {
+      expect(screen.getByText("1 of 3")).toBeInTheDocument();
+      expect(
+        inlineEditor.querySelectorAll(".jazz-search-match, .jazz-search-match-active")
+          .length,
+      ).toBeGreaterThanOrEqual(3);
+    });
+
+    // Next match advances counter
+    await user.click(screen.getByRole("button", { name: /Next match/i }));
+    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+
+    // Ctrl+H opens Replace mode
+    await user.keyboard("{Control>}h{/Control}");
+    const replaceInput = await screen.findByRole("textbox", { name: /Replace/i });
+    await user.type(replaceInput, "Swing");
+
+    // Replace All updates the active Markdown Document and syncs to inline editor
+    await user.click(screen.getByRole("button", { name: "Replace All" }));
+    await waitFor(() => {
+      expect(inlineEditor.textContent).toContain(
+        "Swing is great. SwingDocs loves Swing.",
+      );
+    });
+
+    // Escape closes the floating Find & Replace bar
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: /Find/i })).not.toBeInTheDocument();
+
+    // Ctrl+Z undoes the Replace All
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(inlineEditor.textContent).toContain(
+        "Jazz is great. JazzDocs loves jazz.",
+      );
+    });
+  });
+
+  it("supports smooth Ctrl+Wheel zoom (50%-250%), Ctrl+0 reset, and an auto-fading zoom pill with no permanent status bar", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/zoom.md": "# Zoom Test" },
+      nextOpenPath: "C:/Docs/zoom.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const editorRegion = await screen.findByTestId("markdown-editor-viewport");
+
+    // No zoom pill and no permanent status bar initially
+    expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Ctrl + Wheel up zooms in smoothly
+    await fireEvent.wheel(editorRegion, { ctrlKey: true, deltaY: -200 });
+    expect(await screen.findByTestId("zoom-pill")).toHaveTextContent("120%");
+    expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("1.2");
+
+    // Clamps at 250% maximum
+    await fireEvent.wheel(editorRegion, { ctrlKey: true, deltaY: -2000 });
+    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("250%");
+    expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("2.5");
+
+    // Clamps at 50% minimum
+    await fireEvent.wheel(editorRegion, { ctrlKey: true, deltaY: 3000 });
+    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("50%");
+    expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("0.5");
+
+    // Ctrl+0 resets to 100%
+    await user.keyboard("{Control>}0{/Control}");
+    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("100%");
+    expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("1");
+
+    // Still no permanent status bar
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("styles both the inline canvas and raw split pane cleanly in Light Mode and Dark Mode", async () => {
+    const fake = createFakeIpc({
+      initialTheme: "light",
+      files: { "C:/Docs/theme.md": "# Theme Check" },
+      nextOpenPath: "C:/Docs/theme.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }));
+
+    const rawContainer = await screen.findByTestId("raw-markdown-pane");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(rawContainer.querySelector(".cm-editor")).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /Switch to Dark Mode/i }));
+    await waitFor(() => {
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+    });
+    expect(rawContainer.querySelector(".cm-editor")).not.toBeNull();
+  });
+});

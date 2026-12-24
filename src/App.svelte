@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import MarkdownEditor from "./components/MarkdownEditor.svelte";
+  import MarkdownEditor, { type FindBarMode } from "./components/MarkdownEditor.svelte";
   import StartView from "./components/StartView.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
   import type {
@@ -34,6 +34,12 @@
   let activeTabId = $state<string | null>(null);
   let openMenu = $state<MenuId>(null);
   let errorMessage = $state<string | null>(null);
+  let splitPaneOpen = $state(false);
+  let findBarMode = $state<FindBarMode>("closed");
+  let zoom = $state(100);
+  let zoomPillVisible = $state(false);
+  let zoomPillTimer: ReturnType<typeof setTimeout> | null = null;
+  let markdownEditorRef = $state<MarkdownEditor | null>(null);
 
   const activeTab = $derived(
     openTabs.find((t) => t.id === activeTabId) ?? null,
@@ -266,9 +272,61 @@
     openMenu = openMenu === menu ? null : menu;
   }
 
+  function handleToggleSplitPane() {
+    openMenu = null;
+    if (!activeTab) return;
+    splitPaneOpen = !splitPaneOpen;
+  }
+
+  function showZoomPill() {
+    zoomPillVisible = true;
+    if (zoomPillTimer) clearTimeout(zoomPillTimer);
+    zoomPillTimer = setTimeout(() => {
+      zoomPillVisible = false;
+      zoomPillTimer = null;
+    }, 1500);
+  }
+
+  function handleAdjustZoom(deltaPercent: number) {
+    if (!activeTab) return;
+    zoom = Math.min(250, Math.max(50, Math.round(zoom + deltaPercent)));
+    showZoomPill();
+  }
+
+  function handleResetZoom() {
+    openMenu = null;
+    if (!activeTab) return;
+    zoom = 100;
+    showZoomPill();
+  }
+
+  function handleOpenFind(mode: Exclude<FindBarMode, "closed">) {
+    openMenu = null;
+    if (!activeTab) return;
+    findBarMode = mode;
+  }
+
+  function handleUndo() {
+    openMenu = null;
+    markdownEditorRef?.undo();
+  }
+
+  function handleRedo() {
+    openMenu = null;
+    markdownEditorRef?.redo();
+  }
+
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && openMenu !== null) {
-      openMenu = null;
+    if (event.defaultPrevented) return;
+    if (event.key === "Escape") {
+      if (openMenu !== null) {
+        openMenu = null;
+        return;
+      }
+      if (findBarMode !== "closed") {
+        findBarMode = "closed";
+        return;
+      }
       return;
     }
     if (!event.ctrlKey && !event.metaKey) return;
@@ -293,6 +351,34 @@
     } else if (key === "w" && activeTabId) {
       event.preventDefault();
       handleCloseTab(activeTabId);
+    } else if (key === "\\" && activeTab) {
+      event.preventDefault();
+      handleToggleSplitPane();
+    } else if (key === "f" && activeTab) {
+      event.preventDefault();
+      handleOpenFind("find");
+    } else if (key === "h" && activeTab) {
+      event.preventDefault();
+      handleOpenFind("replace");
+    } else if (key === "0" && activeTab) {
+      event.preventDefault();
+      handleResetZoom();
+    } else if ((key === "=" || key === "+") && activeTab) {
+      event.preventDefault();
+      handleAdjustZoom(10);
+    } else if (key === "-" && activeTab) {
+      event.preventDefault();
+      handleAdjustZoom(-10);
+    } else if (key === "z" && activeTab) {
+      event.preventDefault();
+      if (event.shiftKey) {
+        handleRedo();
+      } else {
+        handleUndo();
+      }
+    } else if (key === "y" && activeTab) {
+      event.preventDefault();
+      handleRedo();
     }
   }
 
@@ -368,6 +454,7 @@
 
     return () => {
       disposed = true;
+      if (zoomPillTimer) clearTimeout(zoomPillTimer);
       unlistenDrop?.();
       unlistenExternal?.();
     };
@@ -386,6 +473,7 @@
   <Titlebar
     {theme}
     {reopenLastSession}
+    {splitPaneOpen}
     tabs={titlebarTabs}
     {activeTabId}
     {openMenu}
@@ -397,6 +485,20 @@
     onSaveAs={() => void handleSaveAs()}
     onCloseDocument={handleCloseDocument}
     onToggleReopenLastSession={() => void handleToggleReopenLastSession()}
+    onUndo={handleUndo}
+    onRedo={handleRedo}
+    onFind={() => handleOpenFind("find")}
+    onFindReplace={() => handleOpenFind("replace")}
+    onToggleSplitPane={handleToggleSplitPane}
+    onZoomIn={() => {
+      openMenu = null;
+      handleAdjustZoom(10);
+    }}
+    onZoomOut={() => {
+      openMenu = null;
+      handleAdjustZoom(-10);
+    }}
+    onResetZoom={handleResetZoom}
     onSelectTab={handleSelectTab}
     onCloseTab={handleCloseTab}
     onToggleTheme={() => void handleToggleTheme()}
@@ -453,9 +555,22 @@
     </div>
   {/if}
 
-  <main class="flex flex-1 flex-col overflow-auto">
+  <main class="flex flex-1 flex-col overflow-hidden">
     {#if activeTab}
-      <MarkdownEditor bind:content={activeTab.content} />
+      <MarkdownEditor
+        bind:this={markdownEditorRef}
+        documentId={activeTab.id}
+        documentPath={activeTab.path}
+        bind:content={activeTab.content}
+        {theme}
+        {splitPaneOpen}
+        {findBarMode}
+        {zoom}
+        {zoomPillVisible}
+        resolveAssetUrl={(path) => ipc.resolveAssetUrl(path)}
+        onCloseFindBar={() => (findBarMode = "closed")}
+        onAdjustZoom={handleAdjustZoom}
+      />
     {:else}
       <StartView
         {recentDocuments}

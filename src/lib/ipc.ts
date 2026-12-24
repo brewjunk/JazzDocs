@@ -46,6 +46,7 @@ export interface JazzDocsIpc {
   onFileDrop(handler: (paths: string[]) => void): Promise<() => void>;
   openNewWindow(): Promise<void>;
   isSecondaryWindow(): boolean;
+  resolveAssetUrl(path: string): string;
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;
