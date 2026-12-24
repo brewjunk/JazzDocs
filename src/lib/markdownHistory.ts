@@ -20,10 +20,6 @@ export class MarkdownHistory {
     this.index = 0;
   }
 
-  get current(): string {
-    return this.entries[this.index].content;
-  }
-
   get canUndo(): boolean {
     return this.index > 0;
   }

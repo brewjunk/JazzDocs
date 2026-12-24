@@ -10,10 +10,12 @@ export interface SessionState {
   activePath: string | null;
 }
 
+export type DocumentKind = "markdown" | "pdf";
+
 export interface RecentDocument {
   path: string;
   title: string;
-  kind: "markdown";
+  kind: DocumentKind;
 }
 
 export interface MarkdownDocument {
@@ -25,6 +27,53 @@ export interface MarkdownDocument {
 export interface ExternalMarkdownChange {
   path: string;
   content: string;
+}
+
+export interface PdfPageDimension {
+  pageIndex: number;
+  widthPt: number;
+  heightPt: number;
+}
+
+export interface PdfDocumentInfo {
+  docId: string;
+  path: string;
+  title: string;
+  pageCount: number;
+  pages: PdfPageDimension[];
+}
+
+export type OpenPdfResponse =
+  | {
+      status: "opened";
+      document: PdfDocumentInfo;
+    }
+  | {
+      status: "passwordRequired";
+      path: string;
+      title: string;
+      incorrectPassword: boolean;
+    };
+
+export interface RenderedPdfPage {
+  pageIndex: number;
+  width: number;
+  height: number;
+  dataUrl: string;
+}
+
+export interface PdfNormalizedRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface PdfSearchMatch {
+  matchIndex: number;
+  pageIndex: number;
+  text: string;
+  rects: PdfNormalizedRect[];
 }
 
 export interface JazzDocsIpc {
@@ -41,7 +90,23 @@ export interface JazzDocsIpc {
   onExternalMarkdownChange(
     handler: (change: ExternalMarkdownChange) => void,
   ): Promise<() => void>;
-  pickOpenMarkdownPath(): Promise<string | null>;
+  openPdfDocument(
+    path: string,
+    password?: string | null,
+  ): Promise<OpenPdfResponse>;
+  renderPdfPage(
+    docId: string,
+    pageIndex: number,
+    pixelWidth: number,
+  ): Promise<RenderedPdfPage>;
+  searchPdfDocument(
+    docId: string,
+    query: string,
+    caseSensitive: boolean,
+  ): Promise<PdfSearchMatch[]>;
+  closePdfDocument(docId: string): Promise<void>;
+  printPdfDocument(docId: string): Promise<void>;
+  pickOpenDocumentPath(): Promise<string | null>;
   pickSaveMarkdownPath(defaultFileName: string): Promise<string | null>;
   onFileDrop(handler: (paths: string[]) => void): Promise<() => void>;
   openNewWindow(): Promise<void>;

@@ -1,10 +1,15 @@
 <script lang="ts">
   import { defaultKeymap } from "@codemirror/commands";
   import { markdown } from "@codemirror/lang-markdown";
-  import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+  import {
+    defaultHighlightStyle,
+    HighlightStyle,
+    syntaxHighlighting,
+  } from "@codemirror/language";
   import { languages } from "@codemirror/language-data";
   import { Annotation, Compartment, EditorState } from "@codemirror/state";
   import { EditorView, keymap } from "@codemirror/view";
+  import { tags } from "@lezer/highlight";
   import { onDestroy, onMount } from "svelte";
   import type { Theme } from "../lib/ipc";
 
@@ -23,40 +28,62 @@
   const themeCompartment = new Compartment();
   const externalSync = Annotation.define<boolean>();
 
+  const darkHighlightStyle = HighlightStyle.define([
+    { tag: tags.heading, color: "#f4f4f5", fontWeight: "700" },
+    { tag: tags.strong, color: "#fafafa", fontWeight: "700" },
+    { tag: tags.emphasis, color: "#e4e4e7", fontStyle: "italic" },
+    { tag: tags.strikethrough, color: "#a1a1aa", textDecoration: "line-through" },
+    { tag: tags.link, color: "#60a5fa", textDecoration: "underline" },
+    { tag: tags.url, color: "#93c5fd" },
+    { tag: [tags.keyword, tags.operatorKeyword], color: "#c084fc" },
+    { tag: [tags.string, tags.special(tags.string)], color: "#4ade80" },
+    { tag: [tags.number, tags.bool, tags.atom], color: "#fbbf24" },
+    { tag: [tags.comment, tags.quote], color: "#a1a1aa", fontStyle: "italic" },
+    { tag: [tags.typeName, tags.className], color: "#2dd4bf" },
+    { tag: [tags.function(tags.variableName), tags.propertyName], color: "#60a5fa" },
+    { tag: [tags.monospace, tags.processingInstruction], color: "#e4e4e7" },
+    { tag: tags.meta, color: "#71717a" },
+  ]);
+
   function buildThemeExtension(currentTheme: Theme) {
     const isDark = currentTheme === "dark";
-    return EditorView.theme(
-      {
-        "&": {
-          height: "100%",
-          backgroundColor: isDark ? "#09090b" : "#fafafa",
-          color: isDark ? "#f4f4f5" : "#18181b",
-          fontSize: "calc(0.875rem * var(--md-zoom, 1))",
+    return [
+      EditorView.theme(
+        {
+          "&": {
+            height: "100%",
+            backgroundColor: isDark ? "#09090b" : "#fafafa",
+            color: isDark ? "#f4f4f5" : "#18181b",
+            fontSize: "calc(0.875rem * var(--md-zoom, 1))",
+          },
+          ".cm-scroller": {
+            overflow: "auto",
+            fontFamily:
+              '"Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace',
+            lineHeight: "1.65",
+            padding: "1.5rem 1.75rem",
+          },
+          ".cm-content": {
+            caretColor: isDark ? "#f4f4f5" : "#18181b",
+          },
+          "&.cm-focused": {
+            outline: "none",
+          },
+          ".cm-cursor": {
+            borderLeftColor: isDark ? "#f4f4f5" : "#18181b",
+          },
+          ".cm-selectionBackground, ::selection": {
+            backgroundColor: isDark
+              ? "rgba(96, 165, 250, 0.28)"
+              : "rgba(37, 99, 235, 0.18)",
+          },
         },
-        ".cm-scroller": {
-          overflow: "auto",
-          fontFamily:
-            '"Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace',
-          lineHeight: "1.65",
-          padding: "1.5rem 1.75rem",
-        },
-        ".cm-content": {
-          caretColor: isDark ? "#f4f4f5" : "#18181b",
-        },
-        "&.cm-focused": {
-          outline: "none",
-        },
-        ".cm-cursor": {
-          borderLeftColor: isDark ? "#f4f4f5" : "#18181b",
-        },
-        ".cm-selectionBackground, ::selection": {
-          backgroundColor: isDark
-            ? "rgba(96, 165, 250, 0.28)"
-            : "rgba(37, 99, 235, 0.18)",
-        },
-      },
-      { dark: isDark },
-    );
+        { dark: isDark },
+      ),
+      syntaxHighlighting(isDark ? darkHighlightStyle : defaultHighlightStyle, {
+        fallback: true,
+      }),
+    ];
   }
 
   function applyExternalContent(nextContent: string) {
@@ -64,7 +91,7 @@
     const current = view.state.doc.toString();
     if (current === nextContent) return;
 
-    // Minimal diff so cursor position is preserved across synced edits
+    // Minimal diff so CodeMirror maps the existing cursor/selection cleanly through changes
     let start = 0;
     const minLen = Math.min(current.length, nextContent.length);
     while (start < minLen && current.charCodeAt(start) === nextContent.charCodeAt(start)) {
@@ -81,16 +108,12 @@
       endNext -= 1;
     }
 
-    const head = Math.min(view.state.selection.main.head, nextContent.length);
-    const anchor = Math.min(view.state.selection.main.anchor, nextContent.length);
-
     view.dispatch({
       changes: {
         from: start,
         to: endCurrent,
         insert: nextContent.slice(start, endNext),
       },
-      selection: { anchor, head },
       annotations: externalSync.of(true),
     });
   }
@@ -102,7 +125,6 @@
       doc: content,
       extensions: [
         markdown({ codeLanguages: languages }),
-        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({
           "aria-label": "Raw Markdown split pane",

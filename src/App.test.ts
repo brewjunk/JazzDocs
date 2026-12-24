@@ -1,8 +1,8 @@
-import { EditorView } from "@codemirror/view";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
+import { replaceRawPaneText } from "./test/editorHelpers";
 import { createFakeIpc } from "./test/fakeIpc";
 
 async function editViaSplitPane(
@@ -21,14 +21,7 @@ async function editViaSplitPane(
       name: /Raw Markdown split pane/i,
     });
   }
-  const view = EditorView.findFromDOM(rawPane);
-  if (!view) {
-    throw new Error("Expected CodeMirror EditorView on raw split pane");
-  }
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: nextMarkdown },
-    selection: { anchor: nextMarkdown.length },
-  });
+  replaceRawPaneText(rawPane, nextMarkdown);
 }
 
 describe("JazzDocs Shell & Theme", () => {

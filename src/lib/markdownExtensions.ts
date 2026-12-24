@@ -12,6 +12,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { common, createLowlight } from "lowlight";
+import { findMatches } from "./markdownSearch";
 
 const lowlight = createLowlight(common);
 
@@ -49,21 +50,14 @@ const SearchHighlight = Extension.create({
             }
 
             const { query, caseSensitive, activeIndex } = pluginState;
-            const needle = caseSensitive ? query : query.toLowerCase();
             const decorations: Decoration[] = [];
             let matchIdx = 0;
 
             state.doc.descendants((node, pos) => {
               if (!node.isText || !node.text) return;
-              const haystack = caseSensitive ? node.text : node.text.toLowerCase();
-              let offset = 0;
-              while (offset <= haystack.length - needle.length) {
-                const idx = haystack.indexOf(needle, offset);
-                if (idx === -1) break;
-                const from = pos + idx;
-                const to = from + needle.length;
+              for (const match of findMatches(node.text, query, caseSensitive)) {
                 decorations.push(
-                  Decoration.inline(from, to, {
+                  Decoration.inline(pos + match.from, pos + match.to, {
                     class:
                       matchIdx === activeIndex
                         ? "jazz-search-match-active"
@@ -71,7 +65,6 @@ const SearchHighlight = Extension.create({
                   }),
                 );
                 matchIdx += 1;
-                offset = idx + Math.max(1, needle.length);
               }
             });
 

@@ -1,17 +1,21 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import MarkdownEditor, { type FindBarMode } from "./components/MarkdownEditor.svelte";
+  import PdfViewer from "./components/PdfViewer.svelte";
   import StartView from "./components/StartView.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
   import type {
     ExternalMarkdownChange,
     JazzDocsIpc,
     MarkdownDocument,
+    PdfDocumentInfo,
+    PdfPageDimension,
     RecentDocument,
     Theme,
   } from "./lib/ipc";
 
-  interface OpenDocumentTab {
+  interface MarkdownTab {
+    kind: "markdown";
     id: string;
     path: string | null;
     title: string;
@@ -19,6 +23,20 @@
     diskContent: string;
     externalChangeContent: string | null;
   }
+
+  interface PdfTab {
+    kind: "pdf";
+    id: string;
+    path: string;
+    title: string;
+    docId: string | null;
+    pageCount: number;
+    pages: PdfPageDimension[];
+    locked: boolean;
+    incorrectPassword: boolean;
+  }
+
+  type OpenDocumentTab = MarkdownTab | PdfTab;
 
   interface Props {
     ipc: JazzDocsIpc;
@@ -36,20 +54,30 @@
   let errorMessage = $state<string | null>(null);
   let splitPaneOpen = $state(false);
   let findBarMode = $state<FindBarMode>("closed");
-  let zoom = $state(100);
-  let zoomPillVisible = $state(false);
-  let zoomPillTimer: ReturnType<typeof setTimeout> | null = null;
   let markdownEditorRef = $state<MarkdownEditor | null>(null);
+  let pdfViewerRef = $state<PdfViewer | null>(null);
 
   const activeTab = $derived(
     openTabs.find((t) => t.id === activeTabId) ?? null,
+  );
+
+  const activeMarkdownTab = $derived(
+    activeTab?.kind === "markdown" ? activeTab : null,
+  );
+
+  const activePdfTab = $derived(
+    activeTab?.kind === "pdf" ? activeTab : null,
+  );
+
+  const canPrintActive = $derived(
+    activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null,
   );
 
   const titlebarTabs = $derived<TitlebarTab[]>(
     openTabs.map((t) => ({
       id: t.id,
       title: t.title,
-      isDirty: t.content !== t.diskContent,
+      isDirty: t.kind === "markdown" ? t.content !== t.diskContent : false,
     })),
   );
 
@@ -57,9 +85,14 @@
     return a.toLowerCase() === b.toLowerCase();
   }
 
-  function appendTab(doc: MarkdownDocument): string {
+  function isPdfPath(path: string): boolean {
+    return path.toLowerCase().endsWith(".pdf");
+  }
+
+  function appendMarkdownTab(doc: MarkdownDocument): string {
     const id = `tab-${nextTabSeq++}`;
     openTabs.push({
+      kind: "markdown",
       id,
       path: doc.path,
       title: doc.title,
@@ -70,10 +103,48 @@
     return id;
   }
 
+  function appendOpenedPdfTab(doc: PdfDocumentInfo): string {
+    const id = `tab-${nextTabSeq++}`;
+    openTabs.push({
+      kind: "pdf",
+      id,
+      path: doc.path,
+      title: doc.title,
+      docId: doc.docId,
+      pageCount: doc.pageCount,
+      pages: doc.pages,
+      locked: false,
+      incorrectPassword: false,
+    });
+    return id;
+  }
+
+  function appendLockedPdfTab(
+    path: string,
+    title: string,
+    incorrectPassword: boolean,
+  ): string {
+    const id = `tab-${nextTabSeq++}`;
+    openTabs.push({
+      kind: "pdf",
+      id,
+      path,
+      title,
+      docId: null,
+      pageCount: 0,
+      pages: [],
+      locked: true,
+      incorrectPassword,
+    });
+    return id;
+  }
+
   function unwatchIfUnused(path: string | null) {
     if (
       path &&
-      !openTabs.some((t) => t.path !== null && pathsEqual(t.path, path))
+      !openTabs.some(
+        (t) => t.kind === "markdown" && t.path !== null && pathsEqual(t.path, path),
+      )
     ) {
       void ipc.unwatchMarkdownDocument(path);
     }
@@ -133,10 +204,10 @@
     openMenu = null;
     errorMessage = null;
     const doc = await ipc.createMarkdownDocument();
-    activeTabId = appendTab(doc);
+    activeTabId = appendMarkdownTab(doc);
   }
 
-  async function openMarkdownByPath(path: string) {
+  async function openDocumentByPath(path: string) {
     try {
       openMenu = null;
       errorMessage = null;
@@ -148,8 +219,26 @@
         persistSession();
         return;
       }
+
+      if (isPdfPath(path)) {
+        const result = await ipc.openPdfDocument(path);
+        if (result.status === "opened") {
+          activeTabId = appendOpenedPdfTab(result.document);
+          persistSession();
+          await refreshRecent();
+        } else {
+          activeTabId = appendLockedPdfTab(
+            result.path,
+            result.title,
+            result.incorrectPassword,
+          );
+          persistSession();
+        }
+        return;
+      }
+
       const doc = await ipc.openMarkdownDocument(path);
-      activeTabId = appendTab(doc);
+      activeTabId = appendMarkdownTab(doc);
       persistSession();
       await refreshRecent();
     } catch (err) {
@@ -157,15 +246,35 @@
     }
   }
 
-  async function handleOpenDocument() {
-    openMenu = null;
-    const selected = await ipc.pickOpenMarkdownPath();
-    if (selected) {
-      await openMarkdownByPath(selected);
+  async function handleUnlockPdf(tab: PdfTab, password: string) {
+    try {
+      errorMessage = null;
+      const result = await ipc.openPdfDocument(tab.path, password);
+      if (result.status === "opened") {
+        tab.docId = result.document.docId;
+        tab.title = result.document.title;
+        tab.pageCount = result.document.pageCount;
+        tab.pages = result.document.pages;
+        tab.locked = false;
+        tab.incorrectPassword = false;
+        await refreshRecent();
+      } else {
+        tab.incorrectPassword = result.incorrectPassword;
+      }
+    } catch (err) {
+      errorMessage = formatError(err);
     }
   }
 
-  async function saveTab(tab: OpenDocumentTab, targetPath: string) {
+  async function handleOpenDocument() {
+    openMenu = null;
+    const selected = await ipc.pickOpenDocumentPath();
+    if (selected) {
+      await openDocumentByPath(selected);
+    }
+  }
+
+  async function saveMarkdownTab(tab: MarkdownTab, targetPath: string) {
     try {
       errorMessage = null;
       const previousPath = tab.path;
@@ -187,25 +296,42 @@
 
   async function handleSave() {
     openMenu = null;
-    if (!activeTab) return;
-    if (!activeTab.path) {
+    if (!activeMarkdownTab) return;
+    if (!activeMarkdownTab.path) {
       await handleSaveAs();
       return;
     }
-    await saveTab(activeTab, activeTab.path);
+    await saveMarkdownTab(activeMarkdownTab, activeMarkdownTab.path);
   }
 
   async function handleSaveAs() {
     openMenu = null;
-    if (!activeTab) return;
-    const targetPath = await ipc.pickSaveMarkdownPath(activeTab.title);
+    if (!activeMarkdownTab) return;
+    const targetPath = await ipc.pickSaveMarkdownPath(activeMarkdownTab.title);
     if (!targetPath) return;
-    await saveTab(activeTab, targetPath);
+    await saveMarkdownTab(activeMarkdownTab, targetPath);
+  }
+
+  async function handlePrint() {
+    openMenu = null;
+    if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    try {
+      errorMessage = null;
+      await ipc.printPdfDocument(activePdfTab.docId);
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
   }
 
   function handleSelectTab(id: string) {
     openMenu = null;
     activeTabId = id;
+    if (findBarMode === "replace") {
+      const next = openTabs.find((t) => t.id === id);
+      if (next?.kind === "pdf") {
+        findBarMode = "find";
+      }
+    }
     persistSession();
   }
 
@@ -214,19 +340,25 @@
     const idx = openTabs.findIndex((t) => t.id === id);
     if (idx < 0) return;
     const [closed] = openTabs.splice(idx, 1);
-    unwatchIfUnused(closed.path);
+    if (closed.kind === "markdown") {
+      unwatchIfUnused(closed.path);
+    } else if (closed.docId) {
+      void ipc.closePdfDocument(closed.docId);
+    }
     if (activeTabId === id) {
       const next = openTabs[Math.min(idx, openTabs.length - 1)] ?? null;
       activeTabId = next ? next.id : null;
     }
     if (openTabs.length === 0) {
       errorMessage = null;
+      findBarMode = "closed";
     }
     persistSession();
   }
 
   function handleExternalChange(change: ExternalMarkdownChange) {
     for (const tab of openTabs) {
+      if (tab.kind !== "markdown") continue;
       if (tab.path === null || !pathsEqual(tab.path, change.path)) continue;
       const isClean =
         tab.content === tab.diskContent && tab.externalChangeContent === null;
@@ -240,23 +372,25 @@
   }
 
   function handleReloadExternal() {
-    if (!activeTab || activeTab.externalChangeContent === null) return;
-    activeTab.content = activeTab.externalChangeContent;
-    activeTab.diskContent = activeTab.externalChangeContent;
-    activeTab.externalChangeContent = null;
+    if (!activeMarkdownTab || activeMarkdownTab.externalChangeContent === null) return;
+    activeMarkdownTab.content = activeMarkdownTab.externalChangeContent;
+    activeMarkdownTab.diskContent = activeMarkdownTab.externalChangeContent;
+    activeMarkdownTab.externalChangeContent = null;
   }
 
   function handleKeepMine() {
-    if (!activeTab || activeTab.externalChangeContent === null) return;
-    activeTab.diskContent = activeTab.externalChangeContent;
-    activeTab.externalChangeContent = null;
+    if (!activeMarkdownTab || activeMarkdownTab.externalChangeContent === null) return;
+    activeMarkdownTab.diskContent = activeMarkdownTab.externalChangeContent;
+    activeMarkdownTab.externalChangeContent = null;
   }
 
   function handleCloseWindow() {
     persistSession();
     for (const tab of openTabs) {
-      if (tab.path) {
+      if (tab.kind === "markdown" && tab.path) {
         void ipc.unwatchMarkdownDocument(tab.path);
+      } else if (tab.kind === "pdf" && tab.docId) {
+        void ipc.closePdfDocument(tab.docId);
       }
     }
     void ipc.closeWindow();
@@ -274,45 +408,58 @@
 
   function handleToggleSplitPane() {
     openMenu = null;
-    if (!activeTab) return;
+    if (!activeMarkdownTab) return;
     splitPaneOpen = !splitPaneOpen;
   }
 
-  function showZoomPill() {
-    zoomPillVisible = true;
-    if (zoomPillTimer) clearTimeout(zoomPillTimer);
-    zoomPillTimer = setTimeout(() => {
-      zoomPillVisible = false;
-      zoomPillTimer = null;
-    }, 1500);
+  function handleZoomIn() {
+    openMenu = null;
+    if (activeMarkdownTab) {
+      markdownEditorRef?.zoomIn();
+    } else if (activePdfTab && !activePdfTab.locked) {
+      pdfViewerRef?.zoomIn();
+    }
   }
 
-  function handleAdjustZoom(deltaPercent: number) {
-    if (!activeTab) return;
-    zoom = Math.min(250, Math.max(50, Math.round(zoom + deltaPercent)));
-    showZoomPill();
+  function handleZoomOut() {
+    openMenu = null;
+    if (activeMarkdownTab) {
+      markdownEditorRef?.zoomOut();
+    } else if (activePdfTab && !activePdfTab.locked) {
+      pdfViewerRef?.zoomOut();
+    }
   }
 
   function handleResetZoom() {
     openMenu = null;
-    if (!activeTab) return;
-    zoom = 100;
-    showZoomPill();
+    if (activeMarkdownTab) {
+      markdownEditorRef?.resetZoom();
+    } else if (activePdfTab && !activePdfTab.locked) {
+      pdfViewerRef?.resetZoom();
+    }
   }
 
   function handleOpenFind(mode: Exclude<FindBarMode, "closed">) {
     openMenu = null;
-    if (!activeTab) return;
-    findBarMode = mode;
+    if (activeMarkdownTab) {
+      findBarMode = mode;
+      markdownEditorRef?.focusFind();
+    } else if (activePdfTab && !activePdfTab.locked) {
+      if (mode === "replace") return;
+      findBarMode = "find";
+      pdfViewerRef?.focusFind();
+    }
   }
 
   function handleUndo() {
     openMenu = null;
+    if (!activeMarkdownTab) return;
     markdownEditorRef?.undo();
   }
 
   function handleRedo() {
     openMenu = null;
+    if (!activeMarkdownTab) return;
     markdownEditorRef?.redo();
   }
 
@@ -331,13 +478,16 @@
     }
     if (!event.ctrlKey && !event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (key === "s") {
+    if (key === "s" && activeMarkdownTab) {
       event.preventDefault();
       if (event.shiftKey) {
         void handleSaveAs();
       } else {
         void handleSave();
       }
+    } else if (key === "p" && canPrintActive) {
+      event.preventDefault();
+      void handlePrint();
     } else if (key === "o") {
       event.preventDefault();
       void handleOpenDocument();
@@ -351,32 +501,47 @@
     } else if (key === "w" && activeTabId) {
       event.preventDefault();
       handleCloseTab(activeTabId);
-    } else if (key === "\\" && activeTab) {
+    } else if (key === "\\" && activeMarkdownTab) {
       event.preventDefault();
       handleToggleSplitPane();
-    } else if (key === "f" && activeTab) {
+    } else if (key === "f" && (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))) {
       event.preventDefault();
       handleOpenFind("find");
-    } else if (key === "h" && activeTab) {
+    } else if (key === "h" && activeMarkdownTab) {
       event.preventDefault();
       handleOpenFind("replace");
-    } else if (key === "0" && activeTab) {
+    } else if (key === "0" && (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))) {
       event.preventDefault();
       handleResetZoom();
-    } else if ((key === "=" || key === "+") && activeTab) {
+    } else if (
+      (key === "=" || key === "+") &&
+      (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))
+    ) {
       event.preventDefault();
-      handleAdjustZoom(10);
-    } else if (key === "-" && activeTab) {
+      handleZoomIn();
+    } else if (key === "-" && (activeMarkdownTab || (activePdfTab && !activePdfTab.locked))) {
       event.preventDefault();
-      handleAdjustZoom(-10);
-    } else if (key === "z" && activeTab) {
+      handleZoomOut();
+    } else if (key === "z" && activeMarkdownTab) {
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       event.preventDefault();
       if (event.shiftKey) {
         handleRedo();
       } else {
         handleUndo();
       }
-    } else if (key === "y" && activeTab) {
+    } else if (key === "y" && activeMarkdownTab) {
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       event.preventDefault();
       handleRedo();
     }
@@ -391,7 +556,7 @@
       .onFileDrop((paths) => {
         void (async () => {
           for (const path of paths) {
-            await openMarkdownByPath(path);
+            await openDocumentByPath(path);
           }
         })();
       })
@@ -431,13 +596,29 @@
         let activeRestoredId: string | null = null;
         for (const path of session.openPaths) {
           try {
-            const doc = await ipc.openMarkdownDocument(path);
-            if (disposed) return;
-            const id = appendTab(doc);
+            let id: string;
+            let restoredPath: string | null = path;
+            if (isPdfPath(path)) {
+              const result = await ipc.openPdfDocument(path);
+              if (disposed) return;
+              id =
+                result.status === "opened"
+                  ? appendOpenedPdfTab(result.document)
+                  : appendLockedPdfTab(
+                      result.path,
+                      result.title,
+                      result.incorrectPassword,
+                    );
+            } else {
+              const doc = await ipc.openMarkdownDocument(path);
+              if (disposed) return;
+              id = appendMarkdownTab(doc);
+              restoredPath = doc.path;
+            }
             if (
               session.activePath &&
-              doc.path &&
-              pathsEqual(doc.path, session.activePath)
+              restoredPath &&
+              pathsEqual(restoredPath, session.activePath)
             ) {
               activeRestoredId = id;
             }
@@ -454,7 +635,6 @@
 
     return () => {
       disposed = true;
-      if (zoomPillTimer) clearTimeout(zoomPillTimer);
       unlistenDrop?.();
       unlistenExternal?.();
     };
@@ -474,6 +654,8 @@
     {theme}
     {reopenLastSession}
     {splitPaneOpen}
+    activeDocumentKind={activeTab?.kind ?? null}
+    canPrint={canPrintActive}
     tabs={titlebarTabs}
     {activeTabId}
     {openMenu}
@@ -483,6 +665,7 @@
     onOpenDocument={() => void handleOpenDocument()}
     onSave={() => void handleSave()}
     onSaveAs={() => void handleSaveAs()}
+    onPrint={() => void handlePrint()}
     onCloseDocument={handleCloseDocument}
     onToggleReopenLastSession={() => void handleToggleReopenLastSession()}
     onUndo={handleUndo}
@@ -490,14 +673,8 @@
     onFind={() => handleOpenFind("find")}
     onFindReplace={() => handleOpenFind("replace")}
     onToggleSplitPane={handleToggleSplitPane}
-    onZoomIn={() => {
-      openMenu = null;
-      handleAdjustZoom(10);
-    }}
-    onZoomOut={() => {
-      openMenu = null;
-      handleAdjustZoom(-10);
-    }}
+    onZoomIn={handleZoomIn}
+    onZoomOut={handleZoomOut}
     onResetZoom={handleResetZoom}
     onSelectTab={handleSelectTab}
     onCloseTab={handleCloseTab}
@@ -523,12 +700,12 @@
     </div>
   {/if}
 
-  {#if activeTab && activeTab.externalChangeContent !== null}
+  {#if activeMarkdownTab && activeMarkdownTab.externalChangeContent !== null}
     <div
       role="alert"
       class="flex items-center justify-between gap-4 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200"
     >
-      <span>{activeTab.title} was modified outside JazzDocs.</span>
+      <span>{activeMarkdownTab.title} was modified outside JazzDocs.</span>
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
@@ -556,27 +733,39 @@
   {/if}
 
   <main class="flex flex-1 flex-col overflow-hidden">
-    {#if activeTab}
+    {#if activeMarkdownTab}
       <MarkdownEditor
         bind:this={markdownEditorRef}
-        documentId={activeTab.id}
-        documentPath={activeTab.path}
-        bind:content={activeTab.content}
+        documentId={activeMarkdownTab.id}
+        documentPath={activeMarkdownTab.path}
+        bind:content={activeMarkdownTab.content}
         {theme}
         {splitPaneOpen}
         {findBarMode}
-        {zoom}
-        {zoomPillVisible}
         resolveAssetUrl={(path) => ipc.resolveAssetUrl(path)}
         onCloseFindBar={() => (findBarMode = "closed")}
-        onAdjustZoom={handleAdjustZoom}
+      />
+    {:else if activePdfTab}
+      <PdfViewer
+        bind:this={pdfViewerRef}
+        {ipc}
+        docId={activePdfTab.docId}
+        path={activePdfTab.path}
+        title={activePdfTab.title}
+        pages={activePdfTab.pages}
+        locked={activePdfTab.locked}
+        incorrectPassword={activePdfTab.incorrectPassword}
+        findBarOpen={findBarMode !== "closed"}
+        onUnlock={(password) => handleUnlockPdf(activePdfTab, password)}
+        onCancelUnlock={() => handleCloseTab(activePdfTab.id)}
+        onCloseFindBar={() => (findBarMode = "closed")}
       />
     {:else}
       <StartView
         {recentDocuments}
         onNewMarkdown={() => void handleNewMarkdown()}
         onOpenDocument={() => void handleOpenDocument()}
-        onOpenRecent={(path) => void openMarkdownByPath(path)}
+        onOpenRecent={(path) => void openDocumentByPath(path)}
       />
     {/if}
   </main>

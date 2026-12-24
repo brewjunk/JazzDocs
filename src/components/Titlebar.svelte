@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Theme } from "../lib/ipc";
+  import type { DocumentKind, Theme } from "../lib/ipc";
 
   export type MenuId = "file" | "edit" | "view" | "share" | null;
 
@@ -13,6 +13,8 @@
     theme: Theme;
     reopenLastSession: boolean;
     splitPaneOpen: boolean;
+    activeDocumentKind: DocumentKind | null;
+    canPrint: boolean;
     tabs: TitlebarTab[];
     activeTabId: string | null;
     openMenu: MenuId;
@@ -22,6 +24,7 @@
     onOpenDocument: () => void;
     onSave: () => void;
     onSaveAs: () => void;
+    onPrint: () => void;
     onCloseDocument: () => void;
     onToggleReopenLastSession: () => void;
     onUndo: () => void;
@@ -44,6 +47,8 @@
     theme,
     reopenLastSession,
     splitPaneOpen,
+    activeDocumentKind,
+    canPrint,
     tabs,
     activeTabId,
     openMenu,
@@ -53,6 +58,7 @@
     onOpenDocument,
     onSave,
     onSaveAs,
+    onPrint,
     onCloseDocument,
     onToggleReopenLastSession,
     onUndo,
@@ -72,6 +78,7 @@
   }: Props = $props();
 
   const activeTab = $derived(tabs.find((t) => t.id === activeTabId) ?? null);
+  const isMarkdownActive = $derived(activeDocumentKind === "markdown");
 </script>
 
 <header
@@ -130,7 +137,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!isMarkdownActive}
             onclick={onSave}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -140,12 +147,22 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!isMarkdownActive}
             onclick={onSaveAs}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <span>Save As…</span>
             <span class="text-zinc-400">Ctrl+Shift+S</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canPrint}
+            onclick={onPrint}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Print…</span>
+            <span class="text-zinc-400">Ctrl+P</span>
           </button>
           {#if activeTab}
             <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
@@ -194,7 +211,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!isMarkdownActive}
             onclick={onUndo}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -204,7 +221,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!isMarkdownActive}
             onclick={onRedo}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -225,7 +242,7 @@
           <button
             type="button"
             role="menuitem"
-            disabled={!activeTab}
+            disabled={!isMarkdownActive}
             onclick={onFindReplace}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -255,7 +272,7 @@
             type="button"
             role="menuitemcheckbox"
             aria-checked={splitPaneOpen}
-            disabled={!activeTab}
+            disabled={!isMarkdownActive}
             onclick={onToggleSplitPane}
             class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >

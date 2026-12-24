@@ -26,7 +26,7 @@ describe("GFM Markdown Round-Trip", () => {
       "",
       "## Subheading",
       "",
-      "Paragraph with **bold**, *italic*, ~~struck~~, `code`, and [JazzDocs](https://example.com).",
+      "Paragraph with **bold**, *italic*, ~~struck~~, `code`, [JazzDocs](https://example.com), and [**bold** link](https://example.com/mixed).",
       "",
       "> A quoted line",
     ].join("\n");

@@ -37,9 +37,13 @@
 
   let findInputEl = $state<HTMLInputElement | null>(null);
 
-  onMount(() => {
+  export function focusFind() {
     findInputEl?.focus();
     findInputEl?.select();
+  }
+
+  onMount(() => {
+    focusFind();
   });
 
   function handleFindKeydown(event: KeyboardEvent) {

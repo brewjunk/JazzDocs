@@ -1,6 +1,14 @@
 pub mod core;
+pub mod desktop;
+pub mod pdf;
 
-use core::{AppCore, AppPreferences, MarkdownDocument, RecentDocument, SessionState, Theme};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use core::{
+    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfSearchMatch, RecentDocument,
+    SessionState, Theme,
+};
+use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -8,6 +16,15 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(2);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderedPdfPagePayload {
+    page_index: usize,
+    width: u32,
+    height: u32,
+    data_url: String,
+}
 
 #[tauri::command]
 fn get_preferences(core: State<'_, Arc<AppCore>>) -> Result<AppPreferences, String> {
@@ -76,6 +93,76 @@ fn unwatch_markdown_document(core: State<'_, Arc<AppCore>>, path: String) {
 }
 
 #[tauri::command]
+async fn open_pdf_document(
+    core: State<'_, Arc<AppCore>>,
+    path: String,
+    password: Option<String>,
+) -> Result<OpenPdfResponse, String> {
+    let core = Arc::clone(core.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        core.open_pdf_document(&PathBuf::from(path), password.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("PDF open task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn render_pdf_page(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    page_index: usize,
+    pixel_width: u32,
+) -> Result<RenderedPdfPagePayload, String> {
+    let core = Arc::clone(core.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let rendered = core
+            .render_pdf_page(&doc_id, page_index, pixel_width)
+            .map_err(|e| e.to_string())?;
+        let encoded = BASE64_STANDARD.encode(&rendered.png_bytes);
+        Ok(RenderedPdfPagePayload {
+            page_index: rendered.page_index,
+            width: rendered.width,
+            height: rendered.height,
+            data_url: format!("data:image/png;base64,{encoded}"),
+        })
+    })
+    .await
+    .map_err(|e| format!("PDF render task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn search_pdf_document(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    query: String,
+    case_sensitive: bool,
+) -> Result<Vec<PdfSearchMatch>, String> {
+    let core = Arc::clone(core.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        core.search_pdf_document(&doc_id, &query, case_sensitive)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("PDF search task failed: {e}"))?
+}
+
+#[tauri::command]
+fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
+    core.close_pdf_document(&doc_id);
+}
+
+#[tauri::command]
+async fn print_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) -> Result<(), String> {
+    let core = Arc::clone(core.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        core.print_pdf_document(&doc_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("PDF print task failed: {e}"))?
+}
+
+#[tauri::command]
 fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
@@ -123,6 +210,11 @@ pub fn run() {
             open_markdown_document,
             save_markdown_document,
             unwatch_markdown_document,
+            open_pdf_document,
+            render_pdf_page,
+            search_pdf_document,
+            close_pdf_document,
+            print_pdf_document,
             open_new_window,
         ])
         .run(tauri::generate_context!())

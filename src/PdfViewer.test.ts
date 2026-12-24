@@ -1,0 +1,315 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import App from "./App.svelte";
+import { createFakeIpc } from "./test/fakeIpc";
+
+function makePages(count: number, textPrefix = "Page") {
+  return Array.from({ length: count }, (_, i) => ({
+    widthPt: 612,
+    heightPt: 792,
+    text: `${textPrefix} ${i + 1} content`,
+  }));
+}
+
+describe("PDF Document Viewer — Lazy HiDPI Rendering & Dark Mode", () => {
+  it("opens a 520-page PDF Document, renders only visible pages lazily at HiDPI resolution, and preserves page colors in Dark Mode", async () => {
+    const originalDpr = window.devicePixelRatio;
+    Object.defineProperty(window, "devicePixelRatio", {
+      configurable: true,
+      value: 2,
+    });
+
+    try {
+      const fake = createFakeIpc({
+        pdfs: {
+          "C:/Docs/manual.pdf": { pages: makePages(520) },
+        },
+        nextOpenPath: "C:/Docs/manual.pdf",
+      });
+
+      render(App, { props: { ipc: fake.ipc } });
+      const user = userEvent.setup();
+
+      await user.click(screen.getByRole("button", { name: "Open File" }));
+
+      const viewport = await screen.findByTestId("pdf-viewer-viewport");
+      expect(screen.getByText("manual.pdf")).toBeInTheDocument();
+
+      // Wait for initial visible pages to render lazily (far fewer than 520!)
+      await waitFor(() => {
+        expect(fake.renderedPdfPages.length).toBeGreaterThan(0);
+      });
+      expect(fake.renderedPdfPages.length).toBeLessThan(15);
+      expect(fake.renderedPdfPages[0].pageIndex).toBe(0);
+      // At 100% zoom, 612pt * (96/72) = 816 CSS px; at 2x DPR, requests ~1632px HiDPI bitmap
+      expect(fake.renderedPdfPages[0].pixelWidth).toBeGreaterThanOrEqual(1500);
+
+      // Rendered page image is displayed inside a crisp white paper surface
+      const pageImg = await screen.findByRole("img", { name: /Page 1 of 520/i });
+      expect(pageImg).toBeInTheDocument();
+
+      // Scrolling far down lazily renders pages around that scroll position without mounting all 520
+      const scrollContainer = screen.getByTestId("pdf-scroll-container");
+      Object.defineProperty(scrollContainer, "clientHeight", {
+        configurable: true,
+        value: 800,
+      });
+      // Jump down ~250 pages (~250 * 1080px = 270,000px)
+      scrollContainer.scrollTop = 270_000;
+      await fireEvent.scroll(scrollContainer);
+
+      await waitFor(() => {
+        expect(fake.renderedPdfPages.some((r) => r.pageIndex >= 200)).toBe(true);
+      });
+      const mountedPages = viewport.querySelectorAll('[data-testid="pdf-page"]');
+      expect(mountedPages.length).toBeLessThan(20);
+
+      // Toggle Dark Mode: chrome and backdrop switch to Dark Mode, PDF page surface stays unaltered
+      await user.click(screen.getByRole("button", { name: /Switch to Dark Mode/i }));
+      await waitFor(() => {
+        expect(document.documentElement.classList.contains("dark")).toBe(true);
+      });
+      const renderedPageEl = viewport.querySelector('[data-testid="pdf-page"]') as HTMLElement;
+      expect(renderedPageEl).not.toBeNull();
+      expect(renderedPageEl.className).toContain("bg-white");
+      expect(renderedPageEl.style.filter).toBe("");
+      const anyPageImg = renderedPageEl.querySelector("img") as HTMLImageElement | null;
+      if (anyPageImg) {
+        expect(anyPageImg.style.filter).toBe("");
+      }
+
+      // Closing the PDF Document frees the backend PDFium handle
+      await user.click(screen.getByRole("button", { name: "File" }));
+      await user.click(screen.getByRole("menuitem", { name: /Close Document/i }));
+      await waitFor(() => {
+        expect(fake.closedPdfDocIds).toHaveLength(1);
+      });
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", {
+        configurable: true,
+        value: originalDpr,
+      });
+    }
+  });
+});
+
+describe("PDF Document Viewer — Password Unlock", () => {
+  it("prompts for password on encrypted PDF, shows retry feedback on wrong password, and unlocks on valid entry", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/secret.pdf": {
+          password: "swing-2026",
+          pages: makePages(3, "Secret page"),
+        },
+      },
+      nextOpenPath: "C:/Docs/secret.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+
+    const prompt = await screen.findByTestId("pdf-password-prompt");
+    expect(prompt).toBeInTheDocument();
+    expect(fake.renderedPdfPages).toHaveLength(0);
+
+    // Wrong password displays clear retry feedback
+    const passwordInput = screen.getByLabelText("PDF password");
+    await user.type(passwordInput, "wrong-pass");
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+
+    expect(
+      await screen.findByText(/Incorrect password\. Please try again\./i),
+    ).toBeInTheDocument();
+    expect(fake.renderedPdfPages).toHaveLength(0);
+
+    // Valid password unlocks and renders page 1
+    await user.clear(passwordInput);
+    await user.type(passwordInput, "swing-2026");
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("pdf-password-prompt")).not.toBeInTheDocument();
+    });
+    expect(await screen.findByRole("img", { name: /Page 1 of 3/i })).toBeInTheDocument();
+  });
+});
+
+describe("PDF Document Viewer — Smooth Cursor-Centered Zoom", () => {
+  it("zooms smoothly around cursor from 25% to 400%, resets with Ctrl+0 / Fit Width, and auto-fades the zoom pill", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/slides.pdf": { pages: makePages(4) },
+      },
+      nextOpenPath: "C:/Docs/slides.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const viewport = await screen.findByTestId("pdf-viewer-viewport");
+    const scrollContainer = await screen.findByTestId("pdf-scroll-container");
+
+    // No zoom pill or permanent status bar initially
+    expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Give scroll container concrete geometry and starting scroll offset to verify cursor-centered zoom
+    Object.defineProperty(scrollContainer, "clientWidth", {
+      configurable: true,
+      value: 864, // 864 - 48 padding = 816px => Fit Width = 100% for 612pt page
+    });
+    scrollContainer.getBoundingClientRect = () =>
+      new DOMRect(100, 50, 864, 600);
+    scrollContainer.scrollLeft = 100;
+    scrollContainer.scrollTop = 200;
+
+    // Ctrl + Wheel up at cursor (clientX=300 => cursorX=200, clientY=250 => cursorY=200)
+    await fireEvent.wheel(viewport, {
+      ctrlKey: true,
+      deltaY: -250, // +30% => 130%
+      clientX: 300,
+      clientY: 250,
+    });
+    expect(await screen.findByTestId("zoom-pill")).toHaveTextContent("130%");
+    expect(viewport.dataset.zoom).toBe("130");
+    // Scale = 1.3: nextScrollLeft = (100 + 200)*1.3 - 200 = 190, nextScrollTop = (200 + 200)*1.3 - 200 = 320
+    expect(scrollContainer.scrollLeft).toBe(190);
+    expect(scrollContainer.scrollTop).toBe(320);
+
+    // Clamps at 400% maximum
+    await fireEvent.wheel(viewport, { ctrlKey: true, deltaY: -4000 });
+    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("400%");
+    expect(viewport.dataset.zoom).toBe("400");
+
+    // Clamps at 25% minimum
+    await fireEvent.wheel(viewport, { ctrlKey: true, deltaY: 5000 });
+    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("25%");
+    expect(viewport.dataset.zoom).toBe("25");
+
+    // Ctrl + 0 resets zoom / Fit Width (100% for 864px viewport)
+    await user.keyboard("{Control>}0{/Control}");
+    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("100%");
+    expect(viewport.dataset.zoom).toBe("100");
+
+    // Zoom pill fades away automatically without leaving a permanent status bar
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+});
+
+describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () => {
+  it("finds and highlights text matches across PDF pages with next/previous navigation and supports Ctrl+P printing", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/handbook.pdf": {
+          pages: [
+            { text: "JazzDocs introduction and jazz fundamentals." },
+            { text: "Unrelated middle chapter." },
+            { text: "Final JAZZ appendix on page three." },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/handbook.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("img", { name: /Page 1 of 3/i });
+
+    // Ctrl+F opens floating Find bar without Replace controls on PDFs
+    await user.keyboard("{Control>}f{/Control}");
+    const findInput = await screen.findByRole("textbox", { name: /Find/i });
+    expect(screen.queryByRole("textbox", { name: /Replace/i })).not.toBeInTheDocument();
+
+    await user.type(findInput, "jazz");
+    await waitFor(() => {
+      expect(screen.getByText("1 of 3")).toBeInTheDocument();
+    });
+
+    const highlights = screen.getAllByTestId("pdf-search-highlight");
+    expect(highlights.length).toBeGreaterThanOrEqual(2);
+    expect(highlights[0]).toHaveAttribute("data-active", "true");
+
+    // Navigate to match 2 and match 3 (on page 3)
+    await user.click(screen.getByRole("button", { name: /Next match/i }));
+    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Next match/i }));
+    expect(screen.getByText("3 of 3")).toBeInTheDocument();
+
+    // Match 3 is on page 3 (index 2), so page 3 scrolls into view and highlights actively
+    await waitFor(() => {
+      const page3 = document.querySelector('[data-testid="pdf-page"][data-page-index="2"]');
+      expect(page3).not.toBeNull();
+      expect(
+        page3?.querySelector('[data-testid="pdf-search-highlight"][data-active="true"]'),
+      ).not.toBeNull();
+    });
+
+    // Previous match navigates back to 2 of 3
+    await user.click(screen.getByRole("button", { name: /Previous match/i }));
+    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+
+    // Case-sensitive toggle narrows to only lowercase "jazz" (1 match)
+    await user.click(screen.getByRole("button", { name: /Match case/i }));
+    await waitFor(() => {
+      expect(screen.getByText("1 of 1")).toBeInTheDocument();
+    });
+
+    // Escape closes the floating Find bar and clears highlights
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: /Find/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pdf-search-highlight")).not.toBeInTheDocument();
+
+    // Ctrl+P prints the active PDF Document via IPC
+    await user.keyboard("{Control>}p{/Control}");
+    await waitFor(() => {
+      expect(fake.printedPdfDocIds).toHaveLength(1);
+    });
+
+    // File -> Print… also dispatches print
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /Print/i }));
+    await waitFor(() => {
+      expect(fake.printedPdfDocIds).toHaveLength(2);
+    });
+  });
+
+  it("opens PDF and Markdown Documents side-by-side in inline tabs and switches cleanly", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/notes.md": "# Notes" },
+      pdfs: { "C:/Docs/spec.pdf": { pages: makePages(2) } },
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // Drop both a PDF and a Markdown Document
+    await waitFor(() => {
+      fake.triggerFileDrop(["C:/Docs/spec.pdf", "C:/Docs/notes.md"]);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("tablist")).toBeInTheDocument();
+    });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toHaveTextContent("spec.pdf");
+    expect(tabs[1]).toHaveTextContent("notes.md");
+
+    // Switch to PDF tab
+    await user.click(tabs[0]);
+    expect(await screen.findByRole("img", { name: /Page 1 of 2/i })).toBeInTheDocument();
+  });
+});

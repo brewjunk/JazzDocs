@@ -8,7 +8,10 @@ import type {
   ExternalMarkdownChange,
   JazzDocsIpc,
   MarkdownDocument,
+  OpenPdfResponse,
+  PdfSearchMatch,
   RecentDocument,
+  RenderedPdfPage,
   SessionState,
   Theme,
 } from "./ipc";
@@ -54,11 +57,41 @@ export function createTauriIpc(): JazzDocsIpc {
       );
       return unlisten;
     },
-    async pickOpenMarkdownPath() {
+    openPdfDocument(path: string, password?: string | null) {
+      return invoke<OpenPdfResponse>("open_pdf_document", {
+        path,
+        password: password ?? null,
+      });
+    },
+    renderPdfPage(docId: string, pageIndex: number, pixelWidth: number) {
+      return invoke<RenderedPdfPage>("render_pdf_page", {
+        docId,
+        pageIndex,
+        pixelWidth,
+      });
+    },
+    searchPdfDocument(docId: string, query: string, caseSensitive: boolean) {
+      return invoke<PdfSearchMatch[]>("search_pdf_document", {
+        docId,
+        query,
+        caseSensitive,
+      });
+    },
+    closePdfDocument(docId: string) {
+      return invoke<void>("close_pdf_document", { docId });
+    },
+    printPdfDocument(docId: string) {
+      return invoke<void>("print_pdf_document", { docId });
+    },
+    async pickOpenDocumentPath() {
       const selected = await open({
         multiple: false,
         directory: false,
-        filters: [{ name: "Markdown Document", extensions: ["md", "markdown"] }],
+        filters: [
+          { name: "Documents", extensions: ["pdf", "md", "markdown"] },
+          { name: "PDF Document", extensions: ["pdf"] },
+          { name: "Markdown Document", extensions: ["md", "markdown"] },
+        ],
       });
       return typeof selected === "string" ? selected : null;
     },

@@ -1,12 +1,27 @@
 import type {
   AppPreferences,
+  DocumentKind,
   ExternalMarkdownChange,
   JazzDocsIpc,
   MarkdownDocument,
+  OpenPdfResponse,
+  PdfSearchMatch,
   RecentDocument,
+  RenderedPdfPage,
   SessionState,
   Theme,
 } from "../lib/ipc";
+
+export interface FakePdfPage {
+  widthPt?: number;
+  heightPt?: number;
+  text: string;
+}
+
+export interface FakePdfFixture {
+  password?: string;
+  pages: FakePdfPage[];
+}
 
 export interface FakeIpcOptions {
   initialTheme?: Theme;
@@ -14,9 +29,16 @@ export interface FakeIpcOptions {
   initialSession?: SessionState;
   initialRecent?: RecentDocument[];
   files?: Record<string, string>;
+  pdfs?: Record<string, FakePdfFixture>;
   nextOpenPath?: string | null;
   nextSavePath?: string | null;
   isSecondaryWindow?: boolean;
+}
+
+export interface FakePdfRenderCall {
+  docId: string;
+  pageIndex: number;
+  pixelWidth: number;
 }
 
 export interface FakeIpcController {
@@ -26,6 +48,9 @@ export interface FakeIpcController {
   reopenLastSessionChanges: boolean[];
   sessionSaves: SessionState[];
   unwatchedPaths: string[];
+  renderedPdfPages: FakePdfRenderCall[];
+  closedPdfDocIds: string[];
+  printedPdfDocIds: string[];
   newWindowCalls: number;
   triggerFileDrop(paths: string[]): void;
   triggerExternalChange(path: string, content: string): void;
@@ -33,6 +58,10 @@ export interface FakeIpcController {
   setNextSavePath(path: string | null): void;
   windowActions: Array<"minimize" | "toggleMaximize" | "close">;
 }
+
+// 1x1 opaque white PNG
+const WHITE_PNG_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
 
 function titleFromPath(path: string): string {
   const normalized = path.replaceAll("\\", "/");
@@ -50,6 +79,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       }
     : { openPaths: [], activePath: null };
   const files: Record<string, string> = { ...(options.files ?? {}) };
+  const pdfs: Record<string, FakePdfFixture> = { ...(options.pdfs ?? {}) };
   let recent: RecentDocument[] = [...(options.initialRecent ?? [])];
   let nextOpenPath: string | null = options.nextOpenPath ?? null;
   let nextSavePath: string | null = options.nextSavePath ?? null;
@@ -60,13 +90,19 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const reopenLastSessionChanges: boolean[] = [];
   const sessionSaves: SessionState[] = [];
   const unwatchedPaths: string[] = [];
+  const renderedPdfPages: FakePdfRenderCall[] = [];
+  const closedPdfDocIds: string[] = [];
+  const printedPdfDocIds: string[] = [];
   const windowActions: Array<"minimize" | "toggleMaximize" | "close"> = [];
 
-  function recordRecent(path: string) {
+  let nextPdfId = 1;
+  const openPdfMap = new Map<string, { path: string; fixture: FakePdfFixture }>();
+
+  function recordRecent(path: string, kind: DocumentKind) {
     const entry: RecentDocument = {
       path,
       title: titleFromPath(path),
-      kind: "markdown",
+      kind,
     };
     recent = [entry, ...recent.filter((r) => r.path !== path)].slice(0, 10);
   }
@@ -78,6 +114,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     reopenLastSessionChanges,
     sessionSaves,
     unwatchedPaths,
+    renderedPdfPages,
+    closedPdfDocIds,
+    printedPdfDocIds,
     newWindowCalls: 0,
     windowActions,
     triggerFileDrop(paths: string[]) {
@@ -143,7 +182,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!(path in files)) {
         throw new Error(`Document not found: ${path}`);
       }
-      recordRecent(path);
+      recordRecent(path, "markdown");
       return {
         path,
         title: titleFromPath(path),
@@ -152,7 +191,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async saveMarkdownDocument(path: string, content: string): Promise<MarkdownDocument> {
       files[path] = content;
-      recordRecent(path);
+      recordRecent(path, "markdown");
       return {
         path,
         title: titleFromPath(path),
@@ -171,7 +210,111 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         if (idx >= 0) externalChangeHandlers.splice(idx, 1);
       };
     },
-    async pickOpenMarkdownPath(): Promise<string | null> {
+    async openPdfDocument(
+      path: string,
+      password?: string | null,
+    ): Promise<OpenPdfResponse> {
+      const fixture = pdfs[path];
+      if (!fixture) {
+        throw new Error(`PDF Document not found: ${path}`);
+      }
+      const title = titleFromPath(path);
+      if (fixture.password && password !== fixture.password) {
+        return {
+          status: "passwordRequired",
+          path,
+          title,
+          incorrectPassword: password !== undefined && password !== null,
+        };
+      }
+      const docId = `pdf-${nextPdfId++}`;
+      openPdfMap.set(docId, { path, fixture });
+      recordRecent(path, "pdf");
+      return {
+        status: "opened",
+        document: {
+          docId,
+          path,
+          title,
+          pageCount: fixture.pages.length,
+          pages: fixture.pages.map((p, pageIndex) => ({
+            pageIndex,
+            widthPt: p.widthPt ?? 612,
+            heightPt: p.heightPt ?? 792,
+          })),
+        },
+      };
+    },
+    async renderPdfPage(
+      docId: string,
+      pageIndex: number,
+      pixelWidth: number,
+    ): Promise<RenderedPdfPage> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const page = entry.fixture.pages[pageIndex];
+      if (!page) {
+        throw new Error(`Page index ${pageIndex} out of bounds`);
+      }
+      renderedPdfPages.push({ docId, pageIndex, pixelWidth });
+      const widthPt = page.widthPt ?? 612;
+      const heightPt = page.heightPt ?? 792;
+      const width = Math.max(64, Math.min(4096, Math.round(pixelWidth)));
+      const height = Math.max(1, Math.round((width * heightPt) / widthPt));
+      return {
+        pageIndex,
+        width,
+        height,
+        dataUrl: WHITE_PNG_DATA_URL,
+      };
+    },
+    async searchPdfDocument(
+      docId: string,
+      query: string,
+      caseSensitive: boolean,
+    ): Promise<PdfSearchMatch[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      if (!query) return [];
+      const needle = caseSensitive ? query : query.toLowerCase();
+      const matches: PdfSearchMatch[] = [];
+      entry.fixture.pages.forEach((page, pageIndex) => {
+        const haystack = caseSensitive ? page.text : page.text.toLowerCase();
+        let start = 0;
+        let occurrenceOnPage = 0;
+        while (start < haystack.length) {
+          const found = haystack.indexOf(needle, start);
+          if (found < 0) break;
+          const matchText = page.text.slice(found, found + query.length);
+          const left = Math.min(0.85, 0.1 + (found % 40) * 0.015);
+          const top = Math.min(0.85, 0.15 + occurrenceOnPage * 0.08);
+          matches.push({
+            matchIndex: matches.length,
+            pageIndex,
+            text: matchText,
+            rects: [{ left, top, width: 0.12, height: 0.03 }],
+          });
+          occurrenceOnPage += 1;
+          start = found + needle.length;
+        }
+      });
+      return matches;
+    },
+    async closePdfDocument(docId: string): Promise<void> {
+      openPdfMap.delete(docId);
+      closedPdfDocIds.push(docId);
+    },
+    async printPdfDocument(docId: string): Promise<void> {
+      if (!openPdfMap.has(docId)) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      printedPdfDocIds.push(docId);
+    },
+    async pickOpenDocumentPath(): Promise<string | null> {
       return nextOpenPath;
     },
     async pickSaveMarkdownPath(_defaultFileName: string): Promise<string | null> {

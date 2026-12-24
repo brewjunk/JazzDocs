@@ -1,0 +1,325 @@
+#![allow(dead_code)]
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+const PDF_PADDING: [u8; 32] = [
+    0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41,
+    0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+    0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80,
+    0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
+];
+
+fn escape_pdf_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            _ => out.push(' '),
+        }
+    }
+    out
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02X}");
+    }
+    out
+}
+
+fn pad_password(password: &str) -> [u8; 32] {
+    let mut padded = [0u8; 32];
+    let bytes = password.as_bytes();
+    let take = bytes.len().min(32);
+    padded[..take].copy_from_slice(&bytes[..take]);
+    if take < 32 {
+        padded[take..].copy_from_slice(&PDF_PADDING[..(32 - take)]);
+    }
+    padded
+}
+
+fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut s = [0u8; 256];
+    for (i, slot) in s.iter_mut().enumerate() {
+        *slot = i as u8;
+    }
+    let mut j: u8 = 0;
+    for i in 0..256 {
+        j = j.wrapping_add(s[i]).wrapping_add(key[i % key.len()]);
+        s.swap(i, j as usize);
+    }
+    let mut i: u8 = 0;
+    j = 0;
+    let mut out = Vec::with_capacity(data.len());
+    for &byte in data {
+        i = i.wrapping_add(1);
+        j = j.wrapping_add(s[i as usize]);
+        s.swap(i as usize, j as usize);
+        let k = s[s[i as usize].wrapping_add(s[j as usize]) as usize];
+        out.push(byte ^ k);
+    }
+    out
+}
+
+/// Standard RFC 1321 MD5 implementation (for PDF 1.4 RC4-40 test fixture generation).
+fn md5(message: &[u8]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+        0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+        0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+        0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+        0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+        0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+        0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+        0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+
+    let mut data = message.to_vec();
+    let bit_len = (message.len() as u64).wrapping_mul(8);
+    data.push(0x80);
+    while data.len() % 64 != 56 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bit_len.to_le_bytes());
+
+    let mut a0: u32 = 0x67452301;
+    let mut b0: u32 = 0xefcdab89;
+    let mut c0: u32 = 0x98badcfe;
+    let mut d0: u32 = 0x10325476;
+
+    for chunk in data.chunks_exact(64) {
+        let mut m = [0u32; 16];
+        for (i, word) in m.iter_mut().enumerate() {
+            let base = i * 4;
+            *word = u32::from_le_bytes([
+                chunk[base],
+                chunk[base + 1],
+                chunk[base + 2],
+                chunk[base + 3],
+            ]);
+        }
+
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let temp = d;
+            d = c;
+            c = b;
+            let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
+            b = b.wrapping_add(sum.rotate_left(S[i]));
+            a = temp;
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&a0.to_le_bytes());
+    out[4..8].copy_from_slice(&b0.to_le_bytes());
+    out[8..12].copy_from_slice(&c0.to_le_bytes());
+    out[12..16].copy_from_slice(&d0.to_le_bytes());
+    out
+}
+
+fn encrypt_pdf_bytes(file_key: &[u8; 5], obj_num: u32, plaintext: &[u8]) -> Vec<u8> {
+    let mut input = Vec::with_capacity(10);
+    input.extend_from_slice(file_key);
+    let num_bytes = obj_num.to_le_bytes();
+    input.extend_from_slice(&num_bytes[..3]);
+    input.extend_from_slice(&[0u8, 0u8]);
+    let digest = md5(&input);
+    rc4(&digest[..10], plaintext)
+}
+
+pub struct PageSpec {
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub lines: Vec<String>,
+}
+
+impl PageSpec {
+    pub fn letter(lines: Vec<String>) -> Self {
+        Self {
+            width_pt: 612.0,
+            height_pt: 792.0,
+            lines,
+        }
+    }
+}
+
+/// Writes a valid PDF 1.4 file with Helvetica text streams and optional RC4-40 user password.
+pub fn write_test_pdf(path: &Path, pages: &[PageSpec], user_password: Option<&str>) {
+    assert!(!pages.is_empty(), "PDF must have at least one page");
+
+    let doc_id: [u8; 16] = *b"JAZZDOCS_TEST_ID";
+    let permissions: i32 = -4;
+
+    let encryption = user_password.map(|pwd| {
+        let padded_user = pad_password(pwd);
+        let owner_hash = md5(&padded_user);
+        let o_val = rc4(&owner_hash[..5], &padded_user);
+
+        let mut key_input = Vec::with_capacity(32 + 32 + 4 + 16);
+        key_input.extend_from_slice(&padded_user);
+        key_input.extend_from_slice(&o_val);
+        key_input.extend_from_slice(&permissions.to_le_bytes());
+        key_input.extend_from_slice(&doc_id);
+        let key_digest = md5(&key_input);
+        let mut file_key = [0u8; 5];
+        file_key.copy_from_slice(&key_digest[..5]);
+
+        let u_val = rc4(&file_key, &PDF_PADDING);
+        (file_key, o_val, u_val)
+    });
+
+    // Object numbering:
+    // 1: Catalog
+    // 2: Pages
+    // 3: Font (Helvetica)
+    // For page i (0..N):
+    //   page_obj    = 4 + 2*i
+    //   content_obj = 5 + 2*i
+    // Optional encrypt_obj = 4 + 2*N
+    let page_count = pages.len();
+    let encrypt_obj_num = encryption.as_ref().map(|_| 4 + 2 * page_count);
+    let total_objects = 3 + 2 * page_count + usize::from(encrypt_obj_num.is_some());
+
+    let mut pdf = Vec::<u8>::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    let mut offsets: Vec<usize> = Vec::with_capacity(total_objects + 1);
+    offsets.push(0); // obj 0 (free)
+
+    // Obj 1: Catalog
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    // Obj 2: Pages
+    offsets.push(pdf.len());
+    let mut kids = String::new();
+    for i in 0..page_count {
+        let _ = write!(&mut kids, "{} 0 R ", 4 + 2 * i);
+    }
+    pdf.extend_from_slice(
+        format!("2 0 obj\n<< /Type /Pages /Kids [ {kids}] /Count {page_count} >>\nendobj\n")
+            .as_bytes(),
+    );
+
+    // Obj 3: Font
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+
+    // Pages + Content Streams
+    for (i, spec) in pages.iter().enumerate() {
+        let page_obj = 4 + 2 * i;
+        let content_obj = 5 + 2 * i;
+
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{page_obj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj} 0 R >>\nendobj\n",
+                spec.width_pt, spec.height_pt
+            )
+            .as_bytes(),
+        );
+
+        let mut stream = String::new();
+        // Draw a visible dark header accent bar on the page so rendered pixels are unmistakably non-white
+        let _ = writeln!(
+            &mut stream,
+            "q 0.15 0.25 0.55 rg 72 {} 180 14 re f Q",
+            spec.height_pt - 56.0
+        );
+        stream.push_str("BT\n0 0 0 rg\n/F1 18 Tf\n");
+        for (line_idx, line) in spec.lines.iter().enumerate() {
+            let y = spec.height_pt - 100.0 - (line_idx as f32) * 26.0;
+            let escaped = escape_pdf_literal(line);
+            let _ = writeln!(&mut stream, "1 0 0 1 72 {y} Tm ({escaped}) Tj");
+        }
+        stream.push_str("ET\n");
+
+        let stream_bytes = match &encryption {
+            Some((file_key, _, _)) => {
+                encrypt_pdf_bytes(file_key, content_obj as u32, stream.as_bytes())
+            }
+            None => stream.into_bytes(),
+        };
+
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!("{content_obj} 0 obj\n<< /Length {} >>\nstream\n", stream_bytes.len())
+                .as_bytes(),
+        );
+        pdf.extend_from_slice(&stream_bytes);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+
+    if let (Some(enc_num), Some((_, o_val, u_val))) = (encrypt_obj_num, &encryption) {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{enc_num} 0 obj\n<< /Filter /Standard /V 1 /R 2 /O <{}> /U <{}> /P {permissions} >>\nendobj\n",
+                hex_encode(o_val),
+                hex_encode(u_val)
+            )
+            .as_bytes(),
+        );
+    }
+
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n", total_objects + 1).as_bytes());
+    pdf.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in &offsets[1..] {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+
+    let id_hex = hex_encode(&doc_id);
+    if let Some(enc_num) = encrypt_obj_num {
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R /Encrypt {enc_num} 0 R /ID [<{id_hex}> <{id_hex}>] >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                total_objects + 1
+            )
+            .as_bytes(),
+        );
+    } else {
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R /ID [<{id_hex}> <{id_hex}>] >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                total_objects + 1
+            )
+            .as_bytes(),
+        );
+    }
+
+    fs::write(path, pdf).expect("write test PDF fixture");
+}

@@ -8,6 +8,9 @@ src-tauri/target/
 # Tauri generated schemas
 src-tauri/gen/schemas/
 
+# Auto-provisioned native binaries
+src-tauri/resources/pdfium.dll
+
 # OS / Editor
 .DS_Store
 Thumbs.db

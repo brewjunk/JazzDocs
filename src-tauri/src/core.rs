@@ -1,10 +1,17 @@
+use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
+use crate::pdf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
+
+pub use crate::pdf::{
+    OpenPdfResponse, PdfDocumentInfo, PdfNormalizedRect, PdfPageDimension, PdfSearchMatch,
+    RenderedPdfPage,
+};
 
 const MAX_RECENT_DOCUMENTS: usize = 10;
 
@@ -16,6 +23,10 @@ pub enum CoreError {
     Serialization(#[from] serde_json::Error),
     #[error("Unsupported document format: {0}")]
     UnsupportedFormat(String),
+    #[error("PDF error: {0}")]
+    Pdf(String),
+    #[error("Desktop action error: {0}")]
+    Desktop(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -48,6 +59,7 @@ pub struct SessionState {
 #[serde(rename_all = "lowercase")]
 pub enum DocumentKind {
     Markdown,
+    Pdf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,15 +92,37 @@ struct WatchedMarkdown {
 
 pub struct AppCore {
     app_data_dir: PathBuf,
+    desktop_adapter: Arc<dyn DesktopAdapter>,
     watched_markdown: Mutex<HashMap<String, WatchedMarkdown>>,
+    open_pdfs: Mutex<HashMap<String, PathBuf>>,
+}
+
+impl Drop for AppCore {
+    fn drop(&mut self) {
+        if let Ok(mut docs) = self.open_pdfs.lock() {
+            for doc_id in docs.keys() {
+                pdf::close_pdf(doc_id);
+            }
+            docs.clear();
+        }
+    }
 }
 
 impl AppCore {
     pub fn new(app_data_dir: PathBuf) -> Result<Self, CoreError> {
+        Self::with_desktop_adapter(app_data_dir, Arc::new(WindowsDesktopAdapter))
+    }
+
+    pub fn with_desktop_adapter(
+        app_data_dir: PathBuf,
+        desktop_adapter: Arc<dyn DesktopAdapter>,
+    ) -> Result<Self, CoreError> {
         fs::create_dir_all(&app_data_dir)?;
         Ok(Self {
             app_data_dir,
+            desktop_adapter,
             watched_markdown: Mutex::new(HashMap::new()),
+            open_pdfs: Mutex::new(HashMap::new()),
         })
     }
 
@@ -187,6 +221,87 @@ impl AppCore {
             title: document_title(path),
             content,
         })
+    }
+
+    pub fn open_pdf_document(
+        &self,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<OpenPdfResponse, CoreError> {
+        ensure_pdf_extension(path)?;
+        if !path.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("PDF Document not found: {}", path.display()),
+            )
+            .into());
+        }
+        let doc_id = pdf::next_doc_id();
+        let title = document_title(path);
+        let response = pdf::open_pdf(doc_id.clone(), path, title, password)?;
+        if let OpenPdfResponse::Opened { .. } = &response {
+            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
+                open_pdfs.insert(doc_id, path.to_path_buf());
+            }
+            self.record_recent_document(path, DocumentKind::Pdf)?;
+        }
+        Ok(response)
+    }
+
+    pub fn render_pdf_page(
+        &self,
+        doc_id: &str,
+        page_index: usize,
+        pixel_width: u32,
+    ) -> Result<RenderedPdfPage, CoreError> {
+        let is_owned = self
+            .open_pdfs
+            .lock()
+            .map(|docs| docs.contains_key(doc_id))
+            .unwrap_or(false);
+        if !is_owned {
+            return Err(CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")));
+        }
+        pdf::render_pdf_page(doc_id, page_index, pixel_width)
+    }
+
+    pub fn search_pdf_document(
+        &self,
+        doc_id: &str,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Result<Vec<PdfSearchMatch>, CoreError> {
+        let is_owned = self
+            .open_pdfs
+            .lock()
+            .map(|docs| docs.contains_key(doc_id))
+            .unwrap_or(false);
+        if !is_owned {
+            return Err(CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")));
+        }
+        pdf::search_pdf(doc_id, query, case_sensitive)
+    }
+
+    pub fn close_pdf_document(&self, doc_id: &str) {
+        let removed = self
+            .open_pdfs
+            .lock()
+            .map(|mut docs| docs.remove(doc_id).is_some())
+            .unwrap_or(false);
+        if removed {
+            pdf::close_pdf(doc_id);
+        }
+    }
+
+    pub fn print_pdf_document(&self, doc_id: &str) -> Result<(), CoreError> {
+        let path = self
+            .open_pdfs
+            .lock()
+            .map_err(|_| CoreError::Desktop("Open PDF map lock poisoned".to_string()))?
+            .get(doc_id)
+            .cloned()
+            .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
+        self.desktop_adapter.print_document(&path)
     }
 
     pub fn save_markdown_document(
@@ -315,6 +430,19 @@ fn ensure_markdown_extension(path: &Path) -> Result<(), CoreError> {
         .map(|e| e.to_ascii_lowercase());
     match ext.as_deref() {
         Some("md") | Some("markdown") => Ok(()),
+        _ => Err(CoreError::UnsupportedFormat(
+            path.to_string_lossy().to_string(),
+        )),
+    }
+}
+
+fn ensure_pdf_extension(path: &Path) -> Result<(), CoreError> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => Ok(()),
         _ => Err(CoreError::UnsupportedFormat(
             path.to_string_lossy().to_string(),
         )),

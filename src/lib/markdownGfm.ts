@@ -136,20 +136,57 @@ export function markdownToHtml(markdown: string): string {
   return convertTaskListsForTiptap(rendered);
 }
 
+function serializeImage(node: PMNode): string {
+  const alt = String(node.attrs.alt ?? "");
+  const src = String(node.attrs.src ?? "");
+  const title = node.attrs.title ? ` "${String(node.attrs.title)}"` : "";
+  return `![${alt}](${src}${title})`;
+}
+
+function getLinkMark(marks: readonly Mark[]): Mark | undefined {
+  return marks.find((m) => m.type.name === "link");
+}
+
+function sameLinkMark(a: Mark | undefined, b: Mark | undefined): boolean {
+  if (!a || !b) return false;
+  return a.attrs.href === b.attrs.href && a.attrs.title === b.attrs.title;
+}
+
 function serializeInline(node: PMNode): string {
+  const children: PMNode[] = [];
+  node.forEach((child) => children.push(child));
+
   let out = "";
-  node.forEach((child) => {
+  let i = 0;
+  while (i < children.length) {
+    const child = children[i];
+    const linkMark = child.isText ? getLinkMark(child.marks) : undefined;
+    if (linkMark) {
+      let linkContent = "";
+      while (
+        i < children.length &&
+        children[i].isText &&
+        sameLinkMark(getLinkMark(children[i].marks), linkMark)
+      ) {
+        const innerMarks = children[i].marks.filter((m) => m.type.name !== "link");
+        linkContent += wrapWithMarks(children[i].text ?? "", innerMarks);
+        i += 1;
+      }
+      const href = String(linkMark.attrs.href ?? "");
+      const title = linkMark.attrs.title ? ` "${String(linkMark.attrs.title)}"` : "";
+      out += `[${linkContent}](${href}${title})`;
+      continue;
+    }
+
     if (child.isText) {
       out += wrapWithMarks(child.text ?? "", child.marks);
     } else if (child.type.name === "hardBreak") {
       out += "  \n";
     } else if (child.type.name === "image") {
-      const alt = String(child.attrs.alt ?? "");
-      const src = String(child.attrs.src ?? "");
-      const title = child.attrs.title ? ` "${String(child.attrs.title)}"` : "";
-      out += `![${alt}](${src}${title})`;
+      out += serializeImage(child);
     }
-  });
+    i += 1;
+  }
   return out;
 }
 
@@ -331,12 +368,8 @@ function serializeBlock(node: PMNode, indent: string): string {
       return serializeTable(node);
     case "horizontalRule":
       return "---";
-    case "image": {
-      const alt = String(node.attrs.alt ?? "");
-      const src = String(node.attrs.src ?? "");
-      const title = node.attrs.title ? ` "${String(node.attrs.title)}"` : "";
-      return `![${alt}](${src}${title})`;
-    }
+    case "image":
+      return serializeImage(node);
     default:
       return serializeInline(node);
   }

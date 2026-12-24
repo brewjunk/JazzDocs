@@ -3,18 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
+import { replaceRawPaneText } from "./test/editorHelpers";
 import { createFakeIpc } from "./test/fakeIpc";
-
-function replaceRawPaneText(rawPane: HTMLElement, nextText: string) {
-  const view = EditorView.findFromDOM(rawPane);
-  if (!view) {
-    throw new Error("Expected CodeMirror EditorView on raw split pane");
-  }
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: nextText },
-    selection: { anchor: nextText.length },
-  });
-}
 
 const FULL_GFM_DOC = [
   "# JazzDocs Title",
@@ -128,7 +118,12 @@ describe("Live Inline GFM Markdown Editor", () => {
     expect(rawPane.textContent).toContain("# Heading");
     expect(rawPane.textContent).toContain("- [ ] Task A");
 
-    // Inline edit (check task) syncs to raw pane
+    // Place cursor after "- [ ] " in the raw pane, then perform an inline edit and verify cursor stays mapped
+    const view = EditorView.findFromDOM(rawPane)!;
+    const taskALocation = view.state.doc.toString().indexOf("Task A");
+    view.dispatch({ selection: { anchor: taskALocation } });
+
+    // Inline edit (check task) syncs to raw pane while keeping cursor anchored on "Task A"
     const checkbox = inlineEditor.querySelector<HTMLInputElement>(
       'input[type="checkbox"]',
     )!;
@@ -137,6 +132,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     await waitFor(() => {
       expect(rawPane.textContent).toContain("- [x] Task A");
     });
+    expect(view.state.doc.sliceString(view.state.selection.main.head)).toBe("Task A");
 
     // Raw pane edit syncs back to inline rendered DOM
     replaceRawPaneText(rawPane, "## Updated Heading\n\n**Bold** text");
@@ -145,11 +141,6 @@ describe("Live Inline GFM Markdown Editor", () => {
       expect(inlineEditor.querySelector("h2")?.textContent).toBe("Updated Heading");
       expect(inlineEditor.querySelector("strong")?.textContent).toBe("Bold");
     });
-
-    // Cursor position is preserved in raw pane after an inline edit
-    const view = EditorView.findFromDOM(rawPane)!;
-    view.dispatch({ selection: { anchor: 5 } });
-    expect(view.state.selection.main.head).toBe(5);
 
     // Closing split pane hides raw pane while keeping content
     await user.click(screen.getByRole("button", { name: "View" }));
@@ -336,7 +327,13 @@ describe("Live Inline GFM Markdown Editor", () => {
     expect(screen.getByTestId("zoom-pill")).toHaveTextContent("100%");
     expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("1");
 
-    // Still no permanent status bar
+    // Zoom pill auto-fades away without leaving a permanent status bar
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 

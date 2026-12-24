@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Editor } from "@tiptap/core";
+  import { TextSelection } from "@tiptap/pm/state";
   import { onDestroy, onMount } from "svelte";
+  import { fade } from "svelte/transition";
   import type { Theme } from "../lib/ipc";
   import {
     createMarkdownExtensions,
@@ -22,6 +24,10 @@
 
   export type FindBarMode = "closed" | "find" | "replace";
 
+  const MIN_ZOOM = 50;
+  const MAX_ZOOM = 250;
+  const ZOOM_PILL_HIDE_MS = 1500;
+
   interface Props {
     documentId: string;
     documentPath: string | null;
@@ -29,11 +35,8 @@
     theme: Theme;
     splitPaneOpen: boolean;
     findBarMode: FindBarMode;
-    zoom: number;
-    zoomPillVisible: boolean;
     resolveAssetUrl: (path: string) => string;
     onCloseFindBar: () => void;
-    onAdjustZoom: (deltaPercent: number) => void;
   }
 
   let {
@@ -43,14 +46,12 @@
     theme,
     splitPaneOpen,
     findBarMode,
-    zoom,
-    zoomPillVisible,
     resolveAssetUrl,
     onCloseFindBar,
-    onAdjustZoom,
   }: Props = $props();
 
   let inlineContainer = $state<HTMLDivElement | null>(null);
+  let findBarRef = $state<FindReplaceBar | null>(null);
   let editor: Editor | null = null;
   let lastSyncedMarkdown = "";
   let lastDocumentId = "";
@@ -61,6 +62,10 @@
   let replaceText = $state("");
   let caseSensitive = $state(false);
   let activeMatchIndex = $state(0);
+
+  let zoom = $state(100);
+  let zoomPillVisible = $state(false);
+  let zoomPillTimer: ReturnType<typeof setTimeout> | null = null;
 
   const histories = new Map<string, MarkdownHistory>();
 
@@ -74,6 +79,37 @@
     matches.length === 0 ? 0 : activeMatchIndex % matches.length,
   );
 
+  function showZoomPill() {
+    zoomPillVisible = true;
+    if (zoomPillTimer) clearTimeout(zoomPillTimer);
+    zoomPillTimer = setTimeout(() => {
+      zoomPillVisible = false;
+      zoomPillTimer = null;
+    }, ZOOM_PILL_HIDE_MS);
+  }
+
+  function adjustZoom(deltaPercent: number) {
+    zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(zoom + deltaPercent)));
+    showZoomPill();
+  }
+
+  export function zoomIn() {
+    adjustZoom(10);
+  }
+
+  export function zoomOut() {
+    adjustZoom(-10);
+  }
+
+  export function resetZoom() {
+    zoom = 100;
+    showZoomPill();
+  }
+
+  export function focusFind() {
+    findBarRef?.focusFind();
+  }
+
   function getHistory(docId: string, initialContent: string): MarkdownHistory {
     let history = histories.get(docId);
     if (!history) {
@@ -83,11 +119,22 @@
     return history;
   }
 
-  function syncToInlineEditor(md: string) {
+  function syncToInlineEditor(md: string, preserveSelection = true) {
     if (!editor) return;
     isApplyingExternal = true;
     try {
+      const prevFrom = editor.state.selection.from;
+      const prevTo = editor.state.selection.to;
       editor.commands.setContent(markdownToHtml(md), { emitUpdate: false });
+      if (preserveSelection) {
+        const maxPos = editor.state.doc.content.size;
+        const nextFrom = Math.min(prevFrom, maxPos);
+        const nextTo = Math.min(prevTo, maxPos);
+        const tr = editor.state.tr.setSelection(
+          TextSelection.create(editor.state.doc, nextFrom, nextTo),
+        );
+        editor.view.dispatch(tr);
+      }
       lastSyncedMarkdown = md;
     } finally {
       isApplyingExternal = false;
@@ -101,7 +148,7 @@
     lastSyncedMarkdown = nextMd;
     content = nextMd;
     if (source !== "inline") {
-      syncToInlineEditor(nextMd);
+      syncToInlineEditor(nextMd, true);
     }
   }
 
@@ -111,7 +158,7 @@
     if (prev === null) return;
     lastSyncedMarkdown = prev;
     content = prev;
-    syncToInlineEditor(prev);
+    syncToInlineEditor(prev, true);
   }
 
   export function redo() {
@@ -120,7 +167,7 @@
     if (next === null) return;
     lastSyncedMarkdown = next;
     content = next;
-    syncToInlineEditor(next);
+    syncToInlineEditor(next, true);
   }
 
   function handleNextMatch() {
@@ -162,7 +209,7 @@
     if (delta === 0) {
       delta = event.deltaY < 0 ? 1 : -1;
     }
-    onAdjustZoom(delta);
+    adjustZoom(delta);
   }
 
   onMount(() => {
@@ -198,6 +245,7 @@
   });
 
   onDestroy(() => {
+    if (zoomPillTimer) clearTimeout(zoomPillTimer);
     editor?.destroy();
     editor = null;
   });
@@ -214,14 +262,14 @@
       lastDocumentId = nextId;
       lastDocumentPath = nextPath;
       getHistory(nextId, nextContent);
-      syncToInlineEditor(nextContent);
+      syncToInlineEditor(nextContent, false);
       return;
     }
 
     if (nextContent !== lastSyncedMarkdown) {
       // External content replacement (e.g. disk reload)
       getHistory(nextId, nextContent).reset(nextContent);
-      syncToInlineEditor(nextContent);
+      syncToInlineEditor(nextContent, false);
     }
   });
 
@@ -256,6 +304,7 @@
 >
   {#if findBarMode !== "closed"}
     <FindReplaceBar
+      bind:this={findBarRef}
       mode={findBarMode}
       query={searchQuery}
       replacement={replaceText}
@@ -283,6 +332,7 @@
 
   {#if zoomPillVisible}
     <div
+      transition:fade={{ duration: 180 }}
       data-testid="zoom-pill"
       aria-live="polite"
       class="pointer-events-none absolute bottom-4 right-4 z-20 rounded-full border border-zinc-200 bg-white/90 px-3 py-1 text-xs font-medium tabular-nums text-zinc-700 shadow-sm backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/90 dark:text-zinc-200"
