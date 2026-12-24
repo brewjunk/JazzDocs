@@ -9,8 +9,10 @@ import type {
   JazzDocsIpc,
   MarkdownDocument,
   OpenPdfResponse,
+  PdfAnnotation,
   PdfBookmarkItem,
   PdfSearchMatch,
+  PdfTextSpan,
   RecentDocument,
   RenderedPdfPage,
   SessionState,
@@ -82,6 +84,18 @@ export function createTauriIpc(): JazzDocsIpc {
       return invoke<PdfBookmarkItem[]>("save_pdf_bookmarks", {
         docId,
         bookmarks,
+      });
+    },
+    getPdfPageText(docId: string, pageIndex: number) {
+      return invoke<PdfTextSpan[]>("get_pdf_page_text", {
+        docId,
+        pageIndex,
+      });
+    },
+    savePdfAnnotations(docId: string, annotations: PdfAnnotation[]) {
+      return invoke<PdfAnnotation[]>("save_pdf_annotations", {
+        docId,
+        annotations,
       });
     },
     closePdfDocument(docId: string) {

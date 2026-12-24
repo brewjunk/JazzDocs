@@ -6,8 +6,8 @@ pub mod pdf;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use core::{
-    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfBookmarkItem, PdfSearchMatch,
-    RecentDocument, SessionState, Theme,
+    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfAnnotation, PdfBookmarkItem,
+    PdfSearchMatch, PdfTextSpan, RecentDocument, SessionState, Theme,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -171,6 +171,32 @@ async fn save_pdf_bookmarks(
 }
 
 #[tauri::command]
+async fn get_pdf_page_text(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    page_index: usize,
+) -> Result<Vec<PdfTextSpan>, String> {
+    run_blocking_core(core, "PDF page text", move |core| {
+        core.get_pdf_page_text(&doc_id, page_index)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_pdf_annotations(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    annotations: Vec<PdfAnnotation>,
+) -> Result<Vec<PdfAnnotation>, String> {
+    run_blocking_core(core, "PDF annotation save", move |core| {
+        core.save_pdf_annotations(&doc_id, &annotations)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
     core.close_pdf_document(&doc_id);
 }
@@ -265,6 +291,8 @@ pub fn run() {
             render_pdf_page,
             search_pdf_document,
             save_pdf_bookmarks,
+            get_pdf_page_text,
+            save_pdf_annotations,
             close_pdf_document,
             print_pdf_document,
             export_markdown_to_pdf,

@@ -2,10 +2,25 @@
   import { flushSync, onDestroy, tick } from "svelte";
   import type {
     JazzDocsIpc,
+    PdfAnnotation,
+    PdfAnnotationKind,
     PdfBookmarkItem,
     PdfPageDimension,
     PdfSearchMatch,
+    PdfTextSpan,
   } from "../lib/ipc";
+  import {
+    annotationKindLabel,
+    annotationScrollTop,
+    DEFAULT_HIGHLIGHT_COLOR,
+    DEFAULT_NOTE_COLOR,
+    DEFAULT_STRIKETHROUGH_COLOR,
+    DEFAULT_UNDERLINE_COLOR,
+    extractSelectionFromPdfPages,
+    HIGHLIGHT_PALETTE,
+    NOTE_PIN_SIZE_NORM,
+    type PdfTextSelectionResult,
+  } from "../lib/pdfAnnotations";
   import {
     addBookmarkToTree,
     deleteBookmarkInTree,
@@ -27,6 +42,9 @@
   } from "../lib/pdfViewport";
   import BookmarksDrawer from "./BookmarksDrawer.svelte";
   import FindReplaceBar from "./FindReplaceBar.svelte";
+  import PdfAnnotationStrip, {
+    type PdfAnnotationTool,
+  } from "./PdfAnnotationStrip.svelte";
   import ZoomPill from "./ZoomPill.svelte";
 
   const ZOOM_PILL_HIDE_MS = 1500;
@@ -40,16 +58,21 @@
     title: string;
     pages: PdfPageDimension[];
     bookmarks: PdfBookmarkItem[];
+    annotations: PdfAnnotation[];
     locked: boolean;
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
     findBarOpen: boolean;
     bookmarksDrawerOpen: boolean;
+    annotationStripOpen: boolean;
     onUnlock: (password: string) => Promise<void>;
     onCancelUnlock: () => void;
     onCloseFindBar: () => void;
     onCloseBookmarksDrawer: () => void;
+    onOpenAnnotationStrip: () => void;
+    onCloseAnnotationStrip: () => void;
     onBookmarksChange: (next: PdfBookmarkItem[]) => void;
+    onAnnotationsChange: (next: PdfAnnotation[]) => void;
   }
 
   let {
@@ -59,16 +82,21 @@
     title,
     pages,
     bookmarks,
+    annotations,
     locked,
     incorrectPassword,
     passwordAttemptSeq,
     findBarOpen,
     bookmarksDrawerOpen,
+    annotationStripOpen,
     onUnlock,
     onCancelUnlock,
     onCloseFindBar,
     onCloseBookmarksDrawer,
+    onOpenAnnotationStrip,
+    onCloseAnnotationStrip,
     onBookmarksChange,
+    onAnnotationsChange,
   }: Props = $props();
 
   let scrollContainer = $state<HTMLDivElement | null>(null);
@@ -95,11 +123,22 @@
   let activeMatchIndex = $state(0);
   let searchRequestSeq = 0;
 
+  let activeTool = $state<PdfAnnotationTool>("select");
+  let activeHighlightColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
+  let pendingSelection = $state<PdfTextSelectionResult | null>(null);
+  let selectedAnnotationId = $state<string | null>(null);
+  let noteDraft = $state("");
+  let noteTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let textRevision = $state(0);
+
   const pageCache = new BoundedPageCache();
   const inFlightRenders = new Set<string>();
+  const pageTextCache = new Map<number, PdfTextSpan[]>();
+  const inFlightText = new Set<string>();
   let lastDocId: string | null = null;
   let lastLockedPath: string | null = null;
   let nextUserBookmarkSeq = 1;
+  let nextUserAnnotationSeq = 1;
 
   const docLayout = $derived(computePageLayout(pages, zoom));
   const stageWidth = $derived(
@@ -134,8 +173,28 @@
     return map;
   });
 
+  const annotationsByPage = $derived.by(() => {
+    const map = new Map<number, PdfAnnotation[]>();
+    for (const annot of annotations) {
+      let bucket = map.get(annot.pageIndex);
+      if (!bucket) {
+        bucket = [];
+        map.set(annot.pageIndex, bucket);
+      }
+      bucket.push(annot);
+    }
+    return map;
+  });
+
+  const selectedAnnotation = $derived(
+    selectedAnnotationId
+      ? (annotations.find((a) => a.id === selectedAnnotationId) ?? null)
+      : null,
+  );
+
   const renderedVisiblePages = $derived.by(() => {
     void renderRevision;
+    void textRevision;
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     return visibleLayouts.map((layout) => {
       const targetPixelWidth = computeHiDpiPixelWidth(layout.width, dpr);
@@ -143,6 +202,8 @@
         layout,
         rendered: pageCache.getBestForPage(layout.pageIndex, targetPixelWidth),
         matches: matchesByPage.get(layout.pageIndex) ?? [],
+        textSpans: pageTextCache.get(layout.pageIndex) ?? [],
+        pageAnnotations: annotationsByPage.get(layout.pageIndex) ?? [],
       };
     });
   });
@@ -224,6 +285,8 @@
 
   export function commitPendingEdits() {
     bookmarksDrawerRef?.commitPendingRename();
+    bookmarksDrawerRef?.commitPendingNoteEdit();
+    commitPopoverNote();
   }
 
   function handleWheel(event: WheelEvent) {
@@ -304,6 +367,236 @@
     if (next !== bookmarks) {
       onBookmarksChange(next);
     }
+  }
+
+  function clearDomSelection() {
+    if (typeof window !== "undefined") {
+      window.getSelection()?.removeAllRanges();
+    }
+    pendingSelection = null;
+  }
+
+  function createMarkupAnnotation(
+    selection: PdfTextSelectionResult,
+    kind: Exclude<PdfAnnotationKind, "note">,
+    colorOverride?: string,
+  ) {
+    const color =
+      colorOverride ??
+      (kind === "highlight"
+        ? activeHighlightColor
+        : kind === "underline"
+          ? DEFAULT_UNDERLINE_COLOR
+          : DEFAULT_STRIKETHROUGH_COLOR);
+    const id = `ann-${nextUserAnnotationSeq++}`;
+    const created: PdfAnnotation = {
+      id,
+      kind,
+      pageIndex: selection.pageIndex,
+      rects: selection.rects.map((r) => ({ ...r })),
+      color,
+      quotedText: selection.quotedText,
+      note: "",
+    };
+    onAnnotationsChange([...annotations, created]);
+    clearDomSelection();
+    selectedAnnotationId = id;
+    noteDraft = "";
+  }
+
+  function handleSelectHighlight(colorHex?: string) {
+    if (colorHex) {
+      activeHighlightColor = colorHex;
+    }
+    if (pendingSelection) {
+      createMarkupAnnotation(pendingSelection, "highlight", activeHighlightColor);
+      return;
+    }
+    activeTool = activeTool === "highlight" ? "select" : "highlight";
+  }
+
+  function handleSelectHighlightColor(colorHex: string) {
+    activeHighlightColor = colorHex;
+    if (pendingSelection) {
+      createMarkupAnnotation(pendingSelection, "highlight", colorHex);
+      return;
+    }
+    if (selectedAnnotation?.kind === "highlight") {
+      handleRecolorAnnotation(selectedAnnotation.id, colorHex);
+      return;
+    }
+    activeTool = "highlight";
+  }
+
+  function handleSelectUnderline() {
+    if (pendingSelection) {
+      createMarkupAnnotation(pendingSelection, "underline");
+      return;
+    }
+    activeTool = activeTool === "underline" ? "select" : "underline";
+  }
+
+  function handleSelectStrikethrough() {
+    if (pendingSelection) {
+      createMarkupAnnotation(pendingSelection, "strikethrough");
+      return;
+    }
+    activeTool = activeTool === "strikethrough" ? "select" : "strikethrough";
+  }
+
+  function handleTogglePinNote() {
+    pendingSelection = null;
+    activeTool = activeTool === "note" ? "select" : "note";
+  }
+
+  function handleCloseStrip() {
+    commitPopoverNote();
+    activeTool = "select";
+    pendingSelection = null;
+    selectedAnnotationId = null;
+    onCloseAnnotationStrip();
+  }
+
+  function handlePageMouseUp() {
+    if (locked || !docId) return;
+    const selection =
+      typeof window !== "undefined" ? window.getSelection() : null;
+    const extracted = extractSelectionFromPdfPages(
+      selection,
+      scrollContainer,
+      pageTextCache,
+    );
+    if (!extracted) {
+      return;
+    }
+    onOpenAnnotationStrip();
+    if (
+      activeTool === "highlight" ||
+      activeTool === "underline" ||
+      activeTool === "strikethrough"
+    ) {
+      createMarkupAnnotation(extracted, activeTool);
+    } else {
+      pendingSelection = extracted;
+    }
+  }
+
+  function handlePageClick(event: MouseEvent, pageIndex: number) {
+    if (locked || !docId) return;
+    if (activeTool !== "note") return;
+    const pageEl = event.currentTarget as HTMLElement | null;
+    if (!pageEl) return;
+    const rect = pageEl.getBoundingClientRect();
+    let normX = 0.5;
+    let normY = 0.5;
+    if (rect.width > 0 && rect.height > 0) {
+      normX = Math.max(
+        0.02,
+        Math.min(
+          1 - NOTE_PIN_SIZE_NORM - 0.02,
+          (event.clientX - rect.left) / rect.width,
+        ),
+      );
+      normY = Math.max(
+        0.02,
+        Math.min(
+          1 - NOTE_PIN_SIZE_NORM - 0.02,
+          (event.clientY - rect.top) / rect.height,
+        ),
+      );
+    }
+
+    const id = `ann-${nextUserAnnotationSeq++}`;
+    const created: PdfAnnotation = {
+      id,
+      kind: "note",
+      pageIndex,
+      rects: [
+        {
+          left: normX,
+          top: normY,
+          width: NOTE_PIN_SIZE_NORM,
+          height: NOTE_PIN_SIZE_NORM,
+        },
+      ],
+      color: DEFAULT_NOTE_COLOR,
+      quotedText: "",
+      note: "",
+    };
+    onAnnotationsChange([...annotations, created]);
+    activeTool = "select";
+    openAnnotationPopover(created, true);
+  }
+
+  function openAnnotationPopover(annot: PdfAnnotation, focusTextarea = false) {
+    commitPopoverNote();
+    onOpenAnnotationStrip();
+    selectedAnnotationId = annot.id;
+    noteDraft = annot.note;
+    if (focusTextarea) {
+      void tick().then(() => {
+        noteTextareaEl?.focus();
+      });
+    }
+  }
+
+  function commitPopoverNote() {
+    if (!selectedAnnotationId) return;
+    const current = annotations.find((a) => a.id === selectedAnnotationId);
+    if (!current) return;
+    if (current.kind !== "highlight" && current.kind !== "note") return;
+    if (noteDraft === current.note) return;
+    onAnnotationsChange(
+      annotations.map((a) =>
+        a.id === current.id ? { ...a, note: noteDraft } : a,
+      ),
+    );
+  }
+
+  function closeAnnotationPopover() {
+    commitPopoverNote();
+    selectedAnnotationId = null;
+  }
+
+  function handleRecolorAnnotation(id: string, colorHex: string) {
+    const existing = annotations.find((a) => a.id === id);
+    if (!existing || existing.color.toUpperCase() === colorHex.toUpperCase()) {
+      return;
+    }
+    onAnnotationsChange(
+      annotations.map((a) => (a.id === id ? { ...a, color: colorHex } : a)),
+    );
+  }
+
+  function handleUpdateAnnotationNote(id: string, nextNote: string) {
+    const existing = annotations.find((a) => a.id === id);
+    if (!existing || existing.note === nextNote) return;
+    onAnnotationsChange(
+      annotations.map((a) => (a.id === id ? { ...a, note: nextNote } : a)),
+    );
+    if (selectedAnnotationId === id) {
+      noteDraft = nextNote;
+    }
+  }
+
+  function handleDeleteAnnotation(id: string) {
+    if (!annotations.some((a) => a.id === id)) return;
+    if (selectedAnnotationId === id) {
+      selectedAnnotationId = null;
+      noteDraft = "";
+    }
+    onAnnotationsChange(annotations.filter((a) => a.id !== id));
+  }
+
+  function handleNavigateAnnotation(annot: PdfAnnotation) {
+    if (scrollContainer) {
+      const targetTop = annotationScrollTop(docLayout.layouts, annot);
+      if (targetTop !== null) {
+        scrollContainer.scrollTop = targetTop;
+        scrollTop = targetTop;
+      }
+    }
+    openAnnotationPopover(annot, false);
   }
 
   function scrollToMatch(match: PdfSearchMatch | undefined) {
@@ -391,6 +684,31 @@
     }
   }
 
+  function requestVisibleTextSpans(
+    currentDocId: string,
+    layouts: PdfPageLayout[],
+  ) {
+    for (const pageLayout of layouts) {
+      if (pageTextCache.has(pageLayout.pageIndex)) continue;
+      const flightKey = `${currentDocId}:${pageLayout.pageIndex}`;
+      if (inFlightText.has(flightKey)) continue;
+      inFlightText.add(flightKey);
+      void ipc
+        .getPdfPageText(currentDocId, pageLayout.pageIndex)
+        .then((spans) => {
+          if (docId !== currentDocId) return;
+          pageTextCache.set(pageLayout.pageIndex, spans);
+          textRevision += 1;
+        })
+        .catch(() => {
+          // Document may have been closed while text extraction was in flight
+        })
+        .finally(() => {
+          inFlightText.delete(flightKey);
+        });
+    }
+  }
+
   // Reset per-document state when switching PDF tabs or unlocking
   $effect(() => {
     const currentId = docId;
@@ -398,10 +716,17 @@
       lastDocId = currentId;
       pageCache.clear();
       inFlightRenders.clear();
+      pageTextCache.clear();
+      inFlightText.clear();
       renderRevision = 0;
+      textRevision = 0;
       scrollTop = 0;
       searchMatches = [];
       activeMatchIndex = 0;
+      activeTool = "select";
+      pendingSelection = null;
+      selectedAnnotationId = null;
+      noteDraft = "";
       if (scrollContainer) {
         scrollContainer.scrollTop = 0;
         scrollContainer.scrollLeft = 0;
@@ -410,6 +735,19 @@
       }
       zoom = computeFitWidthZoom(pages, scrollContainer?.clientWidth ?? 0);
     }
+  });
+
+  // Sync popover draft if annotations change via Undo/Redo while popover is open
+  $effect(() => {
+    const current = selectedAnnotation;
+    if (!current) {
+      if (selectedAnnotationId !== null) {
+        selectedAnnotationId = null;
+        noteDraft = "";
+      }
+      return;
+    }
+    noteDraft = current.note;
   });
 
   // Focus password field cleanly when locked or retrying after any wrong password attempt
@@ -458,6 +796,8 @@
     void currentZoom;
 
     if (isLocked || !currentId || layoutsToRender.length === 0) return;
+
+    requestVisibleTextSpans(currentId, layoutsToRender);
 
     if (renderDebounceTimer) {
       clearTimeout(renderDebounceTimer);
@@ -612,17 +952,36 @@
 
     <ZoomPill {zoom} visible={zoomPillVisible} />
 
+    {#if annotationStripOpen}
+      <PdfAnnotationStrip
+        {activeTool}
+        {activeHighlightColor}
+        hasTextSelection={pendingSelection !== null}
+        onSelectHighlight={handleSelectHighlight}
+        onSelectHighlightColor={handleSelectHighlightColor}
+        onSelectUnderline={handleSelectUnderline}
+        onSelectStrikethrough={handleSelectStrikethrough}
+        onTogglePinNote={handleTogglePinNote}
+        onClose={handleCloseStrip}
+      />
+    {/if}
+
     <div class="flex flex-1 overflow-hidden">
       {#if bookmarksDrawerOpen}
         <BookmarksDrawer
           bind:this={bookmarksDrawerRef}
           {docId}
           {bookmarks}
+          {annotations}
           onNavigate={handleNavigateBookmark}
           onAddBookmark={handleAddBookmark}
           onRenameBookmark={handleRenameBookmark}
           onReorderBookmark={handleReorderBookmark}
           onDeleteBookmark={handleDeleteBookmark}
+          onNavigateAnnotation={handleNavigateAnnotation}
+          onUpdateAnnotationNote={handleUpdateAnnotationNote}
+          onRecolorAnnotation={handleRecolorAnnotation}
+          onDeleteAnnotation={handleDeleteAnnotation}
           onClose={onCloseBookmarksDrawer}
         />
       {/if}
@@ -631,6 +990,8 @@
         bind:this={scrollContainer}
         data-testid="pdf-scroll-container"
         onscroll={handleScroll}
+        onmouseup={handlePageMouseUp}
+        role="presentation"
         class="relative flex-1 overflow-auto"
       >
       <div
@@ -641,8 +1002,12 @@
           <div
             data-testid="pdf-page"
             data-page-index={item.layout.pageIndex}
+            onclick={(e) => handlePageClick(e, item.layout.pageIndex)}
+            role="presentation"
             style={`top: ${item.layout.top}px; left: 50%; transform: translateX(-50%); width: ${item.layout.width}px; height: ${item.layout.height}px;`}
-            class="absolute overflow-hidden bg-white shadow-sm ring-1 ring-black/10 dark:ring-black/40"
+            class={`absolute overflow-visible bg-white shadow-sm ring-1 ring-black/10 dark:ring-black/40 ${
+              activeTool === "note" ? "cursor-crosshair" : ""
+            }`}
           >
             {#if item.rendered}
               <img
@@ -656,6 +1021,188 @@
                 class="flex h-full w-full items-center justify-center bg-white text-xs text-zinc-400"
               >
                 Page {item.layout.pageIndex + 1}
+              </div>
+            {/if}
+
+            {#if item.textSpans.length > 0}
+              <div
+                data-testid="pdf-text-layer"
+                class="absolute inset-0 overflow-hidden select-text"
+              >
+                {#each item.textSpans as span, spanIdx (spanIdx)}
+                  <span
+                    data-testid="pdf-text-span"
+                    data-span-index={spanIdx}
+                    style={`left: ${span.rect.left * 100}%; top: ${span.rect.top * 100}%; width: ${span.rect.width * 100}%; height: ${span.rect.height * 100}%;`}
+                    class="absolute overflow-hidden whitespace-pre text-[11px] leading-none text-transparent selection:bg-blue-400/30"
+                  >{span.text}</span>
+                {/each}
+              </div>
+            {/if}
+
+            {#if item.pageAnnotations.length > 0}
+              <div class="pointer-events-none absolute inset-0">
+                {#each item.pageAnnotations as annot (annot.id)}
+                  {#if annot.kind === "note"}
+                    {#if annot.rects[0]}
+                      <button
+                        type="button"
+                        data-testid="pdf-annotation"
+                        data-annotation-id={annot.id}
+                        data-annotation-kind="note"
+                        data-annotation-color={annot.color}
+                        aria-label={annot.note ? `Note: ${annot.note}` : `Pinned Note on page ${annot.pageIndex + 1}`}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          openAnnotationPopover(annot, true);
+                        }}
+                        style={`left: ${annot.rects[0].left * 100}%; top: ${annot.rects[0].top * 100}%; background-color: ${annot.color};`}
+                        class={`pointer-events-auto absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-[11px] font-bold text-zinc-900 shadow-sm ring-1 ring-black/25 hover:scale-110 ${
+                          selectedAnnotationId === annot.id ? "ring-2 ring-zinc-900" : ""
+                        }`}
+                      >
+                        ✎
+                      </button>
+                    {/if}
+                  {:else}
+                    {#each annot.rects as rect, rectIdx (rectIdx)}
+                      <button
+                        type="button"
+                        data-testid={rectIdx === 0 ? "pdf-annotation" : "pdf-annotation-segment"}
+                        data-annotation-id={annot.id}
+                        data-annotation-kind={annot.kind}
+                        data-annotation-color={annot.color}
+                        aria-label={`${annotationKindLabel(annot.kind)}: ${annot.quotedText || `Page ${annot.pageIndex + 1}`}`}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          openAnnotationPopover(annot, false);
+                        }}
+                        style={`left: ${rect.left * 100}%; top: ${rect.top * 100}%; width: ${rect.width * 100}%; height: ${rect.height * 100}%; ${
+                          annot.kind === "highlight"
+                            ? `background-color: ${annot.color}70;`
+                            : annot.kind === "underline"
+                              ? `border-bottom: 2px solid ${annot.color};`
+                              : ""
+                        }`}
+                        class={`pointer-events-auto absolute cursor-pointer rounded-[2px] border-0 p-0 ${
+                          selectedAnnotationId === annot.id ? "ring-1 ring-zinc-900/70" : ""
+                        }`}
+                      >
+                        {#if annot.kind === "strikethrough"}
+                          <span
+                            style={`background-color: ${annot.color};`}
+                            class="pointer-events-none absolute left-0 right-0 top-1/2 h-[2px] -translate-y-1/2"
+                          ></span>
+                        {/if}
+                        {#if rectIdx === 0 && annot.kind === "highlight" && annot.note.trim().length > 0}
+                          <span
+                            data-testid="highlight-note-badge"
+                            title={annot.note}
+                            class="pointer-events-none absolute -right-1.5 -top-1.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-zinc-900 text-[8px] text-white shadow-xs"
+                          >
+                            ✎
+                          </span>
+                        {/if}
+                      </button>
+                    {/each}
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+
+            {#if selectedAnnotation && selectedAnnotation.pageIndex === item.layout.pageIndex && selectedAnnotation.rects[0]}
+              <div
+                data-testid="pdf-annotation-popover"
+                role="dialog"
+                tabindex="-1"
+                aria-label={`${annotationKindLabel(selectedAnnotation.kind)} details`}
+                onclick={(e) => e.stopPropagation()}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    closeAnnotationPopover();
+                  }
+                }}
+                style={`left: ${Math.min(68, Math.max(2, selectedAnnotation.rects[0].left * 100))}%; top: ${Math.min(82, (selectedAnnotation.rects[0].top + selectedAnnotation.rects[0].height) * 100 + 2)}%;`}
+                class="absolute z-30 w-64 rounded-lg border border-zinc-200 bg-white p-3 text-xs shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+              >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-zinc-800 dark:text-zinc-100">
+                      {annotationKindLabel(selectedAnnotation.kind)}
+                    </span>
+                    <div class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Delete annotation"
+                        onclick={() => handleDeleteAnnotation(selectedAnnotation.id)}
+                        class="rounded px-1.5 py-0.5 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/60"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Close annotation popover"
+                        onclick={closeAnnotationPopover}
+                        class="rounded px-1 py-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                      >
+                        &#x2715;
+                      </button>
+                    </div>
+                  </div>
+
+                  {#if selectedAnnotation.quotedText}
+                    <p class="mt-1.5 line-clamp-2 border-l-2 border-zinc-300 pl-2 text-[11px] italic text-zinc-600 dark:border-zinc-700 dark:text-zinc-400">
+                      {selectedAnnotation.quotedText}
+                    </p>
+                  {/if}
+
+                  {#if selectedAnnotation.kind === "highlight"}
+                    <div class="mt-2 flex items-center gap-1.5">
+                      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
+                      {#each HIGHLIGHT_PALETTE as swatch (swatch.id)}
+                        <button
+                          type="button"
+                          aria-label={`Recolor ${swatch.name}`}
+                          title={swatch.name}
+                          onclick={() =>
+                            handleRecolorAnnotation(selectedAnnotation.id, swatch.hex)
+                          }
+                          style={`background-color: ${swatch.hex};`}
+                          class={`h-4 w-4 rounded-full ${
+                            selectedAnnotation.color.toUpperCase() === swatch.hex.toUpperCase()
+                              ? "ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
+                              : "ring-1 ring-black/15"
+                          }`}
+                        ></button>
+                      {/each}
+                    </div>
+                  {/if}
+
+                  {#if selectedAnnotation.kind === "highlight" || selectedAnnotation.kind === "note"}
+                    <label class="mt-2 block">
+                      <span class="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                        {selectedAnnotation.kind === "highlight" ? "Attached Note" : "Note"}
+                      </span>
+                      <textarea
+                        bind:this={noteTextareaEl}
+                        bind:value={noteDraft}
+                        rows="3"
+                        aria-label="Annotation note"
+                        placeholder="Add a note…"
+                        onblur={commitPopoverNote}
+                        class="w-full resize-none rounded border border-zinc-300 bg-white px-2 py-1.5 text-xs text-zinc-900 outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      ></textarea>
+                    </label>
+                    <div class="mt-2 flex justify-end">
+                      <button
+                        type="button"
+                        onclick={closeAnnotationPopover}
+                        class="rounded bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                      >
+                        Save Note
+                      </button>
+                    </div>
+                  {/if}
               </div>
             {/if}
 

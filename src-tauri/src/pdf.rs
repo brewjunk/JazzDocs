@@ -33,6 +33,36 @@ pub struct PdfBookmarkItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PdfTextSpan {
+    pub text: String,
+    pub rect: PdfNormalizedRect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfAnnotationKind {
+    Highlight,
+    Underline,
+    Strikethrough,
+    Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfAnnotation {
+    pub id: String,
+    pub kind: PdfAnnotationKind,
+    pub page_index: usize,
+    pub rects: Vec<PdfNormalizedRect>,
+    pub color: String,
+    #[serde(default)]
+    pub quoted_text: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PdfDocumentInfo {
     pub doc_id: String,
     pub path: String,
@@ -41,6 +71,8 @@ pub struct PdfDocumentInfo {
     pub pages: Vec<PdfPageDimension>,
     #[serde(default)]
     pub bookmarks: Vec<PdfBookmarkItem>,
+    #[serde(default)]
+    pub annotations: Vec<PdfAnnotation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +141,16 @@ enum PdfRequest {
         doc_id: String,
         bookmarks: Vec<PdfBookmarkItem>,
         reply: mpsc::SyncSender<Result<Vec<PdfBookmarkItem>, CoreError>>,
+    },
+    GetPageText {
+        doc_id: String,
+        page_index: usize,
+        reply: mpsc::SyncSender<Result<Vec<PdfTextSpan>, CoreError>>,
+    },
+    SaveAnnotations {
+        doc_id: String,
+        annotations: Vec<PdfAnnotation>,
+        reply: mpsc::SyncSender<Result<Vec<PdfAnnotation>, CoreError>>,
     },
     Close {
         doc_id: String,
@@ -258,18 +300,46 @@ fn read_bookmarks(doc: &PdfDocument<'_>) -> Vec<PdfBookmarkItem> {
     read_bookmark_siblings(doc.bookmarks().root(), &mut visited, &mut next_id)
 }
 
-fn encode_pdf_title(title: &str) -> lopdf::Object {
-    if title.is_ascii() {
-        lopdf::Object::String(title.as_bytes().to_vec(), lopdf::StringFormat::Literal)
+fn encode_pdf_string(value: &str) -> lopdf::Object {
+    if value.is_ascii() {
+        lopdf::Object::String(value.as_bytes().to_vec(), lopdf::StringFormat::Literal)
     } else {
-        let mut bytes = Vec::with_capacity(2 + title.len() * 2);
+        let mut bytes = Vec::with_capacity(2 + value.len() * 2);
         bytes.push(0xFE);
         bytes.push(0xFF);
-        for unit in title.encode_utf16() {
+        for unit in value.encode_utf16() {
             bytes.extend_from_slice(&unit.to_be_bytes());
         }
         lopdf::Object::String(bytes, lopdf::StringFormat::Hexadecimal)
     }
+}
+
+fn save_lopdf_atomically(doc: &mut lopdf::Document, path: &Path) -> Result<(), CoreError> {
+    let parent_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document.pdf");
+    let tmp_path = parent_dir.join(format!(".{file_name}.jazzdocs-{nonce}.tmp"));
+
+    if let Err(err) = doc.save(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(CoreError::Pdf(format!(
+            "Failed to write updated PDF Document '{}': {err}",
+            path.display()
+        )));
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(CoreError::Io(err));
+    }
+
+    Ok(())
 }
 
 fn insert_outline_level(
@@ -292,7 +362,7 @@ fn insert_outline_level(
         total_visible += 1 + child_visible;
 
         let mut dict = lopdf::Dictionary::new();
-        dict.set("Title", encode_pdf_title(&item.title));
+        dict.set("Title", encode_pdf_string(&item.title));
         dict.set("Parent", lopdf::Object::Reference(parent_id));
         if idx > 0 {
             dict.set("Prev", lopdf::Object::Reference(ids[idx - 1]));
@@ -378,31 +448,453 @@ fn embed_bookmarks_in_pdf(path: &Path, bookmarks: &[PdfBookmarkItem]) -> Result<
         catalog.set("Outlines", lopdf::Object::Reference(outlines_root_id));
     }
 
-    let parent_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("document.pdf");
-    let tmp_path = parent_dir.join(format!(".{file_name}.jazzdocs-{nonce}.tmp"));
+    save_lopdf_atomically(&mut doc, path)
+}
 
-    if let Err(err) = doc.save(&tmp_path) {
-        let _ = std::fs::remove_file(&tmp_path);
+fn page_box_points(page: &PdfPage<'_>) -> (f32, f32, f32, f32) {
+    let page_bounds = page
+        .boundaries()
+        .crop()
+        .or_else(|_| page.boundaries().media())
+        .map(|b| b.bounds)
+        .unwrap_or_else(|_| {
+            PdfRect::new(
+                PdfPoints::ZERO,
+                PdfPoints::ZERO,
+                page.height(),
+                page.width(),
+            )
+        });
+    (
+        page_bounds.left().value,
+        page_bounds.bottom().value,
+        page_bounds.width().value,
+        page_bounds.height().value,
+    )
+}
+
+fn normalize_pdf_rect(
+    rect: PdfRect,
+    origin_x: f32,
+    origin_y: f32,
+    page_width: f32,
+    page_height: f32,
+) -> Option<PdfNormalizedRect> {
+    if page_width <= 0.0 || page_height <= 0.0 {
+        return None;
+    }
+    let left = ((rect.left().value - origin_x) / page_width).clamp(0.0, 1.0);
+    let right = ((rect.right().value - origin_x) / page_width).clamp(0.0, 1.0);
+    let top = (1.0 - ((rect.top().value - origin_y) / page_height)).clamp(0.0, 1.0);
+    let bottom = (1.0 - ((rect.bottom().value - origin_y) / page_height)).clamp(0.0, 1.0);
+    let width = (right - left).max(0.0);
+    let height = (bottom - top).max(0.0);
+    if width > 0.0 && height > 0.0 {
+        Some(PdfNormalizedRect {
+            left,
+            top,
+            width,
+            height,
+        })
+    } else {
+        None
+    }
+}
+
+fn format_hex_color(color: PdfColor) -> String {
+    format!("#{:02X}{:02X}{:02X}", color.red(), color.green(), color.blue())
+}
+
+fn parse_hex_color_rgb(hex: &str) -> (f64, f64, f64) {
+    let trimmed = hex.trim().trim_start_matches('#');
+    if trimmed.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&trimmed[0..2], 16),
+            u8::from_str_radix(&trimmed[2..4], 16),
+            u8::from_str_radix(&trimmed[4..6], 16),
+        ) {
+            return (
+                f64::from(r) / 255.0,
+                f64::from(g) / 255.0,
+                f64::from(b) / 255.0,
+            );
+        }
+    }
+    // Default muted amber (#F4D06F)
+    (244.0 / 255.0, 208.0 / 255.0, 111.0 / 255.0)
+}
+
+fn read_page_text_spans(
+    doc: &PdfDocument<'_>,
+    page_index: usize,
+) -> Result<Vec<PdfTextSpan>, CoreError> {
+    let page_count = doc.pages().len() as usize;
+    if page_index >= page_count {
         return Err(CoreError::Pdf(format!(
-            "Failed to write updated PDF Document '{}': {err}",
-            path.display()
+            "Page index {page_index} out of bounds (document has {page_count} pages)"
         )));
     }
-
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Io(err));
+    let page = doc
+        .pages()
+        .get(page_index as PdfPageIndex)
+        .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
+    let (origin_x, origin_y, page_width, page_height) = page_box_points(&page);
+    if page_width <= 0.0 || page_height <= 0.0 {
+        return Ok(Vec::new());
     }
 
-    Ok(())
+    let page_text = page.text().map_err(|e| {
+        CoreError::Pdf(format!("Failed to extract text on page {page_index}: {e}"))
+    })?;
+
+    let mut spans = Vec::new();
+    for segment in page_text.segments().iter() {
+        let text = segment.text();
+        if text.trim().is_empty() {
+            continue;
+        }
+        if let Some(rect) =
+            normalize_pdf_rect(segment.bounds(), origin_x, origin_y, page_width, page_height)
+        {
+            spans.push(PdfTextSpan { text, rect });
+        }
+    }
+    Ok(spans)
+}
+
+fn read_annotations(doc: &PdfDocument<'_>) -> Vec<PdfAnnotation> {
+    let mut result = Vec::new();
+    let page_count = doc.pages().len() as usize;
+
+    for page_index in 0..page_count {
+        let Ok(page) = doc.pages().get(page_index as PdfPageIndex) else {
+            continue;
+        };
+        let (origin_x, origin_y, page_width, page_height) = page_box_points(&page);
+        if page_width <= 0.0 || page_height <= 0.0 {
+            continue;
+        }
+
+        let mut page_text_opt: Option<Option<PdfPageText<'_>>> = None;
+
+        for (annot_idx, annot) in page.annotations().iter().enumerate() {
+            let kind = match annot.annotation_type() {
+                PdfPageAnnotationType::Highlight => PdfAnnotationKind::Highlight,
+                PdfPageAnnotationType::Underline => PdfAnnotationKind::Underline,
+                PdfPageAnnotationType::Strikeout => PdfAnnotationKind::Strikethrough,
+                PdfPageAnnotationType::Text => PdfAnnotationKind::Note,
+                _ => continue,
+            };
+
+            let mut rects = Vec::new();
+            if kind != PdfAnnotationKind::Note {
+                for qp in annot.attachment_points().iter() {
+                    if let Some(r) =
+                        normalize_pdf_rect(qp.to_rect(), origin_x, origin_y, page_width, page_height)
+                    {
+                        rects.push(r);
+                    }
+                }
+            }
+            if rects.is_empty() {
+                if let Ok(bounds) = annot.bounds() {
+                    if let Some(r) =
+                        normalize_pdf_rect(bounds, origin_x, origin_y, page_width, page_height)
+                    {
+                        rects.push(r);
+                    }
+                }
+            }
+            if rects.is_empty() {
+                continue;
+            }
+
+            let color = annot
+                .stroke_color()
+                .or_else(|_| annot.fill_color())
+                .map(format_hex_color)
+                .unwrap_or_else(|_| "#F4D06F".to_string());
+
+            let note = annot.contents().unwrap_or_default();
+            let id = annot
+                .name()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("annot-p{page_index}-{annot_idx}"));
+
+            let quoted_text = if kind != PdfAnnotationKind::Note {
+                let text_ref = page_text_opt.get_or_insert_with(|| page.text().ok());
+                text_ref
+                    .as_ref()
+                    .and_then(|pt| pt.for_annotation(&annot).ok())
+                    .map(|raw| raw.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            result.push(PdfAnnotation {
+                id,
+                kind,
+                page_index,
+                rects,
+                color,
+                quoted_text,
+                note,
+            });
+        }
+    }
+
+    result
+}
+
+fn lopdf_object_to_f64(obj: &lopdf::Object) -> Option<f64> {
+    match obj {
+        lopdf::Object::Real(v) => Some(f64::from(*v)),
+        lopdf::Object::Integer(v) => Some(*v as f64),
+        _ => None,
+    }
+}
+
+fn lopdf_rect_from_dict(
+    doc: &lopdf::Document,
+    dict: &lopdf::Dictionary,
+    key: &[u8],
+) -> Option<(f64, f64, f64, f64)> {
+    let obj = dict.get(key).ok()?;
+    let arr = match obj {
+        lopdf::Object::Array(a) => a,
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok()?.as_array().ok()?,
+        _ => return None,
+    };
+    if arr.len() < 4 {
+        return None;
+    }
+    let x1 = lopdf_object_to_f64(&arr[0])?;
+    let y1 = lopdf_object_to_f64(&arr[1])?;
+    let x2 = lopdf_object_to_f64(&arr[2])?;
+    let y2 = lopdf_object_to_f64(&arr[3])?;
+    let min_x = x1.min(x2);
+    let min_y = y1.min(y2);
+    let width = (x2 - x1).abs();
+    let height = (y2 - y1).abs();
+    if width > 0.0 && height > 0.0 {
+        Some((min_x, min_y, width, height))
+    } else {
+        None
+    }
+}
+
+fn resolve_lopdf_page_box(
+    doc: &lopdf::Document,
+    page_id: lopdf::ObjectId,
+) -> (f64, f64, f64, f64) {
+    let mut current = Some(page_id);
+    let mut depth = 0;
+    while let Some(obj_id) = current {
+        if depth > 32 {
+            break;
+        }
+        depth += 1;
+        let Ok(dict) = doc.get_object(obj_id).and_then(lopdf::Object::as_dict) else {
+            break;
+        };
+        if let Some(crop) = lopdf_rect_from_dict(doc, dict, b"CropBox") {
+            return crop;
+        }
+        if let Some(media) = lopdf_rect_from_dict(doc, dict, b"MediaBox") {
+            return media;
+        }
+        current = dict
+            .get(b"Parent")
+            .ok()
+            .and_then(|o| o.as_reference().ok());
+    }
+    (0.0, 0.0, 612.0, 792.0)
+}
+
+fn is_managed_annotation_subtype(doc: &lopdf::Document, obj: &lopdf::Object) -> bool {
+    let dict = match obj {
+        lopdf::Object::Dictionary(d) => Some(d),
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok().and_then(|o| o.as_dict().ok()),
+        _ => None,
+    };
+    let Some(dict) = dict else {
+        return false;
+    };
+    let Ok(subtype) = dict.get(b"Subtype").and_then(lopdf::Object::as_name) else {
+        return false;
+    };
+    matches!(subtype, b"Highlight" | b"Underline" | b"StrikeOut" | b"Text")
+}
+
+fn embed_annotations_in_pdf(
+    path: &Path,
+    annotations: &[PdfAnnotation],
+) -> Result<(), CoreError> {
+    let mut doc = lopdf::Document::load(path).map_err(|e| {
+        CoreError::Pdf(format!(
+            "Failed to load PDF Document '{}' for saving Annotations: {e}",
+            path.display()
+        ))
+    })?;
+
+    if doc.is_encrypted() {
+        return Err(CoreError::Pdf(
+            "Saving embedded Annotations into encrypted PDF Documents is not supported yet."
+                .to_string(),
+        ));
+    }
+
+    let pages = doc.get_pages();
+    let mut by_page: HashMap<usize, Vec<&PdfAnnotation>> = HashMap::new();
+    for annot in annotations {
+        by_page.entry(annot.page_index).or_default().push(annot);
+    }
+
+    for (&page_num, &page_id) in &pages {
+        let page_index = (page_num - 1) as usize;
+        let (origin_x, origin_y, page_width, page_height) = resolve_lopdf_page_box(&doc, page_id);
+
+        // Preserve any non-managed annotations (e.g. Link, Widget, FreeText, Ink)
+        let mut retained: Vec<lopdf::Object> = Vec::new();
+        let existing_annots = doc
+            .get_object(page_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Annots").ok())
+            .cloned();
+
+        if let Some(annots_obj) = existing_annots {
+            let items = match annots_obj {
+                lopdf::Object::Array(a) => Some(a),
+                lopdf::Object::Reference(r) => doc
+                    .get_object(r)
+                    .ok()
+                    .and_then(|o| o.as_array().ok())
+                    .cloned(),
+                _ => None,
+            };
+            if let Some(items) = items {
+                for entry in items {
+                    if !is_managed_annotation_subtype(&doc, &entry) {
+                        retained.push(entry);
+                    }
+                }
+            }
+        }
+
+        if let Some(page_annots) = by_page.get(&page_index) {
+            for annot in page_annots {
+                if annot.rects.is_empty() {
+                    continue;
+                }
+
+                let mut min_llx = f64::INFINITY;
+                let mut min_lly = f64::INFINITY;
+                let mut max_urx = f64::NEG_INFINITY;
+                let mut max_ury = f64::NEG_INFINITY;
+                let mut quad_points: Vec<lopdf::Object> = Vec::new();
+
+                for r in &annot.rects {
+                    let left = f64::from(r.left).clamp(0.0, 1.0);
+                    let top = f64::from(r.top).clamp(0.0, 1.0);
+                    let width = f64::from(r.width).clamp(0.0, 1.0 - left);
+                    let height = f64::from(r.height).clamp(0.0, 1.0 - top);
+
+                    let llx = origin_x + left * page_width;
+                    let urx = origin_x + (left + width) * page_width;
+                    let ury = origin_y + (1.0 - top) * page_height;
+                    let lly = origin_y + (1.0 - (top + height)) * page_height;
+
+                    min_llx = min_llx.min(llx);
+                    min_lly = min_lly.min(lly);
+                    max_urx = max_urx.max(urx);
+                    max_ury = max_ury.max(ury);
+
+                    if annot.kind != PdfAnnotationKind::Note {
+                        // ISO 32000-1 Table 179 QuadPoints: top-left, top-right, bottom-left, bottom-right
+                        quad_points.push(lopdf::Object::Real(llx));
+                        quad_points.push(lopdf::Object::Real(ury));
+                        quad_points.push(lopdf::Object::Real(urx));
+                        quad_points.push(lopdf::Object::Real(ury));
+                        quad_points.push(lopdf::Object::Real(llx));
+                        quad_points.push(lopdf::Object::Real(lly));
+                        quad_points.push(lopdf::Object::Real(urx));
+                        quad_points.push(lopdf::Object::Real(lly));
+                    }
+                }
+
+                if !min_llx.is_finite() || !max_urx.is_finite() {
+                    continue;
+                }
+
+                let subtype: &[u8] = match annot.kind {
+                    PdfAnnotationKind::Highlight => b"Highlight",
+                    PdfAnnotationKind::Underline => b"Underline",
+                    PdfAnnotationKind::Strikethrough => b"StrikeOut",
+                    PdfAnnotationKind::Note => b"Text",
+                };
+                let (r, g, b) = parse_hex_color_rgb(&annot.color);
+
+                let mut dict = lopdf::Dictionary::new();
+                dict.set("Type", lopdf::Object::Name(b"Annot".to_vec()));
+                dict.set("Subtype", lopdf::Object::Name(subtype.to_vec()));
+                dict.set(
+                    "Rect",
+                    lopdf::Object::Array(vec![
+                        lopdf::Object::Real(min_llx),
+                        lopdf::Object::Real(min_lly),
+                        lopdf::Object::Real(max_urx),
+                        lopdf::Object::Real(max_ury),
+                    ]),
+                );
+                if !quad_points.is_empty() {
+                    dict.set("QuadPoints", lopdf::Object::Array(quad_points));
+                }
+                dict.set(
+                    "C",
+                    lopdf::Object::Array(vec![
+                        lopdf::Object::Real(r),
+                        lopdf::Object::Real(g),
+                        lopdf::Object::Real(b),
+                    ]),
+                );
+                let opacity = if annot.kind == PdfAnnotationKind::Highlight {
+                    0.4_f64
+                } else {
+                    1.0_f64
+                };
+                dict.set("CA", lopdf::Object::Real(opacity));
+                dict.set("F", lopdf::Object::Integer(4));
+                if !annot.id.is_empty() {
+                    dict.set("NM", encode_pdf_string(&annot.id));
+                }
+                if !annot.note.is_empty() {
+                    dict.set("Contents", encode_pdf_string(&annot.note));
+                }
+                if annot.kind == PdfAnnotationKind::Note {
+                    dict.set("Name", lopdf::Object::Name(b"Comment".to_vec()));
+                }
+
+                let annot_id = doc.new_object_id();
+                doc.objects.insert(annot_id, lopdf::Object::Dictionary(dict));
+                retained.push(lopdf::Object::Reference(annot_id));
+            }
+        }
+
+        if let Ok(page_dict) = doc
+            .get_object_mut(page_id)
+            .and_then(lopdf::Object::as_dict_mut)
+        {
+            if retained.is_empty() {
+                page_dict.remove(b"Annots");
+            } else {
+                page_dict.set("Annots", lopdf::Object::Array(retained));
+            }
+        }
+    }
+
+    save_lopdf_atomically(&mut doc, path)
 }
 
 fn read_page_dimensions(doc: &PdfDocument<'_>) -> Result<Vec<PdfPageDimension>, CoreError> {
@@ -441,11 +933,15 @@ fn render_page_to_png(
         .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
 
     // Explicitly render onto clean white paper so Dark Mode never alters PDF Document colors.
+    // Suppress baked annotation rendering so JazzDocs's interactive annotation layer is the single
+    // visual source of truth (no double-rendering or stale pixels before Ctrl+S).
     let render_config = PdfRenderConfig::new()
         .set_target_width(clamped_width as Pixels)
         .set_maximum_height(MAX_RENDER_HEIGHT_PX as Pixels)
         .set_clear_color(PdfColor::WHITE)
-        .clear_before_rendering(true);
+        .clear_before_rendering(true)
+        .render_annotations(false)
+        .render_form_data(true);
 
     let bitmap = page
         .render_with_config(&render_config)
@@ -603,6 +1099,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                 Ok(pages) => {
                                     let page_count = pages.len();
                                     let bookmarks = read_bookmarks(&doc);
+                                    let annotations = read_annotations(&doc);
                                     open_docs.insert(
                                         doc_id.clone(),
                                         OpenPdfEntry {
@@ -619,6 +1116,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                             page_count,
                                             pages,
                                             bookmarks,
+                                            annotations,
                                         },
                                     }));
                                 }
@@ -706,6 +1204,58 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                         Err(embed_err) => Err(embed_err),
                                         Ok(()) => Err(CoreError::Pdf(format!(
                                             "Saved Bookmarks, but failed to reload PDF Document '{}': {reload_err}",
+                                            path.display()
+                                        ))),
+                                    },
+                                }
+                            }
+                            None => Err(CoreError::Pdf(format!(
+                                "PDF Document '{doc_id}' is not open"
+                            ))),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::GetPageText {
+                        doc_id,
+                        page_index,
+                        reply,
+                    } => {
+                        let res = match open_docs.get(&doc_id) {
+                            Some(entry) => read_page_text_spans(&entry.doc, page_index),
+                            None => Err(CoreError::Pdf(format!(
+                                "PDF Document '{doc_id}' is not open"
+                            ))),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::SaveAnnotations {
+                        doc_id,
+                        annotations,
+                        reply,
+                    } => {
+                        let res = match open_docs.remove(&doc_id) {
+                            Some(entry) => {
+                                let path = entry.path;
+                                let password = entry.password;
+                                drop(entry.doc);
+                                let embed_result = embed_annotations_in_pdf(&path, &annotations);
+                                match pdfium.load_pdf_from_file(&path, password.as_deref()) {
+                                    Ok(reloaded) => {
+                                        let refreshed = read_annotations(&reloaded);
+                                        open_docs.insert(
+                                            doc_id,
+                                            OpenPdfEntry {
+                                                doc: reloaded,
+                                                path,
+                                                password,
+                                            },
+                                        );
+                                        embed_result.map(|()| refreshed)
+                                    }
+                                    Err(reload_err) => match embed_result {
+                                        Err(embed_err) => Err(embed_err),
+                                        Ok(()) => Err(CoreError::Pdf(format!(
+                                            "Saved Annotations, but failed to reload PDF Document '{}': {reload_err}",
                                             path.display()
                                         ))),
                                     },
@@ -832,6 +1382,31 @@ pub fn save_pdf_bookmarks(
     request_worker(|reply| PdfRequest::SaveBookmarks {
         doc_id: doc_id_owned,
         bookmarks: bookmarks_owned,
+        reply,
+    })?
+}
+
+pub fn get_pdf_page_text(
+    doc_id: &str,
+    page_index: usize,
+) -> Result<Vec<PdfTextSpan>, CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    request_worker(|reply| PdfRequest::GetPageText {
+        doc_id: doc_id_owned,
+        page_index,
+        reply,
+    })?
+}
+
+pub fn save_pdf_annotations(
+    doc_id: &str,
+    annotations: &[PdfAnnotation],
+) -> Result<Vec<PdfAnnotation>, CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    let annotations_owned = annotations.to_vec();
+    request_worker(|reply| PdfRequest::SaveAnnotations {
+        doc_id: doc_id_owned,
+        annotations: annotations_owned,
         reply,
     })?
 }

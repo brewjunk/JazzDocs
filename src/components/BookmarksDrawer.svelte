@@ -1,26 +1,37 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type { PdfBookmarkItem } from "../lib/ipc";
+  import type { PdfAnnotation, PdfBookmarkItem } from "../lib/ipc";
+  import { annotationKindLabel } from "../lib/pdfAnnotations";
 
   interface Props {
     docId: string | null;
     bookmarks: PdfBookmarkItem[];
+    annotations: PdfAnnotation[];
     onNavigate: (bookmark: PdfBookmarkItem) => void;
     onAddBookmark: () => void;
     onRenameBookmark: (id: string, title: string) => void;
     onReorderBookmark: (id: string, direction: "up" | "down") => void;
     onDeleteBookmark: (id: string) => void;
+    onNavigateAnnotation: (annotation: PdfAnnotation) => void;
+    onUpdateAnnotationNote: (id: string, note: string) => void;
+    onRecolorAnnotation: (id: string, colorHex: string) => void;
+    onDeleteAnnotation: (id: string) => void;
     onClose: () => void;
   }
 
   let {
     docId,
     bookmarks,
+    annotations,
     onNavigate,
     onAddBookmark,
     onRenameBookmark,
     onReorderBookmark,
     onDeleteBookmark,
+    onNavigateAnnotation,
+    onUpdateAnnotationNote,
+    onRecolorAnnotation: _onRecolorAnnotation,
+    onDeleteAnnotation,
     onClose,
   }: Props = $props();
 
@@ -28,7 +39,19 @@
   let editingId = $state<string | null>(null);
   let editingTitle = $state("");
   let renameInputEl = $state<HTMLInputElement | null>(null);
+  let editingAnnotId = $state<string | null>(null);
+  let editingAnnotNote = $state("");
+  let noteEditInputEl = $state<HTMLInputElement | null>(null);
   let lastDocId: string | null = null;
+
+  const sortedAnnotations = $derived(
+    [...annotations].sort((a, b) => {
+      if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
+      const aTop = a.rects[0]?.top ?? 0;
+      const bTop = b.rects[0]?.top ?? 0;
+      return aTop - bTop;
+    }),
+  );
 
   $effect(() => {
     if (docId !== lastDocId) {
@@ -36,11 +59,56 @@
       collapsedIds = {};
       editingId = null;
       editingTitle = "";
+      editingAnnotId = null;
+      editingAnnotNote = "";
     }
   });
 
   export function commitPendingRename() {
     commitRename();
+  }
+
+  export function commitPendingNoteEdit() {
+    commitNoteEdit();
+  }
+
+  async function startNoteEdit(annot: PdfAnnotation) {
+    editingAnnotId = annot.id;
+    editingAnnotNote = annot.note;
+    await tick();
+    noteEditInputEl?.focus();
+    noteEditInputEl?.select();
+  }
+
+  function commitNoteEdit() {
+    if (editingAnnotId === null) return;
+    const id = editingAnnotId;
+    const nextNote = editingAnnotNote;
+    editingAnnotId = null;
+    onUpdateAnnotationNote(id, nextNote);
+  }
+
+  function cancelNoteEdit() {
+    editingAnnotId = null;
+    editingAnnotNote = "";
+  }
+
+  function handleNoteEditKeydown(event: KeyboardEvent) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitNoteEdit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelNoteEdit();
+    }
+  }
+
+  function annotationSummaryLabel(annot: PdfAnnotation): string {
+    if (annot.kind === "note") {
+      return annot.note.trim() || "Empty Note";
+    }
+    return annot.quotedText.trim() || annotationKindLabel(annot.kind);
   }
 
   function toggleCollapse(id: string) {
@@ -216,7 +284,7 @@
 
   <div class="flex-1 overflow-y-auto p-2">
     {#if bookmarks.length === 0}
-      <div class="flex flex-col items-center justify-center px-3 py-8 text-center">
+      <div class="flex flex-col items-center justify-center px-3 py-6 text-center">
         <p class="text-xs text-zinc-500 dark:text-zinc-400">No bookmarks yet.</p>
         <button
           type="button"
@@ -229,5 +297,101 @@
     {:else}
       {@render bookmarkList(bookmarks, 0)}
     {/if}
+
+    <div
+      data-testid="drawer-annotations-section"
+      class="mt-3 border-t border-zinc-200 pt-3 dark:border-zinc-800"
+    >
+      <div class="mb-1.5 flex items-center justify-between px-1.5">
+        <h3 class="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+          Notes &amp; Annotations
+        </h3>
+        <span class="text-[10px] tabular-nums text-zinc-400 dark:text-zinc-500">
+          {sortedAnnotations.length}
+        </span>
+      </div>
+
+      {#if sortedAnnotations.length === 0}
+        <p class="px-1.5 py-2 text-xs text-zinc-400 dark:text-zinc-500">
+          No notes or annotations yet.
+        </p>
+      {:else}
+        <ul aria-label="Notes and Annotations" class="space-y-1">
+          {#each sortedAnnotations as annot (annot.id)}
+            <li
+              data-testid="drawer-annotation-item"
+              data-annotation-id={annot.id}
+              data-annotation-kind={annot.kind}
+              class="group rounded px-1.5 py-1.5 text-xs text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              {#if editingAnnotId === annot.id}
+                <input
+                  bind:this={noteEditInputEl}
+                  bind:value={editingAnnotNote}
+                  type="text"
+                  aria-label="Edit annotation note"
+                  onblur={commitNoteEdit}
+                  onkeydown={handleNoteEditKeydown}
+                  class="w-full rounded border border-zinc-400 bg-white px-1.5 py-1 text-xs text-zinc-900 outline-none dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              {:else}
+                <div class="flex items-start gap-1.5">
+                  <span
+                    style={`background-color: ${annot.color};`}
+                    class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15"
+                  ></span>
+
+                  <button
+                    type="button"
+                    onclick={() => onNavigateAnnotation(annot)}
+                    class="min-w-0 flex-1 text-left"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        {annotationKindLabel(annot.kind)}
+                      </span>
+                      <span class="shrink-0 text-[10px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                        p. {annot.pageIndex + 1}
+                      </span>
+                    </div>
+                    <p class="mt-0.5 truncate text-xs text-zinc-800 dark:text-zinc-100">
+                      {annotationSummaryLabel(annot)}
+                    </p>
+                    {#if annot.kind !== "note" && annot.note.trim().length > 0}
+                      <p class="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {annot.note}
+                      </p>
+                    {/if}
+                  </button>
+
+                  <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                    {#if annot.kind === "highlight" || annot.kind === "note"}
+                      <button
+                        type="button"
+                        aria-label={`Edit Note for ${annotationSummaryLabel(annot)}`}
+                        title="Edit Note"
+                        onclick={() => void startNoteEdit(annot)}
+                        class="rounded px-1 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-300/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+                      >
+                        ✎
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      aria-label={`Delete ${annotationKindLabel(annot.kind)} ${annotationSummaryLabel(annot)}`}
+                      title="Delete"
+                      onclick={() => onDeleteAnnotation(annot.id)}
+                      class="rounded px-1 py-0.5 text-[10px] text-zinc-500 hover:bg-red-100 hover:text-red-700 dark:text-zinc-400 dark:hover:bg-red-950 dark:hover:text-red-300"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
   </div>
 </aside>

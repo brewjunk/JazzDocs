@@ -2,7 +2,8 @@ mod common;
 
 use common::pdf_fixtures::{write_test_pdf, write_test_pdf_with_outlines, OutlineSpec, PageSpec};
 use jazzdocs_lib::core::{
-    AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfBookmarkItem, Theme,
+    AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind,
+    PdfBookmarkItem, PdfNormalizedRect, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::path::{Path, PathBuf};
@@ -487,4 +488,218 @@ fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
         other => panic!("expected Opened, got {other:?}"),
     };
     assert!(reopened_empty.bookmarks.is_empty());
+}
+
+#[test]
+fn extracts_selectable_text_spans_with_normalized_bounds_for_pdf_pages() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("selectable.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[PageSpec::letter(vec![
+            "First selectable paragraph.".to_string(),
+            "Second line for highlight markup.".to_string(),
+        ])],
+        None,
+    );
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open selectable pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let spans = core
+        .get_pdf_page_text(&doc.doc_id, 0)
+        .expect("get page 0 text spans");
+    assert!(!spans.is_empty(), "page text spans should be extracted");
+
+    let combined: String = spans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
+    assert!(combined.contains("First selectable paragraph."));
+    assert!(combined.contains("Second line for highlight markup."));
+
+    for span in &spans {
+        assert!(span.rect.left >= 0.0 && span.rect.left < 1.0);
+        assert!(span.rect.top >= 0.0 && span.rect.top < 1.0);
+        assert!(span.rect.width > 0.0 && span.rect.left + span.rect.width <= 1.001);
+        assert!(span.rect.height > 0.0 && span.rect.top + span.rect.height <= 1.001);
+    }
+
+    assert!(core.get_pdf_page_text(&doc.doc_id, 99).is_err());
+}
+
+#[test]
+fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("annotated.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[
+            PageSpec::letter(vec![
+                "Important passage to highlight.".to_string(),
+                "Sentence to underline cleanly.".to_string(),
+                "Outdated line to strike through.".to_string(),
+            ]),
+            PageSpec::letter(vec!["Second page diagram caption.".to_string()]),
+        ],
+        None,
+    );
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open pdf for annotation")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert!(doc.annotations.is_empty());
+
+    // Locate real text coordinates on page 0 via search so quad points sit on real text
+    let highlight_match = core
+        .search_pdf_document(&doc.doc_id, "Important passage", false)
+        .expect("search highlight");
+    let underline_match = core
+        .search_pdf_document(&doc.doc_id, "underline cleanly", false)
+        .expect("search underline");
+    let strike_match = core
+        .search_pdf_document(&doc.doc_id, "Outdated line", false)
+        .expect("search strikeout");
+
+    let annotations = vec![
+        PdfAnnotation {
+            id: "ann-hl-1".to_string(),
+            kind: PdfAnnotationKind::Highlight,
+            page_index: 0,
+            rects: highlight_match[0].rects.clone(),
+            color: "#A8D5BA".to_string(),
+            quoted_text: "Important passage".to_string(),
+            note: "Key thesis — verify citation.".to_string(),
+        },
+        PdfAnnotation {
+            id: "ann-ul-1".to_string(),
+            kind: PdfAnnotationKind::Underline,
+            page_index: 0,
+            rects: underline_match[0].rects.clone(),
+            color: "#3B82F6".to_string(),
+            quoted_text: "underline cleanly".to_string(),
+            note: String::new(),
+        },
+        PdfAnnotation {
+            id: "ann-st-1".to_string(),
+            kind: PdfAnnotationKind::Strikethrough,
+            page_index: 0,
+            rects: strike_match[0].rects.clone(),
+            color: "#DC2626".to_string(),
+            quoted_text: "Outdated line".to_string(),
+            note: String::new(),
+        },
+        PdfAnnotation {
+            id: "ann-note-1".to_string(),
+            kind: PdfAnnotationKind::Note,
+            page_index: 1,
+            rects: vec![PdfNormalizedRect {
+                left: 0.42,
+                top: 0.35,
+                width: 0.03,
+                height: 0.03,
+            }],
+            color: "#F4D06F".to_string(),
+            quoted_text: String::new(),
+            note: "Standalone margin note — check figure 2.".to_string(),
+        },
+    ];
+
+    let saved = core
+        .save_pdf_annotations(&doc.doc_id, &annotations)
+        .expect("embed annotations into pdf");
+    assert_eq!(saved.len(), 4);
+
+    // Active handle remains renderable after atomic save + reload
+    let rendered = core
+        .render_pdf_page(&doc.doc_id, 0, 612)
+        .expect("render after annotation save");
+    assert!(rendered.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen fresh with real PDFium and verify all 4 standard PDF annotations round-tripped
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen annotated pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    assert_eq!(reopened.annotations.len(), 4);
+
+    let hl = reopened
+        .annotations
+        .iter()
+        .find(|a| a.kind == PdfAnnotationKind::Highlight)
+        .expect("highlight annotation");
+    assert_eq!(hl.page_index, 0);
+    assert_eq!(hl.color, "#A8D5BA");
+    assert_eq!(hl.note, "Key thesis — verify citation.");
+    assert!(!hl.rects.is_empty());
+    assert!(
+        hl.quoted_text.contains("Important"),
+        "expected PDFium to extract underlying highlight text, got: {:?}",
+        hl.quoted_text
+    );
+
+    let ul = reopened
+        .annotations
+        .iter()
+        .find(|a| a.kind == PdfAnnotationKind::Underline)
+        .expect("underline annotation");
+    assert_eq!(ul.page_index, 0);
+    assert_eq!(ul.color, "#3B82F6");
+    assert!(!ul.rects.is_empty());
+
+    let st = reopened
+        .annotations
+        .iter()
+        .find(|a| a.kind == PdfAnnotationKind::Strikethrough)
+        .expect("strikethrough annotation");
+    assert_eq!(st.page_index, 0);
+    assert_eq!(st.color, "#DC2626");
+    assert!(!st.rects.is_empty());
+
+    let note = reopened
+        .annotations
+        .iter()
+        .find(|a| a.kind == PdfAnnotationKind::Note)
+        .expect("standalone note annotation");
+    assert_eq!(note.page_index, 1);
+    assert_eq!(note.color, "#F4D06F");
+    assert_eq!(note.note, "Standalone margin note — check figure 2.");
+    assert!((note.rects[0].left - 0.42).abs() < 0.02);
+    assert!((note.rects[0].top - 0.35).abs() < 0.02);
+
+    // Deleting annotations and re-saving removes them from the PDF
+    let remaining = vec![note.clone()];
+    let after_delete = core
+        .save_pdf_annotations(&reopened.doc_id, &remaining)
+        .expect("save after deleting annotations");
+    assert_eq!(after_delete.len(), 1);
+    core.close_pdf_document(&reopened.doc_id);
+
+    let reopened_after_delete = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen after delete")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert_eq!(reopened_after_delete.annotations.len(), 1);
+    assert_eq!(reopened_after_delete.annotations[0].kind, PdfAnnotationKind::Note);
 }

@@ -495,3 +495,228 @@ describe("PDF Document Viewer — Bookmarks & Notes Drawer and Editable Outline"
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
   });
 });
+
+function selectTextSpan(spanEl: HTMLElement) {
+  const range = document.createRange();
+  range.selectNodeContents(spanEl);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+describe("PDF Document Viewer — Contextual Annotation Strip, Text Markup & Dual-Mode Notes", () => {
+  it("hides the contextual PDF annotation strip during pure reading and Markdown editing, and shows it only when annotating a PDF", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/notes.md": "# Notes\nBody text" },
+      pdfs: {
+        "C:/Docs/article.pdf": {
+          pages: [{ text: "Selectable paragraph for reading." }],
+        },
+      },
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await waitFor(() => {
+      fake.triggerFileDrop(["C:/Docs/article.pdf", "C:/Docs/notes.md"]);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("tablist")).toBeInTheDocument();
+    });
+
+    // Switch to PDF Document — pure reading mode keeps contextual annotation strip hidden
+    await user.click(screen.getByRole("tab", { name: /article\.pdf/i }));
+    await screen.findByRole("img", { name: /Page 1 of 1/i });
+    expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+
+    // Open contextual annotation strip via View -> Annotate PDF
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Annotate PDF/i }),
+    );
+    expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
+
+    // Switching to a Markdown Document hides the PDF annotation strip and disables Annotate PDF
+    await user.click(screen.getByRole("tab", { name: /notes\.md/i }));
+    expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "View" }));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /Annotate PDF/i }),
+    ).toBeDisabled();
+    await user.keyboard("{Escape}");
+
+    // Returning to the PDF tab restores the strip, and clicking Done returns to pure reading
+    await user.click(screen.getByRole("tab", { name: /article\.pdf/i }));
+    expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Close annotation strip/i }));
+    expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+  });
+
+  it("creates, recolors, and deletes Highlights, Underlines, Strikethroughs, attached Notes, and standalone Notes with Drawer navigation, Undo/Redo, and Ctrl+S save", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/paper.pdf": {
+          pages: [
+            {
+              text: "First key claim.\nSecond supporting line.\nThird deprecated clause.",
+            },
+            {
+              text: "Figure 2 architecture diagram.",
+            },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/paper.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("img", { name: /Page 1 of 2/i });
+
+    // Wait for selectable text spans on page 1
+    const spans = await screen.findAllByTestId("pdf-text-span");
+    expect(spans.length).toBeGreaterThanOrEqual(3);
+
+    // 1. Selecting text automatically reveals the contextual annotation strip -> create Highlight
+    selectTextSpan(spans[0]);
+    await fireEvent.mouseUp(spans[0]);
+    expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Highlight" }));
+    const highlightEl = await screen.findByRole("button", {
+      name: /Highlight: First key claim\./i,
+    });
+    expect(highlightEl).toHaveAttribute("data-annotation-color", "#F4D06F");
+
+    // 2. Recolor Highlight to muted Sage (#A8D5BA) and attach a Note
+    await user.click(screen.getByRole("button", { name: "Recolor Sage" }));
+    expect(highlightEl).toHaveAttribute("data-annotation-color", "#A8D5BA");
+
+    const noteTextarea = screen.getByRole("textbox", { name: "Annotation note" });
+    await user.type(noteTextarea, "Verify methodology citation");
+    await user.click(screen.getByRole("button", { name: "Save Note" }));
+    expect(screen.getByTestId("highlight-note-badge")).toBeInTheDocument();
+
+    // 3. Create Underline on line 2 and Strikethrough on line 3
+    selectTextSpan(spans[1]);
+    await fireEvent.mouseUp(spans[1]);
+    await user.click(screen.getByRole("button", { name: "Underline" }));
+    expect(
+      await screen.findByRole("button", {
+        name: /Underline: Second supporting line\./i,
+      }),
+    ).toBeInTheDocument();
+
+    selectTextSpan(spans[2]);
+    await fireEvent.mouseUp(spans[2]);
+    await user.click(screen.getByRole("button", { name: "Strikethrough" }));
+    expect(
+      await screen.findByRole("button", {
+        name: /Strikethrough: Third deprecated clause\./i,
+      }),
+    ).toBeInTheDocument();
+
+    // Close popover before pinning standalone Note
+    await user.click(screen.getByRole("button", { name: "Close annotation popover" }));
+
+    // 4. Pin a standalone Note onto page 2
+    await user.click(screen.getByRole("button", { name: "Pin Note" }));
+    const page2 = document.querySelector(
+      '[data-testid="pdf-page"][data-page-index="1"]',
+    ) as HTMLElement;
+    expect(page2).not.toBeNull();
+    page2.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1000);
+    await fireEvent.click(page2, { clientX: 320, clientY: 400 });
+
+    const pinnedTextarea = await screen.findByRole("textbox", {
+      name: "Annotation note",
+    });
+    await user.type(pinnedTextarea, "Clarify figure arrows");
+    await user.click(screen.getByRole("button", { name: "Save Note" }));
+
+    // 5. Open Bookmarks & Notes drawer: lists all 4 annotations/notes with click-to-jump, edit, and delete
+    await user.keyboard("{Control>}b{/Control}");
+    await screen.findByTestId("pdf-bookmarks-drawer");
+
+    const drawerItems = screen.getAllByTestId("drawer-annotation-item");
+    expect(drawerItems).toHaveLength(4);
+    expect(screen.getByText("Verify methodology citation")).toBeInTheDocument();
+    expect(screen.getByText("Clarify figure arrows")).toBeInTheDocument();
+
+    // Edit standalone Note inline from the drawer
+    await user.click(
+      screen.getByRole("button", { name: /Edit Note for Clarify figure arrows/i }),
+    );
+    const drawerNoteInput = await screen.findByRole("textbox", {
+      name: "Edit annotation note",
+    });
+    await user.clear(drawerNoteInput);
+    await user.type(drawerNoteInput, "Updated figure note{Enter}");
+    expect(await screen.findByText("Updated figure note")).toBeInTheDocument();
+
+    // Click-to-jump from drawer to the standalone Note on page 2
+    const scrollContainer = screen.getByTestId("pdf-scroll-container");
+    scrollContainer.scrollTop = 0;
+    await user.click(
+      screen.getByRole("button", { name: /^Note p\. 2 Updated figure note$/i }),
+    );
+    await waitFor(() => {
+      expect(scrollContainer.scrollTop).toBeGreaterThan(500);
+    });
+    expect(screen.getByTestId("pdf-annotation-popover")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close annotation popover" }));
+
+    // Delete Strikethrough from the drawer
+    await user.click(
+      screen.getByRole("button", {
+        name: /Delete Strikethrough Third deprecated clause\./i,
+      }),
+    );
+    expect(screen.getAllByTestId("drawer-annotation-item")).toHaveLength(3);
+
+    // 6. Multi-step Ctrl+Z / Ctrl+Y Undo and Redo
+    // Undo #1 restores deleted Strikethrough (back to 4 items)
+    await user.keyboard("{Control>}z{/Control}");
+    expect(screen.getAllByTestId("drawer-annotation-item")).toHaveLength(4);
+
+    // Undo #2 reverts drawer inline note edit ("Updated figure note" -> "Clarify figure arrows")
+    await user.keyboard("{Control>}z{/Control}");
+    expect(screen.getByText("Clarify figure arrows")).toBeInTheDocument();
+    expect(screen.queryByText("Updated figure note")).not.toBeInTheDocument();
+
+    // Redo #1 reapplies drawer inline note edit
+    await user.keyboard("{Control>}y{/Control}");
+    expect(screen.getByText("Updated figure note")).toBeInTheDocument();
+
+    // Redo #2 reapplies Strikethrough deletion (back to 3 items)
+    await user.keyboard("{Control>}y{/Control}");
+    expect(screen.getAllByTestId("drawer-annotation-item")).toHaveLength(3);
+
+    // 7. Save with Ctrl+S embeds annotations via IPC and clears dirty indicator
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfAnnotations).toHaveLength(1);
+    });
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+
+    const persisted = fake.savedPdfAnnotations[0].annotations;
+    expect(persisted).toHaveLength(3);
+    expect(persisted.find((a) => a.kind === "highlight")).toMatchObject({
+      color: "#A8D5BA",
+      quotedText: "First key claim.",
+      note: "Verify methodology citation",
+    });
+    expect(persisted.find((a) => a.kind === "underline")).toMatchObject({
+      quotedText: "Second supporting line.",
+    });
+    expect(persisted.find((a) => a.kind === "note")).toMatchObject({
+      pageIndex: 1,
+      note: "Updated figure note",
+    });
+  });
+});

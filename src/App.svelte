@@ -8,12 +8,18 @@
     ExternalMarkdownChange,
     JazzDocsIpc,
     MarkdownDocument,
+    PdfAnnotation,
     PdfBookmarkItem,
     PdfDocumentInfo,
     PdfPageDimension,
     RecentDocument,
     Theme,
   } from "./lib/ipc";
+  import {
+    annotationsEqual,
+    cloneAnnotations,
+    PdfAnnotationHistory,
+  } from "./lib/pdfAnnotations";
 
   interface MarkdownTab {
     kind: "markdown";
@@ -35,6 +41,12 @@
     bookmarks: PdfBookmarkItem[];
     bookmarksDirty: boolean;
     bookmarksVersion: number;
+    annotations: PdfAnnotation[];
+    savedAnnotations: PdfAnnotation[];
+    annotationsDirty: boolean;
+    annotationsVersion: number;
+    annotationHistory: PdfAnnotationHistory;
+    annotationStripOpen: boolean;
     locked: boolean;
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
@@ -97,6 +109,14 @@
     activePdfTab !== null && !activePdfTab.locked,
   );
 
+  const canAnnotatePdf = $derived(
+    activePdfTab !== null && !activePdfTab.locked,
+  );
+
+  const canUndoRedo = $derived(
+    activeMarkdownTab !== null || (activePdfTab !== null && !activePdfTab.locked),
+  );
+
   const canSaveActive = $derived(
     activeMarkdownTab !== null ||
       (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
@@ -112,7 +132,9 @@
       id: t.id,
       title: t.title,
       isDirty:
-        t.kind === "markdown" ? t.content !== t.diskContent : t.bookmarksDirty,
+        t.kind === "markdown"
+          ? t.content !== t.diskContent
+          : t.bookmarksDirty || t.annotationsDirty,
     })),
   );
 
@@ -145,6 +167,7 @@
 
   function appendOpenedPdfTab(doc: PdfDocumentInfo): string {
     const id = `tab-${nextTabSeq++}`;
+    const initialAnnotations = cloneAnnotations(doc.annotations ?? []);
     openTabs.push({
       kind: "pdf",
       id,
@@ -155,6 +178,12 @@
       bookmarks: doc.bookmarks,
       bookmarksDirty: false,
       bookmarksVersion: 0,
+      annotations: initialAnnotations,
+      savedAnnotations: cloneAnnotations(initialAnnotations),
+      annotationsDirty: false,
+      annotationsVersion: 0,
+      annotationHistory: new PdfAnnotationHistory(),
+      annotationStripOpen: false,
       locked: false,
       incorrectPassword: false,
       passwordAttemptSeq: 0,
@@ -178,6 +207,12 @@
       bookmarks: [],
       bookmarksDirty: false,
       bookmarksVersion: 0,
+      annotations: [],
+      savedAnnotations: [],
+      annotationsDirty: false,
+      annotationsVersion: 0,
+      annotationHistory: new PdfAnnotationHistory(),
+      annotationStripOpen: false,
       locked: true,
       incorrectPassword,
       passwordAttemptSeq: 0,
@@ -330,11 +365,19 @@
         return;
       }
       if (result.status === "opened") {
+        const initialAnnotations = cloneAnnotations(
+          result.document.annotations ?? [],
+        );
         tab.docId = result.document.docId;
         tab.title = result.document.title;
         tab.pages = result.document.pages;
         tab.bookmarks = result.document.bookmarks;
         tab.bookmarksDirty = false;
+        tab.annotations = initialAnnotations;
+        tab.savedAnnotations = cloneAnnotations(initialAnnotations);
+        tab.annotationsDirty = false;
+        tab.annotationHistory.clear();
+        tab.annotationStripOpen = false;
         tab.locked = false;
         tab.incorrectPassword = false;
         await refreshRecent();
@@ -381,18 +424,46 @@
     tab.bookmarksVersion += 1;
   }
 
+  function handlePdfAnnotationsChange(tab: PdfTab, next: PdfAnnotation[]) {
+    if (annotationsEqual(tab.annotations, next)) return;
+    tab.annotationHistory.push(tab.annotations);
+    tab.annotations = cloneAnnotations(next);
+    tab.annotationsDirty = !annotationsEqual(tab.annotations, tab.savedAnnotations);
+    tab.annotationsVersion += 1;
+  }
+
   async function savePdfTab(tab: PdfTab) {
     if (tab.locked || !tab.docId) return;
-    const versionAtSave = tab.bookmarksVersion;
+    const bookmarksVersionAtSave = tab.bookmarksVersion;
+    const annotationsVersionAtSave = tab.annotationsVersion;
+    const shouldSaveBookmarks = tab.bookmarksDirty || !tab.annotationsDirty;
+    const shouldSaveAnnotations = tab.annotationsDirty;
+
     try {
       errorMessage = null;
-      const saved = await ipc.savePdfBookmarks(tab.docId, tab.bookmarks);
-      if (
-        openTabs.some((t) => t.id === tab.id) &&
-        tab.bookmarksVersion === versionAtSave
-      ) {
-        tab.bookmarks = saved;
-        tab.bookmarksDirty = false;
+      if (shouldSaveBookmarks) {
+        const savedBookmarks = await ipc.savePdfBookmarks(tab.docId, tab.bookmarks);
+        if (
+          openTabs.some((t) => t.id === tab.id) &&
+          tab.bookmarksVersion === bookmarksVersionAtSave
+        ) {
+          tab.bookmarks = savedBookmarks;
+          tab.bookmarksDirty = false;
+        }
+      }
+      if (shouldSaveAnnotations) {
+        const savedAnnotations = await ipc.savePdfAnnotations(
+          tab.docId,
+          tab.annotations,
+        );
+        if (
+          openTabs.some((t) => t.id === tab.id) &&
+          tab.annotationsVersion === annotationsVersionAtSave
+        ) {
+          tab.annotations = cloneAnnotations(savedAnnotations);
+          tab.savedAnnotations = cloneAnnotations(savedAnnotations);
+          tab.annotationsDirty = false;
+        }
       }
     } catch (err) {
       errorMessage = formatError(err);
@@ -561,6 +632,12 @@
     bookmarksDrawerOpen = !bookmarksDrawerOpen;
   }
 
+  function handleToggleAnnotationStrip() {
+    openMenu = null;
+    if (!activePdfTab || activePdfTab.locked) return;
+    activePdfTab.annotationStripOpen = !activePdfTab.annotationStripOpen;
+  }
+
   function handleZoomIn() {
     openMenu = null;
     activeViewport?.zoomIn();
@@ -586,14 +663,42 @@
 
   function handleUndo() {
     openMenu = null;
-    if (!activeMarkdownTab) return;
-    markdownEditorRef?.undo();
+    if (activeMarkdownTab) {
+      markdownEditorRef?.undo();
+      return;
+    }
+    if (activePdfTab && !activePdfTab.locked) {
+      pdfViewerRef?.commitPendingEdits();
+      const prev = activePdfTab.annotationHistory.undo(activePdfTab.annotations);
+      if (prev) {
+        activePdfTab.annotations = prev;
+        activePdfTab.annotationsDirty = !annotationsEqual(
+          prev,
+          activePdfTab.savedAnnotations,
+        );
+        activePdfTab.annotationsVersion += 1;
+      }
+    }
   }
 
   function handleRedo() {
     openMenu = null;
-    if (!activeMarkdownTab) return;
-    markdownEditorRef?.redo();
+    if (activeMarkdownTab) {
+      markdownEditorRef?.redo();
+      return;
+    }
+    if (activePdfTab && !activePdfTab.locked) {
+      pdfViewerRef?.commitPendingEdits();
+      const next = activePdfTab.annotationHistory.redo(activePdfTab.annotations);
+      if (next) {
+        activePdfTab.annotations = next;
+        activePdfTab.annotationsDirty = !annotationsEqual(
+          next,
+          activePdfTab.savedAnnotations,
+        );
+        activePdfTab.annotationsVersion += 1;
+      }
+    }
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -663,7 +768,16 @@
     } else if (key === "-" && canViewActive) {
       event.preventDefault();
       handleZoomOut();
-    } else if (key === "z" && activeMarkdownTab) {
+    } else if (key === "a" && event.shiftKey && canAnnotatePdf) {
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      event.preventDefault();
+      handleToggleAnnotationStrip();
+    } else if (key === "z" && canUndoRedo) {
       if (
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement
@@ -676,7 +790,7 @@
       } else {
         handleUndo();
       }
-    } else if (key === "y" && activeMarkdownTab) {
+    } else if (key === "y" && canUndoRedo) {
       if (
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement
@@ -779,10 +893,13 @@
     {reopenLastSession}
     {splitPaneOpen}
     {bookmarksDrawerOpen}
+    annotationStripOpen={activePdfTab?.annotationStripOpen ?? false}
     activeDocumentKind={activeTab?.kind ?? null}
     canSave={canSaveActive}
     canViewDocument={canViewActive}
     {canToggleBookmarks}
+    {canAnnotatePdf}
+    {canUndoRedo}
     canPrint={canPrintActive}
     tabs={titlebarTabs}
     {activeTabId}
@@ -803,6 +920,7 @@
     onFindReplace={() => handleOpenFind("replace")}
     onToggleSplitPane={handleToggleSplitPane}
     onToggleBookmarksDrawer={handleToggleBookmarksDrawer}
+    onToggleAnnotationStrip={handleToggleAnnotationStrip}
     onZoomIn={handleZoomIn}
     onZoomOut={handleZoomOut}
     onResetZoom={handleResetZoom}
@@ -884,16 +1002,25 @@
         title={activePdfTab.title}
         pages={activePdfTab.pages}
         bookmarks={activePdfTab.bookmarks}
+        annotations={activePdfTab.annotations}
         locked={activePdfTab.locked}
         incorrectPassword={activePdfTab.incorrectPassword}
         passwordAttemptSeq={activePdfTab.passwordAttemptSeq}
         findBarOpen={findBarMode !== "closed"}
         {bookmarksDrawerOpen}
+        annotationStripOpen={activePdfTab.annotationStripOpen}
         onUnlock={(password) => handleUnlockPdf(activePdfTab, password)}
         onCancelUnlock={() => handleCloseTab(activePdfTab.id)}
         onCloseFindBar={() => (findBarMode = "closed")}
         onCloseBookmarksDrawer={() => (bookmarksDrawerOpen = false)}
+        onOpenAnnotationStrip={() => {
+          activePdfTab.annotationStripOpen = true;
+        }}
+        onCloseAnnotationStrip={() => {
+          activePdfTab.annotationStripOpen = false;
+        }}
         onBookmarksChange={(next) => handlePdfBookmarksChange(activePdfTab, next)}
+        onAnnotationsChange={(next) => handlePdfAnnotationsChange(activePdfTab, next)}
       />
     {:else}
       <StartView

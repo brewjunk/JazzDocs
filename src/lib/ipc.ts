@@ -43,6 +43,27 @@ export interface PdfBookmarkItem {
   children: PdfBookmarkItem[];
 }
 
+export interface PdfTextSpan {
+  text: string;
+  rect: PdfNormalizedRect;
+}
+
+export type PdfAnnotationKind =
+  | "highlight"
+  | "underline"
+  | "strikethrough"
+  | "note";
+
+export interface PdfAnnotation {
+  id: string;
+  kind: PdfAnnotationKind;
+  pageIndex: number;
+  rects: PdfNormalizedRect[];
+  color: string;
+  quotedText: string;
+  note: string;
+}
+
 export interface PdfDocumentInfo {
   docId: string;
   path: string;
@@ -50,6 +71,7 @@ export interface PdfDocumentInfo {
   pageCount: number;
   pages: PdfPageDimension[];
   bookmarks: PdfBookmarkItem[];
+  annotations: PdfAnnotation[];
 }
 
 export type OpenPdfResponse =
@@ -117,6 +139,11 @@ export interface JazzDocsIpc {
     docId: string,
     bookmarks: PdfBookmarkItem[],
   ): Promise<PdfBookmarkItem[]>;
+  getPdfPageText(docId: string, pageIndex: number): Promise<PdfTextSpan[]>;
+  savePdfAnnotations(
+    docId: string,
+    annotations: PdfAnnotation[],
+  ): Promise<PdfAnnotation[]>;
   closePdfDocument(docId: string): Promise<void>;
   printPdfDocument(docId: string): Promise<void>;
   exportMarkdownToPdf(

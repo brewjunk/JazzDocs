@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 pub use crate::pdf::{
-    OpenPdfResponse, PdfBookmarkItem, PdfDocumentInfo, PdfNormalizedRect, PdfPageDimension,
-    PdfSearchMatch, RenderedPdfPage,
+    OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
+    PdfNormalizedRect, PdfPageDimension, PdfSearchMatch, PdfTextSpan, RenderedPdfPage,
 };
 
 const MAX_RECENT_DOCUMENTS: usize = 10;
@@ -285,6 +285,24 @@ impl AppCore {
     ) -> Result<Vec<PdfBookmarkItem>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
         pdf::save_pdf_bookmarks(doc_id, bookmarks)
+    }
+
+    pub fn get_pdf_page_text(
+        &self,
+        doc_id: &str,
+        page_index: usize,
+    ) -> Result<Vec<PdfTextSpan>, CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        pdf::get_pdf_page_text(doc_id, page_index)
+    }
+
+    pub fn save_pdf_annotations(
+        &self,
+        doc_id: &str,
+        annotations: &[PdfAnnotation],
+    ) -> Result<Vec<PdfAnnotation>, CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        pdf::save_pdf_annotations(doc_id, annotations)
     }
 
     pub fn close_pdf_document(&self, doc_id: &str) {

@@ -5,8 +5,10 @@ import type {
   JazzDocsIpc,
   MarkdownDocument,
   OpenPdfResponse,
+  PdfAnnotation,
   PdfBookmarkItem,
   PdfSearchMatch,
+  PdfTextSpan,
   RecentDocument,
   RenderedPdfPage,
   SessionState,
@@ -18,18 +20,26 @@ export interface FakePdfPage {
   widthPt?: number;
   heightPt?: number;
   text: string;
+  textSpans?: PdfTextSpan[];
 }
 
 export interface FakePdfFixture {
   password?: string;
   pages: FakePdfPage[];
   bookmarks?: PdfBookmarkItem[];
+  annotations?: PdfAnnotation[];
 }
 
 export interface FakePdfBookmarksSaveCall {
   docId: string;
   path: string;
   bookmarks: PdfBookmarkItem[];
+}
+
+export interface FakePdfAnnotationsSaveCall {
+  docId: string;
+  path: string;
+  annotations: PdfAnnotation[];
 }
 
 export interface FakeIpcOptions {
@@ -72,6 +82,7 @@ export interface FakeIpcController {
   unwatchedPaths: string[];
   renderedPdfPages: FakePdfRenderCall[];
   savedPdfBookmarks: FakePdfBookmarksSaveCall[];
+  savedPdfAnnotations: FakePdfAnnotationsSaveCall[];
   closedPdfDocIds: string[];
   printedPdfDocIds: string[];
   exportedMarkdownPdfs: FakeMarkdownPdfExportCall[];
@@ -94,6 +105,32 @@ function titleFromPath(path: string): string {
   const normalized = path.replaceAll("\\", "/");
   const idx = normalized.lastIndexOf("/");
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function cloneAnnotations(annotations: PdfAnnotation[]): PdfAnnotation[] {
+  return annotations.map((a) => ({
+    ...a,
+    rects: a.rects.map((r) => ({ ...r })),
+  }));
+}
+
+function defaultTextSpansForPage(page: FakePdfPage): PdfTextSpan[] {
+  if (page.textSpans) {
+    return page.textSpans.map((s) => ({ text: s.text, rect: { ...s.rect } }));
+  }
+  const lines = page.text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  return lines.map((line, idx) => ({
+    text: line,
+    rect: {
+      left: 0.1,
+      top: Math.min(0.85, 0.12 + idx * 0.06),
+      width: Math.min(0.8, Math.max(0.12, line.length * 0.012)),
+      height: 0.03,
+    },
+  }));
 }
 
 export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
@@ -120,6 +157,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const unwatchedPaths: string[] = [];
   const renderedPdfPages: FakePdfRenderCall[] = [];
   const savedPdfBookmarks: FakePdfBookmarksSaveCall[] = [];
+  const savedPdfAnnotations: FakePdfAnnotationsSaveCall[] = [];
   const closedPdfDocIds: string[] = [];
   const printedPdfDocIds: string[] = [];
   const exportedMarkdownPdfs: FakeMarkdownPdfExportCall[] = [];
@@ -147,6 +185,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     unwatchedPaths,
     renderedPdfPages,
     savedPdfBookmarks,
+    savedPdfAnnotations,
     closedPdfDocIds,
     printedPdfDocIds,
     exportedMarkdownPdfs,
@@ -281,6 +320,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
             heightPt: p.heightPt ?? 792,
           })),
           bookmarks: cloneBookmarkTree(fixture.bookmarks ?? []),
+          annotations: cloneAnnotations(fixture.annotations ?? []),
         },
       };
     },
@@ -359,6 +399,34 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         bookmarks: cloneBookmarkTree(persisted),
       });
       return cloneBookmarkTree(persisted);
+    },
+    async getPdfPageText(docId: string, pageIndex: number): Promise<PdfTextSpan[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const page = entry.fixture.pages[pageIndex];
+      if (!page) {
+        throw new Error(`Page index ${pageIndex} out of bounds`);
+      }
+      return defaultTextSpansForPage(page);
+    },
+    async savePdfAnnotations(
+      docId: string,
+      annotations: PdfAnnotation[],
+    ): Promise<PdfAnnotation[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const persisted = cloneAnnotations(annotations);
+      entry.fixture.annotations = persisted;
+      savedPdfAnnotations.push({
+        docId,
+        path: entry.path,
+        annotations: cloneAnnotations(persisted),
+      });
+      return cloneAnnotations(persisted);
     },
     async closePdfDocument(docId: string): Promise<void> {
       openPdfMap.delete(docId);
