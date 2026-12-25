@@ -167,6 +167,9 @@ export function createTauriIpc(): JazzDocsIpc {
     embedPdfOverlay(docId: string, data: PdfOverlayData) {
       return invoke<PdfDocumentInfo>("embed_pdf_overlay", { docId, data });
     },
+    keepPdfOverlay(docId: string, data: PdfOverlayData) {
+      return invoke<PdfDocumentInfo>("keep_pdf_overlay", { docId, data });
+    },
     savePdfCopy(docId: string, outputPath: string, data: PdfOverlayData) {
       return invoke<void>("save_pdf_copy", { docId, outputPath, data });
     },

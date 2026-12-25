@@ -219,27 +219,48 @@
   }
 
   function buildPdfOverlayData(tab: PdfTab): PdfOverlayData {
+    const identitySpecs = createInitialPageSpecs(tab.pages.length);
+    const hasPageChanges = !pageSpecsEqual(tab.pageSpecs, identitySpecs);
     return {
       overlayMode: tab.overlayMode,
       bookmarks: cloneBookmarkTree(tab.bookmarks),
       annotations: cloneAnnotations(tab.annotations),
-      pageSpecs: clonePageSpecs(tab.pageSpecs),
+      pageSpecs: hasPageChanges ? clonePageSpecs(tab.pageSpecs) : null,
       textEdits: cloneTextEdits(tab.textEdits),
       images: cloneImagePlacements(tab.images),
       formFields: cloneFormFields(tab.formFields),
     };
   }
 
-  function resetPdfTabFromDocumentInfo(tab: PdfTab, doc: PdfDocumentInfo) {
+  function extractPdfStateFromDocumentInfo(doc: PdfDocumentInfo) {
     const overlay = doc.overlay ?? null;
-    const nextAnnotations = cloneAnnotations(doc.annotations ?? []);
-    const nextFormFields = cloneFormFields(doc.formFields ?? []);
-    const nextPageSpecs =
+    const annotations = cloneAnnotations(doc.annotations ?? []);
+    const formFields = cloneFormFields(doc.formFields ?? []);
+    const pageSpecs =
       overlay?.pageSpecs && overlay.pageSpecs.length > 0
         ? clonePageSpecs(overlay.pageSpecs)
         : createInitialPageSpecs(doc.pages.length);
-    const nextTextEdits = cloneTextEdits(overlay?.textEdits ?? []);
-    const nextImages = cloneImagePlacements(overlay?.images ?? []);
+    const textEdits = cloneTextEdits(overlay?.textEdits ?? []);
+    const images = cloneImagePlacements(overlay?.images ?? []);
+    return {
+      overlay,
+      annotations,
+      formFields,
+      pageSpecs,
+      textEdits,
+      images,
+    };
+  }
+
+  function resetPdfTabFromDocumentInfo(tab: PdfTab, doc: PdfDocumentInfo) {
+    const {
+      overlay,
+      annotations: nextAnnotations,
+      formFields: nextFormFields,
+      pageSpecs: nextPageSpecs,
+      textEdits: nextTextEdits,
+      images: nextImages,
+    } = extractPdfStateFromDocumentInfo(doc);
 
     tab.docId = doc.docId;
     tab.title = doc.title;
@@ -287,15 +308,14 @@
 
   function appendOpenedPdfTab(doc: PdfDocumentInfo): string {
     const id = `tab-${nextTabSeq++}`;
-    const overlay = doc.overlay ?? null;
-    const initialAnnotations = cloneAnnotations(doc.annotations ?? []);
-    const initialFormFields = cloneFormFields(doc.formFields ?? []);
-    const initialPageSpecs =
-      overlay?.pageSpecs && overlay.pageSpecs.length > 0
-        ? clonePageSpecs(overlay.pageSpecs)
-        : createInitialPageSpecs(doc.pages.length);
-    const initialTextEdits = cloneTextEdits(overlay?.textEdits ?? []);
-    const initialImages = cloneImagePlacements(overlay?.images ?? []);
+    const {
+      overlay,
+      annotations: initialAnnotations,
+      formFields: initialFormFields,
+      pageSpecs: initialPageSpecs,
+      textEdits: initialTextEdits,
+      images: initialImages,
+    } = extractPdfStateFromDocumentInfo(doc);
     openTabs.push({
       kind: "pdf",
       id,
@@ -884,6 +904,8 @@
     openMenu = null;
     if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
     activePdfTab.overlayMode = !activePdfTab.overlayMode;
+    // Do not auto-rehash while an external hash-mismatch banner is awaiting user resolution.
+    if (activePdfTab.overlayHashMismatch) return;
     if (activePdfTab.overlayMode || activePdfTab.hasOverlay) {
       await pdfViewerRef?.commitPendingEdits();
       await savePdfTabToOverlay(activePdfTab);
@@ -918,9 +940,21 @@
   }
 
   async function handleKeepPdfOverlay() {
-    if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    const tab = activePdfTab;
+    if (!tab || tab.locked || !tab.docId || tab.pageOperationBusy) return;
+    const docId = tab.docId;
     await pdfViewerRef?.commitPendingEdits();
-    await savePdfTabToOverlay(activePdfTab);
+    tab.pageOperationBusy = true;
+    try {
+      errorMessage = null;
+      const keptDoc = await ipc.keepPdfOverlay(docId, buildPdfOverlayData(tab));
+      if (!openTabs.some((t) => t.id === tab.id)) return;
+      resetPdfTabFromDocumentInfo(tab, keptDoc);
+    } catch (err) {
+      errorMessage = formatError(err);
+    } finally {
+      tab.pageOperationBusy = false;
+    }
   }
 
   async function handleClearPdfOverlay() {

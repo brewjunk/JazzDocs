@@ -45,17 +45,10 @@ export interface PdfOverlayData {
   formFields: PdfFormFieldInfo[];
 }
 
-export interface PdfOverlaySnapshot {
-  overlayMode: boolean;
+export interface PdfOverlaySnapshot extends PdfOverlayData {
   hashMismatch: boolean;
   sourceSha256: string;
   savedSha256: string;
-  bookmarks: PdfBookmarkItem[];
-  annotations: PdfAnnotation[];
-  pageSpecs: PdfPageSpec[] | null;
-  textEdits: PdfTextEdit[];
-  images: PdfImagePlacement[];
-  formFields: PdfFormFieldInfo[];
 }
 
 export interface PdfPageDimension {
@@ -267,6 +260,10 @@ export interface JazzDocsIpc {
     data: PdfOverlayData,
   ): Promise<PdfOverlaySnapshot>;
   embedPdfOverlay(
+    docId: string,
+    data: PdfOverlayData,
+  ): Promise<PdfDocumentInfo>;
+  keepPdfOverlay(
     docId: string,
     data: PdfOverlayData,
   ): Promise<PdfDocumentInfo>;

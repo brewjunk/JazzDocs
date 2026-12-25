@@ -344,6 +344,20 @@ struct OpenPdfEntry<'a> {
     password: Option<String>,
 }
 
+impl<'a> OpenPdfEntry<'a> {
+    fn new(doc: PdfDocument<'a>, path: PathBuf, password: Option<String>) -> Self {
+        Self {
+            doc,
+            base_doc: None,
+            external_docs: HashMap::new(),
+            page_specs: None,
+            text_edits: Vec::new(),
+            path,
+            password,
+        }
+    }
+}
+
 struct PdfWorker {
     sender: Mutex<mpsc::Sender<PdfRequest>>,
     search_generations: Mutex<HashMap<String, Arc<AtomicU64>>>,
@@ -1426,85 +1440,7 @@ fn apply_page_plan_to_entry<'a>(
         .as_ref()
         .ok_or_else(|| CoreError::Pdf("Base PDF Document unavailable".to_string()))?;
 
-    let mut new_doc = pdfium
-        .create_new_pdf()
-        .map_err(|e| CoreError::Pdf(format!("Failed to create PDFium working document: {e}")))?;
-
-    for (dest_idx, spec) in specs.iter().enumerate() {
-        let dest_page_index = dest_idx as PdfPageIndex;
-        match &spec.source {
-            PdfPageSource::Original { page_index } => {
-                let src_len = base_doc.pages().len() as usize;
-                if *page_index >= src_len {
-                    return Err(CoreError::Pdf(format!(
-                        "Source page index {page_index} out of bounds (base document has {src_len} pages)"
-                    )));
-                }
-                new_doc
-                    .pages_mut()
-                    .copy_page_from_document(base_doc, *page_index as PdfPageIndex, dest_page_index)
-                    .map_err(|e| {
-                        CoreError::Pdf(format!("Failed to copy page {page_index}: {e}"))
-                    })?;
-            }
-            PdfPageSource::External { path, page_index } => {
-                let ext_path = PathBuf::from(path);
-                let ext_doc = entry.external_docs.get(&ext_path).ok_or_else(|| {
-                    CoreError::Pdf(format!("Merged PDF Document '{path}' is not loaded"))
-                })?;
-                let src_len = ext_doc.pages().len() as usize;
-                if *page_index >= src_len {
-                    return Err(CoreError::Pdf(format!(
-                        "Merged page index {page_index} out of bounds in '{path}' ({src_len} pages)"
-                    )));
-                }
-                new_doc
-                    .pages_mut()
-                    .copy_page_from_document(ext_doc, *page_index as PdfPageIndex, dest_page_index)
-                    .map_err(|e| {
-                        CoreError::Pdf(format!(
-                            "Failed to copy page {page_index} from '{path}': {e}"
-                        ))
-                    })?;
-            }
-            PdfPageSource::Blank {
-                width_pt,
-                height_pt,
-            } => {
-                let w = if width_pt.is_finite() && *width_pt > 0.0 {
-                    *width_pt
-                } else {
-                    612.0
-                };
-                let h = if height_pt.is_finite() && *height_pt > 0.0 {
-                    *height_pt
-                } else {
-                    792.0
-                };
-                new_doc
-                    .pages_mut()
-                    .create_page_at_index(
-                        PdfPagePaperSize::Custom(PdfPoints::new(w), PdfPoints::new(h)),
-                        dest_page_index,
-                    )
-                    .map_err(|e| {
-                        CoreError::Pdf(format!(
-                            "Failed to insert blank page at index {dest_idx}: {e}"
-                        ))
-                    })?;
-            }
-        }
-
-        let delta = spec.rotation_delta.rem_euclid(360);
-        if delta != 0 {
-            let mut page = new_doc.pages_mut().get(dest_page_index).map_err(|e| {
-                CoreError::Pdf(format!("Failed to load page {dest_idx} for rotation: {e}"))
-            })?;
-            let current =
-                rotation_to_degrees(page.rotation().unwrap_or(PdfPageRenderRotation::None)) as i32;
-            page.set_rotation(degrees_to_rotation(current + delta));
-        }
-    }
+    let new_doc = assemble_pdf_from_page_specs(pdfium, base_doc, &entry.external_docs, specs)?;
 
     let dimensions = read_page_dimensions(&new_doc)?;
     entry.doc = new_doc;
@@ -2874,33 +2810,12 @@ fn is_identity_page_specs(specs: &[PdfPageSpec], page_count: usize) -> bool {
     })
 }
 
-fn build_pdf_from_page_specs<'a>(
+fn assemble_pdf_from_page_specs<'a>(
     pdfium: &'a Pdfium,
     base_doc: &PdfDocument<'a>,
+    external_docs: &HashMap<PathBuf, PdfDocument<'a>>,
     specs: &[PdfPageSpec],
 ) -> Result<PdfDocument<'a>, CoreError> {
-    if specs.is_empty() {
-        return Err(CoreError::Pdf(
-            "A PDF Document must contain at least one page.".to_string(),
-        ));
-    }
-
-    let mut external_docs: HashMap<PathBuf, PdfDocument<'a>> = HashMap::new();
-    for spec in specs {
-        if let PdfPageSource::External { path, .. } = &spec.source {
-            let ext_path = PathBuf::from(path);
-            if !external_docs.contains_key(&ext_path) {
-                let ext_doc = pdfium.load_pdf_from_file(&ext_path, None).map_err(|e| {
-                    CoreError::Pdf(format!(
-                        "Failed to open PDF Document '{}' for merge: {e}",
-                        ext_path.display()
-                    ))
-                })?;
-                external_docs.insert(ext_path, ext_doc);
-            }
-        }
-    }
-
     let mut new_doc = pdfium
         .create_new_pdf()
         .map_err(|e| CoreError::Pdf(format!("Failed to create PDFium working document: {e}")))?;
@@ -2982,6 +2897,36 @@ fn build_pdf_from_page_specs<'a>(
     }
 
     Ok(new_doc)
+}
+
+fn build_pdf_from_page_specs<'a>(
+    pdfium: &'a Pdfium,
+    base_doc: &PdfDocument<'a>,
+    specs: &[PdfPageSpec],
+) -> Result<PdfDocument<'a>, CoreError> {
+    if specs.is_empty() {
+        return Err(CoreError::Pdf(
+            "A PDF Document must contain at least one page.".to_string(),
+        ));
+    }
+
+    let mut external_docs: HashMap<PathBuf, PdfDocument<'a>> = HashMap::new();
+    for spec in specs {
+        if let PdfPageSource::External { path, .. } = &spec.source {
+            let ext_path = PathBuf::from(path);
+            if !external_docs.contains_key(&ext_path) {
+                let ext_doc = pdfium.load_pdf_from_file(&ext_path, None).map_err(|e| {
+                    CoreError::Pdf(format!(
+                        "Failed to open PDF Document '{}' for merge: {e}",
+                        ext_path.display()
+                    ))
+                })?;
+                external_docs.insert(ext_path, ext_doc);
+            }
+        }
+    }
+
+    assemble_pdf_from_page_specs(pdfium, base_doc, &external_docs, specs)
 }
 
 fn write_embedded_overlay_to_temp_file(
@@ -3133,18 +3078,7 @@ fn embed_overlay_and_reload<'a>(
     if let Err(err) = std::fs::rename(&tmp_path, &path) {
         let _ = std::fs::remove_file(&tmp_path);
         if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
-            open_docs.insert(
-                doc_id,
-                OpenPdfEntry {
-                    doc: reopened,
-                    base_doc: None,
-                    external_docs: HashMap::new(),
-                    page_specs: None,
-                    text_edits: Vec::new(),
-                    path,
-                    password,
-                },
-            );
+            open_docs.insert(doc_id, OpenPdfEntry::new(reopened, path, password));
         }
         return Err(CoreError::Io(err));
     }
@@ -3158,18 +3092,7 @@ fn embed_overlay_and_reload<'a>(
             ))
         })?;
     let info = read_document_info(doc_id.clone(), &path, &reloaded)?;
-    open_docs.insert(
-        doc_id,
-        OpenPdfEntry {
-            doc: reloaded,
-            base_doc: None,
-            external_docs: HashMap::new(),
-            page_specs: None,
-            text_edits: Vec::new(),
-            path,
-            password,
-        },
-    );
+    open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
     Ok(info)
 }
 
@@ -3196,18 +3119,7 @@ fn reload_open_pdf_from_disk<'a>(
             ))
         })?;
     let info = read_document_info(doc_id.clone(), &path, &reloaded)?;
-    open_docs.insert(
-        doc_id,
-        OpenPdfEntry {
-            doc: reloaded,
-            base_doc: None,
-            external_docs: HashMap::new(),
-            page_specs: None,
-            text_edits: Vec::new(),
-            path,
-            password,
-        },
-    );
+    open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
     Ok(info)
 }
 

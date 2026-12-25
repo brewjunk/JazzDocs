@@ -1568,7 +1568,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
         )
         .expect("save pdf overlay");
 
-    assert!(saved_overlay.overlay_mode);
+    assert!(saved_overlay.data.overlay_mode);
     assert!(!saved_overlay.hash_mismatch);
     assert_eq!(saved_overlay.source_sha256, saved_overlay.saved_sha256);
     assert_eq!(saved_overlay.source_sha256.len(), 64);
@@ -1595,15 +1595,15 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
         .overlay
         .as_ref()
         .expect("overlay should be restored on reopen");
-    assert!(restored_overlay.overlay_mode);
+    assert!(restored_overlay.data.overlay_mode);
     assert!(!restored_overlay.hash_mismatch);
     assert_eq!(reopened.bookmarks.len(), 1);
     assert_eq!(reopened.bookmarks[0].title, "Key Clause");
     assert_eq!(reopened.annotations.len(), 2);
     assert_eq!(reopened.annotations[0].note, "Review with legal");
     assert_eq!(reopened.annotations[1].note, "Standalone margin note");
-    assert_eq!(restored_overlay.images.len(), 1);
-    assert_eq!(restored_overlay.text_edits.len(), 1);
+    assert_eq!(restored_overlay.data.images.len(), 1);
+    assert_eq!(restored_overlay.data.text_edits.len(), 1);
     assert_eq!(reopened.pages[0].rotation_degrees, 90);
 
     // Live PDFium document reflects the restored overlaid text edit
@@ -1707,6 +1707,12 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
 
     core.save_pdf_overlay(&doc.doc_id, overlay_data.clone())
         .expect("save overlay");
+
+    // Save a Copy rejects overwriting the currently open source PDF
+    let overwrite_err = core
+        .save_pdf_copy(&doc.doc_id, &pdf_path, overlay_data.clone())
+        .expect_err("save_pdf_copy must reject overwriting the original source PDF");
+    assert!(matches!(overwrite_err, CoreError::Pdf(_)));
 
     // 1. Save a Copy writes an embedded copy to a new path without altering the original
     core.save_pdf_copy(&doc.doc_id, &copy_path, overlay_data.clone())
@@ -1886,12 +1892,13 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
     assert_eq!(opened_copy.bookmarks.len(), 1);
     clean_core.close_pdf_document(&opened_copy.doc_id);
 
-    // Resolution B: Keep Overlay rebinds the overlay to the new source SHA-256
-    let kept = core
-        .save_pdf_overlay(&reopened.doc_id, overlay_data.clone())
+    // Resolution B: Keep Overlay reloads the externally modified PDF and rebinds the overlay SHA-256
+    let kept_doc = core
+        .keep_pdf_overlay(&reopened.doc_id, overlay_data.clone())
         .expect("keep overlay");
-    assert!(!kept.hash_mismatch);
-    assert_eq!(kept.source_sha256, kept.saved_sha256);
+    let kept_overlay = kept_doc.overlay.as_ref().expect("kept overlay snapshot");
+    assert!(!kept_overlay.hash_mismatch);
+    assert_eq!(kept_overlay.source_sha256, kept_overlay.saved_sha256);
 
     // Live polling: modifying the file while open detects external change via poll_external_pdf_changes
     write_test_pdf(
@@ -1907,6 +1914,16 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
     );
     // Subsequent poll with no new file change does not re-emit
     assert!(core.poll_external_pdf_changes().is_empty());
+
+    // Keep Overlay after live external edit reloads PDFium so the live document reflects Version Three
+    let kept_live = core
+        .keep_pdf_overlay(&reopened.doc_id, overlay_data.clone())
+        .expect("keep overlay after live edit");
+    assert!(!kept_live.overlay.as_ref().expect("overlay").hash_mismatch);
+    let live_matches = core
+        .search_pdf_document(&reopened.doc_id, "Version Three Live External Edit", true)
+        .expect("search live reloaded text");
+    assert_eq!(live_matches.len(), 1);
 
     // Resolution C: Clear Overlay removes the local overlay and reloads clean source PDF from disk
     let cleared_doc = core

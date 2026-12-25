@@ -99,6 +99,37 @@ struct WatchedMarkdown {
 struct OpenPdfTrack {
     path: PathBuf,
     last_known_sha256: String,
+    suppress_poll: bool,
+}
+
+struct PdfPollGuard<'a> {
+    core: &'a AppCore,
+    doc_id: String,
+}
+
+impl<'a> PdfPollGuard<'a> {
+    fn new(core: &'a AppCore, doc_id: &str) -> Self {
+        if let Ok(mut open_pdfs) = core.open_pdfs.lock() {
+            if let Some(track) = open_pdfs.get_mut(doc_id) {
+                track.suppress_poll = true;
+            }
+        }
+        Self {
+            core,
+            doc_id: doc_id.to_string(),
+        }
+    }
+}
+
+impl Drop for PdfPollGuard<'_> {
+    fn drop(&mut self) {
+        self.core.refresh_open_pdf_sha256(&self.doc_id);
+        if let Ok(mut open_pdfs) = self.core.open_pdfs.lock() {
+            if let Some(track) = open_pdfs.get_mut(&self.doc_id) {
+                track.suppress_poll = false;
+            }
+        }
+    }
 }
 
 pub struct AppCore {
@@ -258,15 +289,23 @@ impl AppCore {
                     OpenPdfTrack {
                         path: path.to_path_buf(),
                         last_known_sha256: current_sha256.clone(),
+                        suppress_poll: false,
                     },
                 );
             }
             if let Some(record) = overlay::read_overlay(&self.app_data_dir, path)? {
-                let snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
+                let mut snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
                 if let Some(ref specs) = record.data.page_specs {
-                    if let Ok(updated_pages) = pdf::apply_pdf_page_plan(&doc_id, specs) {
-                        document.page_count = updated_pages.len();
-                        document.pages = updated_pages;
+                    match pdf::apply_pdf_page_plan(&doc_id, specs) {
+                        Ok(updated_pages) => {
+                            document.page_count = updated_pages.len();
+                            document.pages = updated_pages;
+                        }
+                        Err(_) => {
+                            // External modification invalidated saved page indices; drop stale page_specs
+                            // while preserving annotations, bookmarks, and other overlay data.
+                            snapshot.data.page_specs = None;
+                        }
                     }
                 }
                 if !record.data.text_edits.is_empty() {
@@ -329,10 +368,44 @@ impl AppCore {
         data: PdfOverlayData,
     ) -> Result<PdfDocumentInfo, CoreError> {
         let path = self.ensure_open_pdf(doc_id)?;
+        let _guard = PdfPollGuard::new(self, doc_id);
         let embedded = pdf::embed_pdf_overlay(doc_id, &data)?;
         let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
-        self.refresh_open_pdf_sha256(doc_id);
         Ok(embedded)
+    }
+
+    pub fn keep_pdf_overlay(
+        &self,
+        doc_id: &str,
+        mut data: PdfOverlayData,
+    ) -> Result<PdfDocumentInfo, CoreError> {
+        let path = self.ensure_open_pdf(doc_id)?;
+        let _guard = PdfPollGuard::new(self, doc_id);
+        let mut reloaded = pdf::reload_pdf_from_disk(doc_id)?;
+        if let Some(ref specs) = data.page_specs {
+            match pdf::apply_pdf_page_plan(doc_id, specs) {
+                Ok(updated_pages) => {
+                    reloaded.page_count = updated_pages.len();
+                    reloaded.pages = updated_pages;
+                }
+                Err(_) => {
+                    data.page_specs = None;
+                }
+            }
+        }
+        if !data.text_edits.is_empty() {
+            let _ = pdf::apply_pdf_text_edits(doc_id, &data.text_edits);
+        }
+        let current_sha256 = overlay::sha256_file(&path)?;
+        let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
+        let snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
+        reloaded.bookmarks = record.data.bookmarks.clone();
+        reloaded.annotations = record.data.annotations.clone();
+        if !record.data.form_fields.is_empty() {
+            reloaded.form_fields = record.data.form_fields.clone();
+        }
+        reloaded.overlay = Some(snapshot);
+        Ok(reloaded)
     }
 
     pub fn save_pdf_copy(
@@ -341,8 +414,14 @@ impl AppCore {
         output_path: &Path,
         data: PdfOverlayData,
     ) -> Result<(), CoreError> {
-        self.ensure_open_pdf(doc_id)?;
+        let source_path = self.ensure_open_pdf(doc_id)?;
         ensure_pdf_extension(output_path)?;
+        if overlay::canonical_pdf_path(&source_path) == overlay::canonical_pdf_path(output_path) {
+            return Err(CoreError::Pdf(
+                "Choose a different path for Save a Copy, or use Embed into PDF to update the original PDF Document."
+                    .to_string(),
+            ));
+        }
         if let Some(parent) = output_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -353,16 +432,16 @@ impl AppCore {
 
     pub fn clear_pdf_overlay(&self, doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
         let path = self.ensure_open_pdf(doc_id)?;
+        let _guard = PdfPollGuard::new(self, doc_id);
         let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
-        let reloaded = pdf::reload_pdf_from_disk(doc_id)?;
-        self.refresh_open_pdf_sha256(doc_id);
-        Ok(reloaded)
+        pdf::reload_pdf_from_disk(doc_id)
     }
 
     pub fn poll_external_pdf_changes(&self) -> Vec<ExternalPdfChange> {
         let snapshot: Vec<(String, PathBuf, String)> = match self.open_pdfs.lock() {
             Ok(open_pdfs) => open_pdfs
                 .iter()
+                .filter(|(_, track)| !track.suppress_poll)
                 .map(|(id, track)| {
                     (
                         id.clone(),
@@ -388,7 +467,8 @@ impl AppCore {
             };
             if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
                 if let Some(track) = open_pdfs.get_mut(&doc_id) {
-                    if track.last_known_sha256 == prev_sha256
+                    if !track.suppress_poll
+                        && track.last_known_sha256 == prev_sha256
                         && track.last_known_sha256 != current_sha256
                     {
                         track.last_known_sha256 = current_sha256.clone();
@@ -434,9 +514,8 @@ impl AppCore {
         bookmarks: &[PdfBookmarkItem],
     ) -> Result<Vec<PdfBookmarkItem>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        let saved = pdf::save_pdf_bookmarks(doc_id, bookmarks)?;
-        self.refresh_open_pdf_sha256(doc_id);
-        Ok(saved)
+        let _guard = PdfPollGuard::new(self, doc_id);
+        pdf::save_pdf_bookmarks(doc_id, bookmarks)
     }
 
     pub fn get_pdf_page_text(
@@ -454,9 +533,8 @@ impl AppCore {
         annotations: &[PdfAnnotation],
     ) -> Result<Vec<PdfAnnotation>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        let saved = pdf::save_pdf_annotations(doc_id, annotations)?;
-        self.refresh_open_pdf_sha256(doc_id);
-        Ok(saved)
+        let _guard = PdfPollGuard::new(self, doc_id);
+        pdf::save_pdf_annotations(doc_id, annotations)
     }
 
     pub fn inspect_pdf_pages(&self, path: &Path) -> Result<Vec<PdfPageDimension>, CoreError> {
@@ -482,9 +560,8 @@ impl AppCore {
 
     pub fn save_pdf_pages(&self, doc_id: &str) -> Result<Vec<PdfPageDimension>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        let saved = pdf::save_pdf_pages(doc_id)?;
-        self.refresh_open_pdf_sha256(doc_id);
-        Ok(saved)
+        let _guard = PdfPollGuard::new(self, doc_id);
+        pdf::save_pdf_pages(doc_id)
     }
 
     pub fn extract_pdf_pages(
@@ -524,9 +601,8 @@ impl AppCore {
         form_fields: &[PdfFormFieldInfo],
     ) -> Result<Vec<PdfFormFieldInfo>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        let saved = pdf::save_pdf_content_edits(doc_id, text_edits, images, form_fields)?;
-        self.refresh_open_pdf_sha256(doc_id);
-        Ok(saved)
+        let _guard = PdfPollGuard::new(self, doc_id);
+        pdf::save_pdf_content_edits(doc_id, text_edits, images, form_fields)
     }
 
     pub fn read_image_as_data_url(&self, path: &Path) -> Result<String, CoreError> {

@@ -317,6 +317,19 @@ async fn embed_pdf_overlay(
 }
 
 #[tauri::command]
+async fn keep_pdf_overlay(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    data: PdfOverlayData,
+) -> Result<PdfDocumentInfo, String> {
+    run_blocking_core(core, "PDF keep overlay", move |core| {
+        core.keep_pdf_overlay(&doc_id, data)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn save_pdf_copy(
     core: State<'_, Arc<AppCore>>,
     doc_id: String,
@@ -462,6 +475,7 @@ pub fn run() {
             save_pdf_content_edits,
             save_pdf_overlay,
             embed_pdf_overlay,
+            keep_pdf_overlay,
             save_pdf_copy,
             clear_pdf_overlay,
             read_image_as_data_url,

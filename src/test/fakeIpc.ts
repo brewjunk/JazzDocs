@@ -151,6 +151,7 @@ export interface FakeIpcController {
   savedPdfContentEdits: FakePdfContentEditsSaveCall[];
   savedPdfOverlays: FakePdfOverlaySaveCall[];
   embeddedPdfOverlays: FakePdfOverlayEmbedCall[];
+  keptPdfOverlays: FakePdfOverlaySaveCall[];
   savedPdfCopies: FakePdfCopySaveCall[];
   clearedPdfOverlays: string[];
   appliedPdfTextEdits: Array<{ docId: string; textEdits: PdfTextEdit[] }>;
@@ -254,6 +255,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const savedPdfContentEdits: FakePdfContentEditsSaveCall[] = [];
   const savedPdfOverlays: FakePdfOverlaySaveCall[] = [];
   const embeddedPdfOverlays: FakePdfOverlayEmbedCall[] = [];
+  const keptPdfOverlays: FakePdfOverlaySaveCall[] = [];
   const savedPdfCopies: FakePdfCopySaveCall[] = [];
   const clearedPdfOverlays: string[] = [];
   const pdfOverlays = new Map<
@@ -327,6 +329,37 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     }));
   }
 
+  function makeOverlaySnapshot(
+    data: PdfOverlayData,
+    currentSha: string,
+    savedSha: string,
+  ): PdfOverlaySnapshot {
+    return {
+      ...cloneOverlayData(data),
+      hashMismatch: savedSha !== currentSha,
+      sourceSha256: currentSha,
+      savedSha256: savedSha,
+    };
+  }
+
+  function makePdfDocumentInfo(
+    docId: string,
+    entry: { path: string; fixture: FakePdfFixture; livePages: FakePdfPage[] },
+    overlay: PdfOverlaySnapshot | null = null,
+  ): PdfDocumentInfo {
+    return {
+      docId,
+      path: entry.path,
+      title: titleFromPath(entry.path),
+      pageCount: entry.livePages.length,
+      pages: toPageDimensions(entry.livePages),
+      bookmarks: cloneBookmarkTree(entry.fixture.bookmarks ?? []),
+      annotations: cloneAnnotations(entry.fixture.annotations ?? []),
+      formFields: cloneFormFields(entry.fixture.formFields ?? []),
+      overlay,
+    };
+  }
+
   function recordRecent(path: string, kind: DocumentKind) {
     const entry: RecentDocument = {
       path,
@@ -350,6 +383,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     savedPdfContentEdits,
     savedPdfOverlays,
     embeddedPdfOverlays,
+    keptPdfOverlays,
     savedPdfCopies,
     clearedPdfOverlays,
     appliedPdfTextEdits,
@@ -541,18 +575,11 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         if (cloned.formFields.length > 0) {
           formFields = cloned.formFields;
         }
-        overlaySnapshot = {
-          overlayMode: cloned.overlayMode,
-          hashMismatch: savedOverlay.savedSha256 !== currentSha,
-          sourceSha256: currentSha,
-          savedSha256: savedOverlay.savedSha256,
-          bookmarks: cloneBookmarkTree(cloned.bookmarks),
-          annotations: cloneAnnotations(cloned.annotations),
-          pageSpecs: cloned.pageSpecs ? clonePageSpecs(cloned.pageSpecs) : null,
-          textEdits: cloneTextEdits(cloned.textEdits),
-          images: cloneImagePlacements(cloned.images),
-          formFields: cloneFormFields(cloned.formFields),
-        };
+        overlaySnapshot = makeOverlaySnapshot(
+          cloned,
+          currentSha,
+          savedOverlay.savedSha256,
+        );
       }
 
       return {
@@ -864,18 +891,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         path: entry.path,
         data: cloneOverlayData(cloned),
       });
-      return {
-        overlayMode: cloned.overlayMode,
-        hashMismatch: false,
-        sourceSha256: currentSha,
-        savedSha256: currentSha,
-        bookmarks: cloneBookmarkTree(cloned.bookmarks),
-        annotations: cloneAnnotations(cloned.annotations),
-        pageSpecs: cloned.pageSpecs ? clonePageSpecs(cloned.pageSpecs) : null,
-        textEdits: cloneTextEdits(cloned.textEdits),
-        images: cloneImagePlacements(cloned.images),
-        formFields: cloneFormFields(cloned.formFields),
-      };
+      return makeOverlaySnapshot(cloned, currentSha, currentSha);
     },
     async embedPdfOverlay(
       docId: string,
@@ -915,16 +931,44 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         path: entry.path,
         data: cloneOverlayData(cloned),
       });
-      return {
+      return makePdfDocumentInfo(docId, entry, null);
+    },
+    async keepPdfOverlay(
+      docId: string,
+      data: PdfOverlayData,
+    ): Promise<PdfDocumentInfo> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const cloned = cloneOverlayData(data);
+      entry.basePages = cloneFakePages(entry.fixture.pages);
+      entry.livePages = cloneFakePages(entry.fixture.pages);
+      if (cloned.pageSpecs && cloned.pageSpecs.length > 0) {
+        try {
+          await controller.ipc.applyPdfPagePlan(docId, cloned.pageSpecs);
+        } catch {
+          cloned.pageSpecs = null;
+        }
+      }
+      entry.textEdits = cloneTextEdits(cloned.textEdits);
+      const currentSha = getPdfSha256(entry.path);
+      pdfOverlays.set(entry.path, { savedSha256: currentSha, data: cloned });
+      keptPdfOverlays.push({
         docId,
         path: entry.path,
-        title: titleFromPath(entry.path),
-        pageCount: entry.livePages.length,
-        pages: toPageDimensions(entry.livePages),
-        bookmarks: cloneBookmarkTree(entry.fixture.bookmarks ?? []),
-        annotations: cloneAnnotations(entry.fixture.annotations ?? []),
-        formFields: cloneFormFields(entry.fixture.formFields ?? []),
-        overlay: null,
+        data: cloneOverlayData(cloned),
+      });
+      const snapshot = makeOverlaySnapshot(cloned, currentSha, currentSha);
+      return {
+        ...makePdfDocumentInfo(docId, entry, snapshot),
+        bookmarks: cloneBookmarkTree(cloned.bookmarks),
+        annotations: cloneAnnotations(cloned.annotations),
+        formFields: cloneFormFields(
+          cloned.formFields.length > 0
+            ? cloned.formFields
+            : (entry.fixture.formFields ?? []),
+        ),
       };
     },
     async savePdfCopy(
@@ -935,6 +979,11 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       const entry = openPdfMap.get(docId);
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      if (entry.path.toLowerCase() === outputPath.toLowerCase()) {
+        throw new Error(
+          "Choose a different path for Save a Copy, or use Embed into PDF to update the original PDF Document.",
+        );
       }
       const cloned = cloneOverlayData(data);
       const copyPages = cloneFakePages(entry.livePages);
@@ -965,17 +1014,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       entry.basePages = cloneFakePages(entry.fixture.pages);
       entry.livePages = cloneFakePages(entry.fixture.pages);
       entry.textEdits = [];
-      return {
-        docId,
-        path: entry.path,
-        title: titleFromPath(entry.path),
-        pageCount: entry.livePages.length,
-        pages: toPageDimensions(entry.livePages),
-        bookmarks: cloneBookmarkTree(entry.fixture.bookmarks ?? []),
-        annotations: cloneAnnotations(entry.fixture.annotations ?? []),
-        formFields: cloneFormFields(entry.fixture.formFields ?? []),
-        overlay: null,
-      };
+      return makePdfDocumentInfo(docId, entry, null);
     },
     async readImageAsDataUrl(path: string): Promise<string> {
       return images[path] ?? WHITE_PNG_DATA_URL;

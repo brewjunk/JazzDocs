@@ -1598,10 +1598,10 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     });
     expect(fake.savedPdfCopies[0].outputPath).toBe("C:/Docs/report-conflict-copy.pdf");
 
-    // Action 2: Keep Overlay rebinds the overlay hash and dismisses the conflict banner
+    // Action 2: Keep Overlay reloads the modified PDF, rebinds the overlay hash, and dismisses the conflict banner
     await user.click(screen.getByRole("button", { name: "Keep Overlay" }));
     await waitFor(() => {
-      expect(fake.savedPdfOverlays).toHaveLength(2);
+      expect(fake.keptPdfOverlays).toHaveLength(1);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 

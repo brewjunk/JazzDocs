@@ -41,22 +41,11 @@ pub struct PdfOverlayRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfOverlaySnapshot {
-    pub overlay_mode: bool,
     pub hash_mismatch: bool,
     pub source_sha256: String,
     pub saved_sha256: String,
-    #[serde(default)]
-    pub bookmarks: Vec<PdfBookmarkItem>,
-    #[serde(default)]
-    pub annotations: Vec<PdfAnnotation>,
-    #[serde(default)]
-    pub page_specs: Option<Vec<PdfPageSpec>>,
-    #[serde(default)]
-    pub text_edits: Vec<PdfTextEdit>,
-    #[serde(default)]
-    pub images: Vec<PdfImagePlacement>,
-    #[serde(default)]
-    pub form_fields: Vec<PdfFormFieldInfo>,
+    #[serde(flatten)]
+    pub data: PdfOverlayData,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,16 +59,10 @@ pub struct ExternalPdfChange {
 impl PdfOverlaySnapshot {
     pub fn from_record(record: &PdfOverlayRecord, current_sha256: &str) -> Self {
         Self {
-            overlay_mode: record.data.overlay_mode,
             hash_mismatch: record.source_sha256 != current_sha256,
             source_sha256: current_sha256.to_string(),
             saved_sha256: record.source_sha256.clone(),
-            bookmarks: record.data.bookmarks.clone(),
-            annotations: record.data.annotations.clone(),
-            page_specs: record.data.page_specs.clone(),
-            text_edits: record.data.text_edits.clone(),
-            images: record.data.images.clone(),
-            form_fields: record.data.form_fields.clone(),
+            data: record.data.clone(),
         }
     }
 }
