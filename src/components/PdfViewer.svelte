@@ -2173,7 +2173,7 @@
                           data-testid="subset-font-fallback-badge"
                           class="text-[10px] text-amber-700"
                         >
-                          Subset font — using {block.fallbackFont}
+                          Subset font (using {block.fallbackFont})
                         </span>
                       {/if}
                     </div>

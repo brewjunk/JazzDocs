@@ -541,7 +541,7 @@ fn shares_saved_markdown_document_directly_via_outlook_and_gmail() {
             channel: ShareChannel::Gmail,
             path: md_path.to_string_lossy().to_string(),
             file_name: "Q3 Review & Notes.md".to_string(),
-            hint: Some("Document copied — press Ctrl+V in Gmail to attach".to_string()),
+            hint: Some("Document copied. Press Ctrl+V in Gmail to attach.".to_string()),
         }
     );
     assert_eq!(adapter.clipboard_files(), vec![md_path.clone()]);
@@ -692,7 +692,7 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
             channel: ShareChannel::Gmail,
             path: pdf_path.to_string_lossy().to_string(),
             file_name: "contract.pdf".to_string(),
-            hint: Some("Document copied — press Ctrl+V in Gmail to attach".to_string()),
+            hint: Some("Document copied. Press Ctrl+V in Gmail to attach.".to_string()),
         }
     );
     assert_eq!(

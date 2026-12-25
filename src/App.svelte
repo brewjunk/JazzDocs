@@ -79,8 +79,22 @@
     reason: ShareBlockedReason;
     message: string;
   } | null>(null);
-  let shareToast = $state<{ message: string; path: string | null } | null>(null);
-  let shareToastTimer: ReturnType<typeof setTimeout> | null = null;
+  let shareDialog = $state<
+    | {
+        mode: "confirmGmail";
+        tabId: string;
+        fileName: string;
+        path: string;
+        kind: "markdown" | "pdf";
+      }
+    | {
+        mode: "pasteNotice";
+        fileName: string;
+        message: string;
+        path: string | null;
+      }
+    | null
+  >(null);
   let splitPaneOpen = $state(false);
   let bookmarksDrawerOpen = $state(false);
   let findBarMode = $state<FindBarMode>("closed");
@@ -653,17 +667,6 @@
     }
   }
 
-  function showShareToast(message: string, path: string | null = null) {
-    if (shareToastTimer !== null) {
-      clearTimeout(shareToastTimer);
-    }
-    shareToast = { message, path };
-    shareToastTimer = setTimeout(() => {
-      shareToast = null;
-      shareToastTimer = null;
-    }, 8000);
-  }
-
   async function handleRevealInExplorer(path: string) {
     try {
       await ipc.revealInExplorer(path);
@@ -680,17 +683,10 @@
     }
   }
 
-  async function handleShare(channel: ShareChannel) {
-    openMenu = null;
-    const tab = activeTab;
-    if (!tab) return;
-    if (tab.kind === "pdf" && (tab.session.locked || !tab.session.docId)) return;
-
-    if (tab.kind === "pdf") {
-      await pdfViewerRef?.commitPendingEdits();
-      if (!openTabs.some((t) => t.id === tab.id)) return;
-    }
-
+  async function executeShareRequest(
+    tab: OpenDocumentTab,
+    channel: ShareChannel,
+  ) {
     const request =
       tab.kind === "markdown"
         ? {
@@ -725,13 +721,61 @@
         if (shareBlockedPrompt?.tabId === tab.id) {
           shareBlockedPrompt = null;
         }
-        if (result.hint) {
-          showShareToast(result.hint, result.path);
+        if (result.hint && channel !== "gmail") {
+          shareDialog = {
+            mode: "pasteNotice",
+            fileName: result.fileName,
+            message: result.hint,
+            path: result.path,
+          };
         }
       }
     } catch (err) {
       errorMessage = formatError(err);
     }
+  }
+
+  async function handleConfirmGmailShare() {
+    const dialog = shareDialog;
+    if (!dialog || dialog.mode !== "confirmGmail") return;
+    shareDialog = null;
+    const tab = openTabs.find((t) => t.id === dialog.tabId);
+    if (!tab) return;
+    await executeShareRequest(tab, "gmail");
+  }
+
+  async function handleShare(channel: ShareChannel) {
+    openMenu = null;
+    const tab = activeTab;
+    if (!tab) return;
+    if (tab.kind === "pdf" && (tab.session.locked || !tab.session.docId)) return;
+
+    if (tab.kind === "pdf") {
+      await pdfViewerRef?.commitPendingEdits();
+      if (!openTabs.some((t) => t.id === tab.id)) return;
+    }
+
+    if (channel === "gmail") {
+      const path = tabPath(tab);
+      const isDirty =
+        tab.kind === "markdown"
+          ? tab.content !== tab.diskContent
+          : tab.session.isDirty;
+      const hasUnembedded =
+        tab.kind === "pdf" && tab.session.hasUnembeddedOverlay;
+      if (path && !isDirty && !hasUnembedded) {
+        shareDialog = {
+          mode: "confirmGmail",
+          tabId: tab.id,
+          fileName: tabTitle(tab),
+          path,
+          kind: tab.kind,
+        };
+        return;
+      }
+    }
+
+    await executeShareRequest(tab, channel);
   }
 
   async function handleShareBlockedAction() {
@@ -1102,6 +1146,10 @@
       return;
     }
     if (event.key === "Escape") {
+      if (shareDialog) {
+        shareDialog = null;
+        return;
+      }
       if (helpModalOpen) {
         helpModalOpen = false;
         return;
@@ -1403,10 +1451,6 @@
 
     return () => {
       disposed = true;
-      if (shareToastTimer !== null) {
-        clearTimeout(shareToastTimer);
-        shareToastTimer = null;
-      }
       unlistenDrop?.();
       unlistenOpenDocuments?.();
       unlistenExternal?.();
@@ -1646,8 +1690,8 @@
     >
       <span>
         {activePdfSession.overlayMode
-          ? "PDF Overlay mode active — saves stay non-destructive."
-          : "PDF Overlay active — source PDF is unmodified."}
+          ? "PDF Overlay mode active: saves stay non-destructive."
+          : "PDF Overlay active: source PDF is unmodified."}
       </span>
       <div class="flex shrink-0 items-center gap-2">
         <button
@@ -1685,7 +1729,7 @@
       class="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
     >
       <span>
-        Modifying <strong class="font-semibold">{activePdfCopyPrompt.session.title}</strong> — would you like to save and edit a copy first so Save won't overwrite the original?
+        Modifying <strong class="font-semibold">{activePdfCopyPrompt.session.title}</strong>. Would you like to save and edit a copy first so Save won't overwrite the original?
       </span>
       <div class="flex shrink-0 items-center gap-2">
         <button
@@ -1760,31 +1804,98 @@
     class="pointer-events-none fixed bottom-4 left-4 z-10 h-44 w-44 select-none object-contain grayscale opacity-[0.045] dark:opacity-[0.06]"
   />
 
-  {#if shareToast}
+  {#if shareDialog}
     <div
-      data-testid="share-toast"
-      role="status"
-      aria-live="polite"
-      class="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-zinc-200 bg-white/95 px-4 py-1.5 text-xs font-medium text-zinc-800 shadow-lg backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
+      role="presentation"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) shareDialog = null;
+      }}
     >
-      <span>{shareToast.message}</span>
-      {#if shareToast.path}
-        <button
-          type="button"
-          onclick={() => shareToast?.path && void handleRevealInExplorer(shareToast.path)}
-          class="rounded-full bg-zinc-900 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-        >
-          Show in Folder
-        </button>
-      {/if}
-      <button
-        type="button"
-        aria-label="Dismiss notification"
-        onclick={() => (shareToast = null)}
-        class="rounded-full px-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={shareDialog.mode === "confirmGmail"
+          ? "Attach File in Gmail"
+          : "Paste File into Your Email"}
+        tabindex="-1"
+        data-testid="share-dialog"
+        class="w-full max-w-md overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
       >
-        &#x2715;
-      </button>
+        <div class="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+          <h2 class="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+            {shareDialog.mode === "confirmGmail"
+              ? "Attach File in Gmail"
+              : "Paste File into Your Email"}
+          </h2>
+          <button
+            type="button"
+            aria-label="Dismiss Share Dialog"
+            onclick={() => (shareDialog = null)}
+            class="rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+          >
+            &#x2715;
+          </button>
+        </div>
+
+        <div class="space-y-3 px-5 py-4 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+          {#if shareDialog.mode === "confirmGmail"}
+            <p>
+              JazzDocs will copy <strong class="font-semibold text-zinc-900 dark:text-zinc-100">{shareDialog.fileName}</strong> to your clipboard and open Gmail Compose.
+            </p>
+            <div class="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+              Once Gmail opens, click in the email body and press <kbd class="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-700 dark:bg-zinc-900">Ctrl+V</kbd> to attach the file.
+            </div>
+          {:else}
+            <p>
+              <strong class="font-semibold text-zinc-900 dark:text-zinc-100">{shareDialog.fileName}</strong> has been copied to your clipboard.
+            </p>
+            <div class="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+              Click in your email compose window and press <kbd class="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-700 dark:bg-zinc-900">Ctrl+V</kbd> to attach the file.
+            </div>
+          {/if}
+        </div>
+
+        <div class="flex items-center justify-between gap-2 border-t border-zinc-200 px-5 py-3 text-xs dark:border-zinc-800">
+          <div>
+            {#if shareDialog.path}
+              <button
+                type="button"
+                onclick={() => shareDialog?.path && void handleRevealInExplorer(shareDialog.path)}
+                class="rounded-md border border-zinc-300 bg-white px-3 py-1.5 font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                Show in Folder
+              </button>
+            {/if}
+          </div>
+          <div class="flex items-center gap-2">
+            {#if shareDialog.mode === "confirmGmail"}
+              <button
+                type="button"
+                onclick={() => (shareDialog = null)}
+                class="rounded-md px-3 py-1.5 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onclick={() => void handleConfirmGmailShare()}
+                class="rounded-md bg-zinc-900 px-3.5 py-1.5 font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+              >
+                Copy &amp; Open Gmail
+              </button>
+            {:else}
+              <button
+                type="button"
+                onclick={() => (shareDialog = null)}
+                class="rounded-md bg-zinc-900 px-3.5 py-1.5 font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+              >
+                OK
+              </button>
+            {/if}
+          </div>
+        </div>
+      </div>
     </div>
   {/if}
 

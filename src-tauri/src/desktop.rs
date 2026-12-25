@@ -499,12 +499,12 @@ mod win {
         };
         if result <= 32 {
             return Ok(Some(
-                "Document copied to clipboard — open your mail app and press Ctrl+V to attach"
+                "Document copied to clipboard. Open your mail app and press Ctrl+V to attach."
                     .to_string(),
             ));
         }
         Ok(Some(
-            "Document copied — press Ctrl+V in your mail app to attach".to_string(),
+            "Document copied. Press Ctrl+V in your mail app to attach.".to_string(),
         ))
     }
 

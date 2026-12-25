@@ -42,7 +42,7 @@
         Version {version} · Windows · MIT License
       </p>
       <p class="mt-2.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-        Clean, fast PDF viewer &amp; editor alongside Markdown — built with Tauri, Rust, and Svelte.
+        Clean, fast PDF viewer &amp; editor alongside Markdown. Built with Tauri, Rust, and Svelte.
       </p>
     </div>
 

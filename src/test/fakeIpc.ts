@@ -1037,7 +1037,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
           fileName,
           hint:
             request.channel === "gmail"
-              ? "Document copied — press Ctrl+V in Gmail to attach"
+              ? "Document copied. Press Ctrl+V in Gmail to attach."
               : null,
         };
       }

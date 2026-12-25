@@ -221,6 +221,18 @@
             <span>Open…</span>
             <span class="text-zinc-400">Ctrl+O</span>
           </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={reopenLastSession}
+            onclick={onToggleReopenLastSession}
+            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Reopen Last Session on Startup</span>
+            <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+              {reopenLastSession ? "✓" : ""}
+            </span>
+          </button>
           <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
           <button
             type="button"
@@ -315,19 +327,6 @@
               <span class="text-zinc-400">Ctrl+W</span>
             </button>
           {/if}
-          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={reopenLastSession}
-            onclick={onToggleReopenLastSession}
-            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <span>Reopen Last Session on Startup</span>
-            <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
-              {reopenLastSession ? "✓" : ""}
-            </span>
-          </button>
         </div>
       {/if}
     </div>
@@ -616,48 +615,21 @@
         </div>
       {/if}
     </div>
-
-    <div class="mx-1 h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
-
-    <button
-      type="button"
-      role="switch"
-      aria-checked={autoSave}
-      aria-label="Auto-Save"
-      title={autoSave ? "Auto-Save is on" : "Auto-Save is off"}
-      onclick={onToggleAutoSave}
-      class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-    >
-      <span>Auto-Save</span>
-      <span
-        class={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
-          autoSave
-            ? "bg-emerald-500 dark:bg-emerald-500"
-            : "bg-zinc-300 dark:bg-zinc-700"
-        }`}
-      >
-        <span
-          class={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-transform ${
-            autoSave ? "translate-x-3" : "translate-x-0.5"
-          }`}
-        ></span>
-      </span>
-    </button>
   </nav>
 
   <div
     data-tauri-drag-region
-    class="flex h-full min-w-0 flex-1 items-end justify-center px-3 text-xs text-zinc-600 dark:text-zinc-400"
+    class="flex h-full min-w-0 flex-1 items-end justify-center overflow-hidden px-3 text-xs text-zinc-600 dark:text-zinc-400"
   >
     {#if tabs.length >= 1}
       <div
         role="tablist"
         aria-label="Open Documents"
-        class="flex h-full max-w-full items-end gap-1 overflow-x-auto pt-1.5"
+        class="flex h-full max-w-full items-end gap-1 overflow-hidden pt-1.5"
       >
         {#each tabs as tab (tab.id)}
           <div
-            class={`group relative flex h-8 max-w-52 shrink-0 items-center rounded-t-md border border-b-0 px-2 transition-colors ${
+            class={`group relative flex h-8 min-w-0 max-w-52 shrink items-center rounded-t-md border border-b-0 px-2 transition-colors ${
               tab.id === activeTabId
                 ? "-mb-px z-10 border-zinc-300 bg-white text-zinc-900 shadow-2xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 : "border-zinc-200/80 bg-zinc-200/55 text-zinc-600 hover:bg-zinc-200/90 dark:border-zinc-800 dark:bg-zinc-800/45 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
@@ -703,7 +675,32 @@
     {/if}
   </div>
 
-  <div class="flex items-center gap-1">
+  <div class="flex shrink-0 items-center gap-1">
+    <button
+      type="button"
+      role="switch"
+      aria-checked={autoSave}
+      aria-label="Auto-Save"
+      title={autoSave ? "Auto-Save is on" : "Auto-Save is off"}
+      onclick={onToggleAutoSave}
+      class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+    >
+      <span>Auto-Save</span>
+      <span
+        class={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+          autoSave
+            ? "bg-emerald-500 dark:bg-emerald-500"
+            : "bg-zinc-300 dark:bg-zinc-700"
+        }`}
+      >
+        <span
+          class={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-transform ${
+            autoSave ? "translate-x-3" : "translate-x-0.5"
+          }`}
+        ></span>
+      </span>
+    </button>
+    <div class="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
     <button
       type="button"
       onclick={onToggleTheme}

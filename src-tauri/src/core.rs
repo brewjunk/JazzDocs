@@ -394,7 +394,7 @@ impl AppCore {
                     channel: ShareChannel::Gmail,
                     path: raw_path.to_string(),
                     file_name,
-                    hint: Some("Document copied — press Ctrl+V in Gmail to attach".to_string()),
+                    hint: Some("Document copied. Press Ctrl+V in Gmail to attach.".to_string()),
                 })
             }
         }

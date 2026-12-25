@@ -27,7 +27,7 @@
           Quick Guide
         </h2>
         <p class="text-[11px] text-zinc-500 dark:text-zinc-400">
-          The short version — everything you need, nothing you don't.
+          The short version: everything you need, nothing you don't.
         </p>
       </div>
       <button
@@ -45,7 +45,7 @@
         <div class="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <h3 class="font-semibold text-zinc-900 dark:text-zinc-100">PDFs</h3>
           <p class="mt-1 leading-relaxed text-zinc-600 dark:text-zinc-400">
-            Highlight, annotate, edit text or pages, and manage bookmarks. On your first edit, JazzDocs offers to save a copy so your original stays untouched — or switch on <span class="font-medium text-zinc-800 dark:text-zinc-200">Overlay Mode</span> to keep edits local until you embed them.
+            Highlight, annotate, edit text or pages, and manage bookmarks. On your first edit, JazzDocs offers to save a copy so your original stays untouched, or switch on <span class="font-medium text-zinc-800 dark:text-zinc-200">Overlay Mode</span> to keep edits local until you embed them.
           </p>
         </div>
         <div class="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -109,7 +109,7 @@
         <ul class="mt-1.5 space-y-1 text-zinc-600 dark:text-zinc-400">
           <li>• Drag the right edge of the <span class="font-medium text-zinc-800 dark:text-zinc-200">Bookmarks &amp; Notes</span> drawer to resize it.</li>
           <li>• Flip the <span class="font-medium text-zinc-800 dark:text-zinc-200">Auto-Save</span> switch in the titlebar whenever you want changes saved automatically.</li>
-          <li>• Sharing via Gmail copies the file to your clipboard — just hit <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+V</kbd> in the compose window to attach.</li>
+          <li>• Sharing via Gmail copies the file to your clipboard. Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+V</kbd> in the compose window to attach.</li>
         </ul>
       </section>
     </div>
