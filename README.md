@@ -1,7 +1,6 @@
 # JazzDocs 
 Clean and simple
 PDF Viewer/Editor + MD Viewer/Editor
-Built in Rust & TypeScript.
 
 A minimalist Windows desktop app for viewing, annotating, and editing PDFs alongside writing Markdown. Built with Tauri, Rust, and Svelte.
 
