@@ -114,6 +114,7 @@ export interface FakeIpcOptions {
   initialUncleanExit?: boolean;
   initialSession?: SessionState;
   initialRecent?: RecentDocument[];
+  initialLaunchPaths?: string[];
   files?: Record<string, string>;
   pdfs?: Record<string, FakePdfFixture>;
   images?: Record<string, string>;
@@ -179,6 +180,7 @@ export interface FakeIpcController {
   lastSavePdfDefaultName: string | null;
   newWindowCalls: number;
   triggerFileDrop(paths: string[]): void;
+  triggerOpenDocuments(paths: string[]): void;
   triggerExternalChange(path: string, content: string): void;
   triggerExternalPdfChange(path: string, newSha256?: string): void;
   setNextOpenPath(path: string | null): void;
@@ -263,7 +265,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   let nextSavePath: string | null = options.nextSavePath ?? null;
   let nextSavePdfPath: string | null = options.nextSavePdfPath ?? null;
   const isSecondary = options.isSecondaryWindow ?? false;
+  let pendingLaunchPaths: string[] = [...(options.initialLaunchPaths ?? [])];
   const dropHandlers: Array<(paths: string[]) => void> = [];
+  const openDocumentHandlers: Array<(paths: string[]) => void> = [];
   const externalChangeHandlers: Array<(change: ExternalMarkdownChange) => void> = [];
   const externalPdfChangeHandlers: Array<(change: ExternalPdfChange) => void> = [];
   const themeChanges: Theme[] = [];
@@ -427,6 +431,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     windowActions,
     triggerFileDrop(paths: string[]) {
       for (const h of dropHandlers) h(paths);
+    },
+    triggerOpenDocuments(paths: string[]) {
+      for (const h of openDocumentHandlers) h(paths);
     },
     triggerExternalChange(path: string, content: string) {
       files[path] = content;
@@ -1170,6 +1177,18 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       return () => {
         const idx = dropHandlers.indexOf(handler);
         if (idx >= 0) dropHandlers.splice(idx, 1);
+      };
+    },
+    async takeLaunchPaths(): Promise<string[]> {
+      const drained = pendingLaunchPaths;
+      pendingLaunchPaths = [];
+      return drained;
+    },
+    async onOpenDocuments(handler: (paths: string[]) => void): Promise<() => void> {
+      openDocumentHandlers.push(handler);
+      return () => {
+        const idx = openDocumentHandlers.indexOf(handler);
+        if (idx >= 0) openDocumentHandlers.splice(idx, 1);
       };
     },
     async openNewWindow(): Promise<void> {

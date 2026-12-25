@@ -355,6 +355,8 @@ export interface JazzDocsIpc {
   pickSaveMarkdownPath(defaultFileName: string): Promise<string | null>;
   pickSavePdfPath(defaultFileName: string): Promise<string | null>;
   onFileDrop(handler: (paths: string[]) => void): Promise<() => void>;
+  takeLaunchPaths(): Promise<string[]>;
+  onOpenDocuments(handler: (paths: string[]) => void): Promise<() => void>;
   openNewWindow(): Promise<void>;
   isSecondaryWindow(): boolean;
   resolveAssetUrl(path: string): string;

@@ -988,3 +988,86 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     });
   });
 });
+
+describe("CLI Launch & Single-Instance Routing", () => {
+  it("opens initial CLI Document paths on startup in the primary window", async () => {
+    const fake = createFakeIpc({
+      initialLaunchPaths: ["C:/Docs/startup.md"],
+      files: {
+        "C:/Docs/startup.md": "# Launched from Explorer",
+      },
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+
+    const editor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+    await waitFor(() => {
+      expect(editor.querySelector("h1")).toHaveTextContent(
+        "Launched from Explorer",
+      );
+    });
+    expect(screen.getByText("startup.md")).toBeInTheDocument();
+  });
+
+  it("opens Documents routed from a second instance as new tabs without duplicating already-open tabs", async () => {
+    const fake = createFakeIpc({
+      initialLaunchPaths: ["C:/Docs/first.md"],
+      files: {
+        "C:/Docs/first.md": "# First Doc",
+      },
+      pdfs: {
+        "C:/Docs/second.pdf": {
+          pages: [{ text: "Second PDF content" }],
+        },
+      },
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    // Second instance sends a PDF Document path
+    fake.triggerOpenDocuments(["C:/Docs/second.pdf"]);
+
+    await screen.findByTestId("pdf-viewer-viewport");
+    const tabs = await screen.findAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toHaveTextContent("first.md");
+    expect(tabs[1]).toHaveTextContent("second.pdf");
+    expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+
+    // Re-routing first.md focuses the existing tab rather than opening a duplicate
+    fake.triggerOpenDocuments(["C:/Docs/first.md"]);
+    await waitFor(() => {
+      const updatedTabs = screen.getAllByRole("tab");
+      expect(updatedTabs).toHaveLength(2);
+      expect(updatedTabs[0]).toHaveAttribute("aria-selected", "true");
+    });
+  });
+
+  it("keeps File -> New Window independent and does not consume primary startup launch paths in secondary windows", async () => {
+    const fake = createFakeIpc({
+      isSecondaryWindow: true,
+      initialLaunchPaths: ["C:/Docs/primary-only.md"],
+      files: {
+        "C:/Docs/primary-only.md": "# Primary Only",
+      },
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // Secondary window stays on Start View and does not open primary-only launch paths
+    expect(await screen.findByRole("button", { name: "New Markdown" })).toBeInTheDocument();
+    expect(screen.queryByText("primary-only.md")).not.toBeInTheDocument();
+
+    // File -> New Window still opens a separate window cleanly
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /New Window/i }));
+    await waitFor(() => {
+      expect(fake.newWindowCalls).toBe(1);
+    });
+  });
+});

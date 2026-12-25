@@ -1,5 +1,6 @@
 pub mod core;
 pub mod desktop;
+pub mod launch;
 pub mod markdown_pdf;
 pub mod overlay;
 pub mod pdf;
@@ -14,8 +15,9 @@ use core::{
     RecentDocument, RecoverySnapshot, SessionState, ShareDocumentRequest, ShareDocumentResponse,
     Theme,
 };
+use launch::{InstanceWindowAdapter, LaunchRouter, WindowInfo};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -457,6 +459,43 @@ async fn share_document(
 }
 
 #[tauri::command]
+fn take_launch_paths(router: State<'_, Arc<LaunchRouter>>) -> Vec<String> {
+    router.take_pending_paths()
+}
+
+struct TauriWindowAdapter<'a>(&'a tauri::AppHandle);
+
+impl InstanceWindowAdapter for TauriWindowAdapter<'_> {
+    fn list_windows(&self) -> Vec<WindowInfo> {
+        let mut windows: Vec<WindowInfo> = self
+            .0
+            .webview_windows()
+            .into_iter()
+            .map(|(label, window)| WindowInfo {
+                label,
+                is_focused: window.is_focused().unwrap_or(false),
+            })
+            .collect();
+        windows.sort_by(|a, b| a.label.cmp(&b.label));
+        windows
+    }
+
+    fn focus_window(&self, label: &str) {
+        if let Some(window) = self.0.get_webview_window(label) {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+
+    fn emit_open_documents(&self, label: &str, paths: &[String]) {
+        if let Some(window) = self.0.get_webview_window(label) {
+            let _ = window.emit("open-documents", paths);
+        }
+    }
+}
+
+#[tauri::command]
 fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
@@ -473,9 +512,24 @@ fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let initial_args: Vec<String> = std::env::args().collect();
+    let initial_cwd = std::env::current_dir().ok();
+    let launch_router = Arc::new(LaunchRouter::new(&initial_args, initial_cwd.as_deref()));
+    let single_instance_router = Arc::clone(&launch_router);
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(move |app, argv, cwd| {
+            let cwd_path = if cwd.is_empty() {
+                None
+            } else {
+                Some(Path::new(&cwd))
+            };
+            let adapter = TauriWindowAdapter(app);
+            single_instance_router.handle_second_instance(&argv, cwd_path, &adapter);
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            app.manage(Arc::clone(&launch_router));
             let app_data_dir = app
                 .path()
                 .app_data_dir()
@@ -536,6 +590,7 @@ pub fn run() {
             export_markdown_to_pdf,
             print_markdown_document,
             share_document,
+            take_launch_paths,
             open_new_window,
         ])
         .build(tauri::generate_context!())

@@ -1926,6 +1926,7 @@
 
   onMount(() => {
     let unlistenDrop: (() => void) | null = null;
+    let unlistenOpenDocuments: (() => void) | null = null;
     let unlistenExternal: (() => void) | null = null;
     let unlistenExternalPdf: (() => void) | null = null;
     let disposed = false;
@@ -1943,6 +1944,23 @@
           unlisten();
         } else {
           unlistenDrop = unlisten;
+        }
+      });
+
+    void ipc
+      .onOpenDocuments((paths) => {
+        void (async () => {
+          for (const path of paths) {
+            if (disposed) return;
+            await openDocumentByPath(path);
+          }
+        })();
+      })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenOpenDocuments = unlisten;
         }
       });
 
@@ -1971,12 +1989,15 @@
       });
 
     void (async () => {
-      const [prefs, recent, recoverySnapshot] = await Promise.all([
+      const [prefs, recent, recoverySnapshot, launchPaths] = await Promise.all([
         ipc.getPreferences(),
         ipc.listRecentDocuments(),
         ipc.isSecondaryWindow()
           ? Promise.resolve(null)
           : ipc.beginRecoverySession(),
+        ipc.isSecondaryWindow()
+          ? Promise.resolve([])
+          : ipc.takeLaunchPaths(),
       ]);
       if (disposed) return;
       applyTheme(prefs.theme);
@@ -2081,6 +2102,11 @@
         }
       }
 
+      for (const path of launchPaths) {
+        if (disposed) return;
+        await openDocumentByPath(path);
+      }
+
       if (!disposed) {
         startupReady = true;
       }
@@ -2093,6 +2119,7 @@
         shareToastTimer = null;
       }
       unlistenDrop?.();
+      unlistenOpenDocuments?.();
       unlistenExternal?.();
       unlistenExternalPdf?.();
     };

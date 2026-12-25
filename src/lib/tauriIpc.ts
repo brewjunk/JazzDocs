@@ -280,6 +280,20 @@ export function createTauriIpc(): JazzDocsIpc {
       });
       return unlisten;
     },
+    takeLaunchPaths() {
+      return invoke<string[]>("take_launch_paths");
+    },
+    async onOpenDocuments(handler: (paths: string[]) => void) {
+      const unlisten = await getCurrentWindow().listen<string[]>(
+        "open-documents",
+        (event) => {
+          if (Array.isArray(event.payload) && event.payload.length > 0) {
+            handler(event.payload);
+          }
+        },
+      );
+      return unlisten;
+    },
     openNewWindow() {
       return invoke<void>("open_new_window");
     },

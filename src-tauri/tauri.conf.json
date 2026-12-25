@@ -33,10 +33,34 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "resources": [
-      "resources/pdfium.dll"
+    "targets": ["nsis", "msi"],
+    "publisher": "JazzDocs",
+    "shortDescription": "Minimalist Windows PDF & Markdown Viewer/Editor",
+    "resources": {
+      "resources/pdfium.dll": "pdfium.dll"
+    },
+    "fileAssociations": [
+      {
+        "ext": ["pdf"],
+        "name": "PDF Document",
+        "description": "PDF Document",
+        "mimeType": "application/pdf",
+        "role": "Editor"
+      },
+      {
+        "ext": ["md", "markdown"],
+        "name": "Markdown Document",
+        "description": "Markdown Document",
+        "mimeType": "text/markdown",
+        "role": "Editor"
+      }
     ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
