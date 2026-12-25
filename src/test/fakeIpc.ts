@@ -23,6 +23,8 @@ import type {
   RecoverySnapshot,
   RenderedPdfPage,
   SessionState,
+  ShareDocumentRequest,
+  ShareDocumentResponse,
   Theme,
 } from "../lib/ipc";
 import { cloneAnnotations } from "../lib/pdfAnnotations";
@@ -135,6 +137,11 @@ export interface FakeMarkdownPrintCall {
   title: string;
 }
 
+export interface FakeShareCall {
+  request: ShareDocumentRequest;
+  response: ShareDocumentResponse;
+}
+
 export interface FakePdfRenderCall {
   docId: string;
   pageIndex: number;
@@ -168,6 +175,7 @@ export interface FakeIpcController {
   printedPdfDocIds: string[];
   exportedMarkdownPdfs: FakeMarkdownPdfExportCall[];
   printedMarkdownDocuments: FakeMarkdownPrintCall[];
+  sharedDocuments: FakeShareCall[];
   lastSavePdfDefaultName: string | null;
   newWindowCalls: number;
   triggerFileDrop(paths: string[]): void;
@@ -310,6 +318,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const printedPdfDocIds: string[] = [];
   const exportedMarkdownPdfs: FakeMarkdownPdfExportCall[] = [];
   const printedMarkdownDocuments: FakeMarkdownPrintCall[] = [];
+  const sharedDocuments: FakeShareCall[] = [];
   const windowActions: Array<"minimize" | "toggleMaximize" | "close"> = [];
 
   let nextPdfId = 1;
@@ -412,6 +421,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     printedPdfDocIds,
     exportedMarkdownPdfs,
     printedMarkdownDocuments,
+    sharedDocuments,
     lastSavePdfDefaultName: null,
     newWindowCalls: 0,
     windowActions,
@@ -1093,6 +1103,51 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       title: string,
     ): Promise<void> {
       printedMarkdownDocuments.push({ content, sourcePath, title });
+    },
+    async shareDocument(
+      request: ShareDocumentRequest,
+    ): Promise<ShareDocumentResponse> {
+      let response: ShareDocumentResponse;
+      const trimmedPath = request.path?.trim() ?? "";
+      if (!trimmedPath) {
+        response = {
+          status: "blocked",
+          reason: "untitled",
+          message: "Save this Document before sharing.",
+        };
+      } else if (
+        request.kind === "pdf" &&
+        (request.hasUnembeddedOverlay || pdfOverlays.has(trimmedPath))
+      ) {
+        response = {
+          status: "blocked",
+          reason: "unembeddedPdfOverlay",
+          message: "Embed your PDF Overlay into the PDF Document before sharing.",
+        };
+      } else if (request.hasUnsavedChanges) {
+        response = {
+          status: "blocked",
+          reason: "unsavedChanges",
+          message: "Save your changes before sharing.",
+        };
+      } else {
+        const fileName = titleFromPath(trimmedPath);
+        response = {
+          status: "shared",
+          channel: request.channel,
+          path: trimmedPath,
+          fileName,
+          hint:
+            request.channel === "gmail"
+              ? "File copied — press Ctrl+V in Gmail to attach"
+              : null,
+        };
+      }
+      sharedDocuments.push({
+        request: { ...request },
+        response,
+      });
+      return response;
     },
     async pickOpenDocumentPath(): Promise<string | null> {
       return nextOpenPath;

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/svelte";
+import { render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
@@ -809,5 +809,182 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     });
     expect(secondaryFake.cleanShutdowns).toBe(0);
     secondary.unmount();
+  });
+});
+
+describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
+  it("disables Share actions on Start View and shares a saved Markdown Document via Outlook and Gmail with a non-blocking paste hint", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/brief.md": "# Project Brief\n\nReady to send.",
+      },
+      nextOpenPath: "C:/Docs/brief.md",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // No open Document: Share menu items are disabled
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    expect(
+      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("menuitem", { name: /Email via Gmail/i }),
+    ).toBeDisabled();
+
+    // Open saved Markdown Document
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    // Share -> Email via Outlook / Default Mail
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+    );
+
+    await waitFor(() => {
+      expect(fake.sharedDocuments).toHaveLength(1);
+    });
+    expect(fake.sharedDocuments[0].request).toEqual({
+      channel: "outlook",
+      kind: "markdown",
+      path: "C:/Docs/brief.md",
+      hasUnsavedChanges: false,
+      hasUnembeddedOverlay: false,
+    });
+    expect(fake.sharedDocuments[0].response.status).toBe("shared");
+    expect(screen.queryByTestId("share-toast")).not.toBeInTheDocument();
+
+    // Share -> Email via Gmail shows non-blocking Ctrl+V hint
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Email via Gmail/i }),
+    );
+
+    await waitFor(() => {
+      expect(fake.sharedDocuments).toHaveLength(2);
+    });
+    expect(fake.sharedDocuments[1].request.channel).toBe("gmail");
+    expect(fake.sharedDocuments[1].request.path).toBe("C:/Docs/brief.md");
+    const toast = await screen.findByTestId("share-toast");
+    expect(toast).toHaveTextContent(
+      "File copied — press Ctrl+V in Gmail to attach",
+    );
+  });
+
+  it("blocks sharing untitled and dirty Markdown Documents, prompting the user to save first", async () => {
+    const fake = createFakeIpc({
+      nextSavePath: "C:/Docs/saved-draft.md",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "New Markdown" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    // Attempt to share untitled Document
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+    );
+
+    const promptBanner = await screen.findByTestId("share-blocked-banner");
+    expect(promptBanner).toHaveTextContent(/save/i);
+    expect(fake.sharedDocuments[0].response.status).toBe("blocked");
+
+    // Save from the prompt banner
+    await user.click(within(promptBanner).getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/saved-draft.md"]).toBeDefined();
+    });
+    expect(screen.queryByTestId("share-blocked-banner")).not.toBeInTheDocument();
+
+    // Make the saved Document dirty and try Gmail share
+    await editViaSplitPane(user, "# Updated Draft");
+
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Email via Gmail/i }),
+    );
+
+    const dirtyBanner = await screen.findByTestId("share-blocked-banner");
+    expect(dirtyBanner).toHaveTextContent(/save/i);
+    expect(screen.queryByTestId("share-toast")).not.toBeInTheDocument();
+
+    // Save from the prompt banner, then Gmail share succeeds
+    await user.click(within(dirtyBanner).getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/saved-draft.md"]).toContain("# Updated Draft");
+    });
+
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Email via Gmail/i }),
+    );
+    await screen.findByTestId("share-toast");
+    expect(fake.sharedDocuments.at(-1)?.response.status).toBe("shared");
+  });
+
+  it("blocks sharing a PDF Document with an un-embedded PDF Overlay and allows sharing after embedding", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/spec.pdf": {
+          pages: [{ text: "Page 1 content" }],
+        },
+      },
+      nextOpenPath: "C:/Docs/spec.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    // Save a PDF Overlay (non-destructive)
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Save to PDF Overlay/i }),
+    );
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays).toHaveLength(1);
+    });
+
+    // Attempt to share while PDF Overlay is un-embedded
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+    );
+
+    const promptBanner = await screen.findByTestId("share-blocked-banner");
+    expect(promptBanner).toHaveTextContent(/embed/i);
+    expect(fake.sharedDocuments[0].response.status).toBe("blocked");
+
+    // Click Embed into PDF in the prompt banner
+    await user.click(
+      within(promptBanner).getByRole("button", { name: /Embed into PDF/i }),
+    );
+    await waitFor(() => {
+      expect(fake.embeddedPdfOverlays).toHaveLength(1);
+    });
+    expect(screen.queryByTestId("share-blocked-banner")).not.toBeInTheDocument();
+
+    // Sharing now succeeds
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+    );
+    await waitFor(() => {
+      expect(fake.sharedDocuments).toHaveLength(2);
+    });
+    expect(fake.sharedDocuments[1].response).toEqual({
+      status: "shared",
+      channel: "outlook",
+      path: "C:/Docs/spec.pdf",
+      fileName: "spec.pdf",
+      hint: null,
+    });
   });
 });

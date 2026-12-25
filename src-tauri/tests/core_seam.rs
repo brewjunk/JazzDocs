@@ -1,8 +1,12 @@
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem,
-    PdfNormalizedRect, PdfOverlayData, RecoverySnapshot, RecoveryTab, SessionState, Theme,
+    PdfNormalizedRect, PdfOverlayData, RecoverySnapshot, RecoveryTab, SessionState,
+    ShareBlockedReason, ShareChannel, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
+use jazzdocs_lib::desktop::DesktopAdapter;
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 #[test]
@@ -419,4 +423,281 @@ fn clearing_recovery_cache_prevents_restoring_discarded_snapshot_on_later_crash(
             .expect("begin after clear + crash")
             .is_none()
     );
+}
+
+#[derive(Default)]
+struct RecordingDesktopAdapter {
+    printed_paths: Mutex<Vec<PathBuf>>,
+    default_mail_shares: Mutex<Vec<(PathBuf, String)>>,
+    clipboard_files: Mutex<Vec<PathBuf>>,
+    opened_urls: Mutex<Vec<String>>,
+}
+
+impl RecordingDesktopAdapter {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn default_mail_shares(&self) -> Vec<(PathBuf, String)> {
+        self.default_mail_shares.lock().expect("lock").clone()
+    }
+
+    fn clipboard_files(&self) -> Vec<PathBuf> {
+        self.clipboard_files.lock().expect("lock").clone()
+    }
+
+    fn opened_urls(&self) -> Vec<String> {
+        self.opened_urls.lock().expect("lock").clone()
+    }
+}
+
+impl DesktopAdapter for RecordingDesktopAdapter {
+    fn print_document(&self, path: &Path) -> Result<(), CoreError> {
+        self.printed_paths
+            .lock()
+            .expect("lock")
+            .push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<(), CoreError> {
+        self.default_mail_shares
+            .lock()
+            .expect("lock")
+            .push((path.to_path_buf(), subject.to_string()));
+        Ok(())
+    }
+
+    fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError> {
+        self.clipboard_files
+            .lock()
+            .expect("lock")
+            .push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError> {
+        self.opened_urls
+            .lock()
+            .expect("lock")
+            .push(url.to_string());
+        Ok(())
+    }
+}
+
+#[test]
+fn shares_saved_markdown_document_directly_via_outlook_and_gmail() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let adapter = Arc::new(RecordingDesktopAdapter::new());
+    let core = AppCore::with_desktop_adapter(data_dir.path().to_path_buf(), adapter.clone())
+        .expect("init core");
+
+    let md_path = docs_dir.path().join("Q3 Review & Notes.md");
+    core.save_markdown_document(&md_path, "# Q3 Review\n\nAll good.")
+        .expect("save markdown");
+
+    let outlook_res = core
+        .share_document(ShareDocumentRequest {
+            channel: ShareChannel::Outlook,
+            kind: DocumentKind::Markdown,
+            path: Some(md_path.to_string_lossy().to_string()),
+            has_unsaved_changes: false,
+            has_unembedded_overlay: false,
+        })
+        .expect("share via outlook");
+
+    assert_eq!(
+        outlook_res,
+        ShareDocumentResponse::Shared {
+            channel: ShareChannel::Outlook,
+            path: md_path.to_string_lossy().to_string(),
+            file_name: "Q3 Review & Notes.md".to_string(),
+            hint: None,
+        }
+    );
+    assert_eq!(
+        adapter.default_mail_shares(),
+        vec![(md_path.clone(), "Q3 Review & Notes.md".to_string())]
+    );
+
+    let gmail_res = core
+        .share_document(ShareDocumentRequest {
+            channel: ShareChannel::Gmail,
+            kind: DocumentKind::Markdown,
+            path: Some(md_path.to_string_lossy().to_string()),
+            has_unsaved_changes: false,
+            has_unembedded_overlay: false,
+        })
+        .expect("share via gmail");
+
+    assert_eq!(
+        gmail_res,
+        ShareDocumentResponse::Shared {
+            channel: ShareChannel::Gmail,
+            path: md_path.to_string_lossy().to_string(),
+            file_name: "Q3 Review & Notes.md".to_string(),
+            hint: Some("File copied — press Ctrl+V in Gmail to attach".to_string()),
+        }
+    );
+    assert_eq!(adapter.clipboard_files(), vec![md_path.clone()]);
+    assert_eq!(
+        adapter.opened_urls(),
+        vec!["https://mail.google.com/mail/?view=cm&fs=1&su=Q3%20Review%20%26%20Notes.md".to_string()]
+    );
+}
+
+#[test]
+fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_after_embed() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let adapter = Arc::new(RecordingDesktopAdapter::new());
+    let core = AppCore::with_desktop_adapter(data_dir.path().to_path_buf(), adapter.clone())
+        .expect("init core");
+
+    // 1. Untitled Document is blocked without spawning apps or creating temp files
+    let untitled = core
+        .share_document(ShareDocumentRequest {
+            channel: ShareChannel::Outlook,
+            kind: DocumentKind::Markdown,
+            path: None,
+            has_unsaved_changes: true,
+            has_unembedded_overlay: false,
+        })
+        .expect("share untitled");
+    assert!(matches!(
+        untitled,
+        ShareDocumentResponse::Blocked {
+            reason: ShareBlockedReason::Untitled,
+            ..
+        }
+    ));
+
+    // 2. Dirty Markdown Document is blocked
+    let md_path = docs_dir.path().join("draft.md");
+    core.save_markdown_document(&md_path, "# Saved")
+        .expect("save md");
+    let dirty_md = core
+        .share_document(ShareDocumentRequest {
+            channel: ShareChannel::Gmail,
+            kind: DocumentKind::Markdown,
+            path: Some(md_path.to_string_lossy().to_string()),
+            has_unsaved_changes: true,
+            has_unembedded_overlay: false,
+        })
+        .expect("share dirty md");
+    assert!(matches!(
+        dirty_md,
+        ShareDocumentResponse::Blocked {
+            reason: ShareBlockedReason::UnsavedChanges,
+            ..
+        }
+    ));
+
+    // 3. PDF Document with un-embedded PDF Overlay on disk is blocked
+    let pdf_path = docs_dir.path().join("contract.pdf");
+    core.export_markdown_to_pdf("# Contract\n\nTerms.", None, &pdf_path)
+        .expect("create pdf");
+    let doc = match core.open_pdf_document(&pdf_path, None).expect("open pdf") {
+        jazzdocs_lib::core::OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let overlay_data = PdfOverlayData {
+        overlay_mode: true,
+        bookmarks: vec![PdfBookmarkItem {
+            id: "bm-1".to_string(),
+            title: "Section 1".to_string(),
+            page_index: Some(0),
+            y_pt: None,
+            children: vec![],
+        }],
+        annotations: vec![],
+        page_specs: None,
+        text_edits: vec![],
+        images: vec![],
+        form_fields: vec![],
+    };
+    core.save_pdf_overlay(&doc.doc_id, overlay_data.clone())
+        .expect("save pdf overlay");
+
+    // Even when caller passes has_unembedded_overlay: false, AppCore checks the overlay store on disk
+    let unembedded = core
+        .share_document(ShareDocumentRequest {
+            channel: ShareChannel::Outlook,
+            kind: DocumentKind::Pdf,
+            path: Some(pdf_path.to_string_lossy().to_string()),
+            has_unsaved_changes: false,
+            has_unembedded_overlay: false,
+        })
+        .expect("share unembedded pdf");
+    assert!(matches!(
+        unembedded,
+        ShareDocumentResponse::Blocked {
+            reason: ShareBlockedReason::UnembeddedPdfOverlay,
+            ..
+        }
+    ));
+
+    // Confirm no external apps were called and no temp files were created in docs_dir
+    assert!(adapter.default_mail_shares().is_empty());
+    assert!(adapter.clipboard_files().is_empty());
+    assert!(adapter.opened_urls().is_empty());
+    let dir_entries: Vec<_> = fs::read_dir(docs_dir.path())
+        .expect("read docs dir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(dir_entries.len(), 2, "no hidden temp files should be created");
+
+    // 4. After embedding the PDF Overlay, sharing the PDF succeeds via Outlook and Gmail
+    core.embed_pdf_overlay(&doc.doc_id, overlay_data)
+        .expect("embed pdf overlay");
+
+    let shared_outlook = core
+        .share_document(ShareDocumentRequest {
+            channel: ShareChannel::Outlook,
+            kind: DocumentKind::Pdf,
+            path: Some(pdf_path.to_string_lossy().to_string()),
+            has_unsaved_changes: false,
+            has_unembedded_overlay: false,
+        })
+        .expect("share embedded pdf via outlook");
+    assert_eq!(
+        shared_outlook,
+        ShareDocumentResponse::Shared {
+            channel: ShareChannel::Outlook,
+            path: pdf_path.to_string_lossy().to_string(),
+            file_name: "contract.pdf".to_string(),
+            hint: None,
+        }
+    );
+
+    let shared_gmail = core
+        .share_document(ShareDocumentRequest {
+            channel: ShareChannel::Gmail,
+            kind: DocumentKind::Pdf,
+            path: Some(pdf_path.to_string_lossy().to_string()),
+            has_unsaved_changes: false,
+            has_unembedded_overlay: false,
+        })
+        .expect("share embedded pdf via gmail");
+    assert_eq!(
+        shared_gmail,
+        ShareDocumentResponse::Shared {
+            channel: ShareChannel::Gmail,
+            path: pdf_path.to_string_lossy().to_string(),
+            file_name: "contract.pdf".to_string(),
+            hint: Some("File copied — press Ctrl+V in Gmail to attach".to_string()),
+        }
+    );
+    assert_eq!(
+        adapter.default_mail_shares(),
+        vec![(pdf_path.clone(), "contract.pdf".to_string())]
+    );
+    assert_eq!(adapter.clipboard_files(), vec![pdf_path.clone()]);
+    assert_eq!(
+        adapter.opened_urls(),
+        vec!["https://mail.google.com/mail/?view=cm&fs=1&su=contract.pdf".to_string()]
+    );
+
+    core.close_pdf_document(&doc.doc_id);
 }

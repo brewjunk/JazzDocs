@@ -11,7 +11,8 @@ use core::{
     AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfAnnotation, PdfBookmarkItem,
     PdfDocumentInfo, PdfFormFieldInfo, PdfImagePlacement, PdfOverlayData, PdfOverlaySnapshot,
     PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan,
-    RecentDocument, RecoverySnapshot, SessionState, Theme,
+    RecentDocument, RecoverySnapshot, SessionState, ShareDocumentRequest, ShareDocumentResponse,
+    Theme,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -445,6 +446,17 @@ async fn print_markdown_document(
 }
 
 #[tauri::command]
+async fn share_document(
+    core: State<'_, Arc<AppCore>>,
+    request: ShareDocumentRequest,
+) -> Result<ShareDocumentResponse, String> {
+    run_blocking_core(core, "Document share", move |core| {
+        core.share_document(request).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
@@ -523,6 +535,7 @@ pub fn run() {
             print_pdf_document,
             export_markdown_to_pdf,
             print_markdown_document,
+            share_document,
             open_new_window,
         ])
         .build(tauri::generate_context!())

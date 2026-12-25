@@ -40,6 +40,35 @@ export interface SessionState {
 
 export type DocumentKind = "markdown" | "pdf";
 
+export type ShareChannel = "outlook" | "gmail";
+
+export type ShareBlockedReason =
+  | "untitled"
+  | "unsavedChanges"
+  | "unembeddedPdfOverlay";
+
+export interface ShareDocumentRequest {
+  channel: ShareChannel;
+  kind: DocumentKind;
+  path: string | null;
+  hasUnsavedChanges: boolean;
+  hasUnembeddedOverlay: boolean;
+}
+
+export type ShareDocumentResponse =
+  | {
+      status: "shared";
+      channel: ShareChannel;
+      path: string;
+      fileName: string;
+      hint: string | null;
+    }
+  | {
+      status: "blocked";
+      reason: ShareBlockedReason;
+      message: string;
+    };
+
 export interface RecentDocument {
   path: string;
   title: string;
@@ -319,6 +348,7 @@ export interface JazzDocsIpc {
     sourcePath: string | null,
     title: string,
   ): Promise<void>;
+  shareDocument(request: ShareDocumentRequest): Promise<ShareDocumentResponse>;
   pickOpenDocumentPath(): Promise<string | null>;
   pickOpenPdfPath(): Promise<string | null>;
   pickOpenImagePath(): Promise<string | null>;

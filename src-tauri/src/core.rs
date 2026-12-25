@@ -91,6 +91,47 @@ pub struct ExternalMarkdownChange {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShareChannel {
+    Outlook,
+    Gmail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShareBlockedReason {
+    Untitled,
+    UnsavedChanges,
+    UnembeddedPdfOverlay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareDocumentRequest {
+    pub channel: ShareChannel,
+    pub kind: DocumentKind,
+    pub path: Option<String>,
+    pub has_unsaved_changes: bool,
+    pub has_unembedded_overlay: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum ShareDocumentResponse {
+    Shared {
+        channel: ShareChannel,
+        path: String,
+        #[serde(rename = "fileName")]
+        file_name: String,
+        hint: Option<String>,
+    },
+    Blocked {
+        reason: ShareBlockedReason,
+        message: String,
+    },
+}
+
 #[derive(Debug, Clone)]
 struct WatchedMarkdown {
     path: PathBuf,
@@ -652,6 +693,83 @@ impl AppCore {
         self.desktop_adapter.print_document(&path)
     }
 
+    pub fn share_document(
+        &self,
+        request: ShareDocumentRequest,
+    ) -> Result<ShareDocumentResponse, CoreError> {
+        let Some(raw_path) = request
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(ShareDocumentResponse::Blocked {
+                reason: ShareBlockedReason::Untitled,
+                message: "Save this Document before sharing.".to_string(),
+            });
+        };
+
+        let path = PathBuf::from(raw_path);
+        match request.kind {
+            DocumentKind::Markdown => ensure_markdown_extension(&path)?,
+            DocumentKind::Pdf => ensure_pdf_extension(&path)?,
+        }
+
+        if request.kind == DocumentKind::Pdf {
+            let has_disk_overlay = overlay::read_overlay(&self.app_data_dir, &path)?.is_some();
+            if request.has_unembedded_overlay || has_disk_overlay {
+                return Ok(ShareDocumentResponse::Blocked {
+                    reason: ShareBlockedReason::UnembeddedPdfOverlay,
+                    message: "Embed your PDF Overlay into the PDF Document before sharing."
+                        .to_string(),
+                });
+            }
+        }
+
+        if request.has_unsaved_changes {
+            return Ok(ShareDocumentResponse::Blocked {
+                reason: ShareBlockedReason::UnsavedChanges,
+                message: "Save your changes before sharing.".to_string(),
+            });
+        }
+
+        if !path.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Document not found for sharing: {}", path.display()),
+            )
+            .into());
+        }
+
+        let file_name = document_title(&path);
+        match request.channel {
+            ShareChannel::Outlook => {
+                self.desktop_adapter
+                    .share_via_default_mail(&path, &file_name)?;
+                Ok(ShareDocumentResponse::Shared {
+                    channel: ShareChannel::Outlook,
+                    path: raw_path.to_string(),
+                    file_name,
+                    hint: None,
+                })
+            }
+            ShareChannel::Gmail => {
+                self.desktop_adapter.copy_file_to_clipboard(&path)?;
+                let gmail_url = format!(
+                    "https://mail.google.com/mail/?view=cm&fs=1&su={}",
+                    percent_encode_query_component(&file_name)
+                );
+                self.desktop_adapter.open_url_in_browser(&gmail_url)?;
+                Ok(ShareDocumentResponse::Shared {
+                    channel: ShareChannel::Gmail,
+                    path: raw_path.to_string(),
+                    file_name,
+                    hint: Some("File copied — press Ctrl+V in Gmail to attach".to_string()),
+                })
+            }
+        }
+    }
+
     pub fn export_markdown_to_pdf(
         &self,
         content: &str,
@@ -837,6 +955,21 @@ fn document_title(path: &Path) -> String {
         .and_then(|n| n.to_str())
         .map(|s| s.to_string())
         .unwrap_or_else(|| "Untitled.md".to_string())
+}
+
+fn percent_encode_query_component(input: &str) -> String {
+    let mut encoded = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let is_unreserved = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            encoded.push(*byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 fn paths_equal(a: &str, b: &str) -> bool {

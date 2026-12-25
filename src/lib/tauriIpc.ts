@@ -27,6 +27,8 @@ import type {
   RecoverySnapshot,
   RenderedPdfPage,
   SessionState,
+  ShareDocumentRequest,
+  ShareDocumentResponse,
   Theme,
 } from "./ipc";
 
@@ -222,6 +224,9 @@ export function createTauriIpc(): JazzDocsIpc {
         sourcePath,
         title,
       });
+    },
+    shareDocument(request: ShareDocumentRequest) {
+      return invoke<ShareDocumentResponse>("share_document", { request });
     },
     async pickOpenDocumentPath() {
       const selected = await open({

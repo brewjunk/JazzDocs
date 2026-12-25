@@ -26,6 +26,7 @@
     canEditPdf: boolean;
     canUndoRedo: boolean;
     canPrint: boolean;
+    canShare: boolean;
     tabs: TitlebarTab[];
     activeTabId: string | null;
     openMenu: MenuId;
@@ -41,6 +42,8 @@
     onSaveAs: () => void;
     onSaveAsPdf: () => void;
     onPrint: () => void;
+    onShareOutlook: () => void;
+    onShareGmail: () => void;
     onCloseDocument: () => void;
     onToggleAutoSave: () => void;
     onToggleReopenLastSession: () => void;
@@ -80,6 +83,7 @@
     canEditPdf,
     canUndoRedo,
     canPrint,
+    canShare,
     tabs,
     activeTabId,
     openMenu,
@@ -95,6 +99,8 @@
     onSaveAs,
     onSaveAsPdf,
     onPrint,
+    onShareOutlook,
+    onShareGmail,
     onCloseDocument,
     onToggleAutoSave,
     onToggleReopenLastSession,
@@ -492,11 +498,26 @@
       {#if openMenu === "share"}
         <div
           role="menu"
-          class="absolute left-0 top-full mt-1 w-48 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+          class="absolute left-0 top-full mt-1 w-60 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
-          <div class="px-3 py-1.5 text-xs text-zinc-400 dark:text-zinc-500">
-            Email sharing coming soon
-          </div>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canShare}
+            onclick={onShareOutlook}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Email via Outlook / Default Mail</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canShare}
+            onclick={onShareGmail}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Email via Gmail</span>
+          </button>
         </div>
       {/if}
     </div>

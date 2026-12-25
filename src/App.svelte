@@ -21,6 +21,8 @@
     RecentDocument,
     RecoverySnapshot,
     RecoveryTab,
+    ShareBlockedReason,
+    ShareChannel,
     Theme,
   } from "./lib/ipc";
   import {
@@ -135,6 +137,13 @@
   let activeTabId = $state<string | null>(null);
   let openMenu = $state<MenuId>(null);
   let errorMessage = $state<string | null>(null);
+  let shareBlockedPrompt = $state<{
+    tabId: string;
+    reason: ShareBlockedReason;
+    message: string;
+  } | null>(null);
+  let shareToastMessage = $state<string | null>(null);
+  let shareToastTimer: ReturnType<typeof setTimeout> | null = null;
   let splitPaneOpen = $state(false);
   let bookmarksDrawerOpen = $state(false);
   let findBarMode = $state<FindBarMode>("closed");
@@ -215,6 +224,47 @@
     activeMarkdownTab !== null ||
       (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
   );
+
+  const canShareActive = $derived(
+    activeMarkdownTab !== null ||
+      (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
+  );
+
+  const activeShareBlockedPrompt = $derived.by(() => {
+    if (
+      !shareBlockedPrompt ||
+      !activeTab ||
+      shareBlockedPrompt.tabId !== activeTab.id
+    ) {
+      return null;
+    }
+    if (activeTab.kind === "markdown") {
+      if (shareBlockedPrompt.reason === "untitled" && activeTab.path !== null) {
+        return null;
+      }
+      if (
+        shareBlockedPrompt.reason === "unsavedChanges" &&
+        activeTab.content === activeTab.diskContent
+      ) {
+        return null;
+      }
+    } else {
+      if (
+        shareBlockedPrompt.reason === "unembeddedPdfOverlay" &&
+        !activeTab.hasOverlay &&
+        !(activeTab.overlayMode && isPdfTabDirty(activeTab))
+      ) {
+        return null;
+      }
+      if (
+        shareBlockedPrompt.reason === "unsavedChanges" &&
+        !isPdfTabDirty(activeTab)
+      ) {
+        return null;
+      }
+    }
+    return shareBlockedPrompt;
+  });
 
   const titlebarTabs = $derived<TitlebarTab[]>(
     openTabs.map((t) => ({
@@ -1215,6 +1265,78 @@
     }
   }
 
+  function showShareToast(message: string) {
+    if (shareToastTimer !== null) {
+      clearTimeout(shareToastTimer);
+    }
+    shareToastMessage = message;
+    shareToastTimer = setTimeout(() => {
+      shareToastMessage = null;
+      shareToastTimer = null;
+    }, 5000);
+  }
+
+  async function handleShare(channel: ShareChannel) {
+    openMenu = null;
+    const tab = activeTab;
+    if (!tab) return;
+    if (tab.kind === "pdf" && (tab.locked || !tab.docId)) return;
+
+    if (tab.kind === "pdf") {
+      await pdfViewerRef?.commitPendingEdits();
+    }
+
+    const request =
+      tab.kind === "markdown"
+        ? {
+            channel,
+            kind: "markdown" as const,
+            path: tab.path,
+            hasUnsavedChanges: tab.content !== tab.diskContent,
+            hasUnembeddedOverlay: false,
+          }
+        : {
+            channel,
+            kind: "pdf" as const,
+            path: tab.path,
+            hasUnsavedChanges: isPdfTabDirty(tab),
+            hasUnembeddedOverlay:
+              tab.hasOverlay || (tab.overlayMode && isPdfTabDirty(tab)),
+          };
+
+    try {
+      errorMessage = null;
+      const result = await ipc.shareDocument(request);
+      if (!openTabs.some((t) => t.id === tab.id)) return;
+      if (result.status === "blocked") {
+        shareBlockedPrompt = {
+          tabId: tab.id,
+          reason: result.reason,
+          message: result.message,
+        };
+      } else {
+        if (shareBlockedPrompt?.tabId === tab.id) {
+          shareBlockedPrompt = null;
+        }
+        if (result.hint) {
+          showShareToast(result.hint);
+        }
+      }
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
+  async function handleShareBlockedAction() {
+    const prompt = activeShareBlockedPrompt;
+    if (!prompt) return;
+    if (prompt.reason === "unembeddedPdfOverlay") {
+      await handleEmbedPdfOverlay();
+    } else {
+      await handleSave();
+    }
+  }
+
   function handleSelectTab(id: string) {
     openMenu = null;
     activeTabId = id;
@@ -1963,6 +2085,10 @@
 
     return () => {
       disposed = true;
+      if (shareToastTimer !== null) {
+        clearTimeout(shareToastTimer);
+        shareToastTimer = null;
+      }
       unlistenDrop?.();
       unlistenExternal?.();
       unlistenExternalPdf?.();
@@ -1996,6 +2122,7 @@
     {canEditPdf}
     {canUndoRedo}
     canPrint={canPrintActive}
+    canShare={canShareActive}
     tabs={titlebarTabs}
     {activeTabId}
     {openMenu}
@@ -2011,6 +2138,8 @@
     onSaveAs={() => void handleSaveAs()}
     onSaveAsPdf={() => void handleSaveAsPdf()}
     onPrint={() => void handlePrint()}
+    onShareOutlook={() => void handleShare("outlook")}
+    onShareGmail={() => void handleShare("gmail")}
     onCloseDocument={handleCloseDocument}
     onToggleAutoSave={() => void handleToggleAutoSave()}
     onToggleReopenLastSession={() => void handleToggleReopenLastSession()}
@@ -2046,6 +2175,34 @@
       >
         Dismiss
       </button>
+    </div>
+  {/if}
+
+  {#if activeShareBlockedPrompt}
+    <div
+      data-testid="share-blocked-banner"
+      role="alert"
+      class="flex items-center justify-between gap-4 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200"
+    >
+      <span>{activeShareBlockedPrompt.message}</span>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onclick={() => void handleShareBlockedAction()}
+          class="rounded bg-amber-900 px-2.5 py-1 font-medium text-white hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
+        >
+          {activeShareBlockedPrompt.reason === "unembeddedPdfOverlay"
+            ? "Embed into PDF"
+            : "Save"}
+        </button>
+        <button
+          type="button"
+          onclick={() => (shareBlockedPrompt = null)}
+          class="rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+        >
+          Dismiss
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -2268,4 +2425,15 @@
       />
     {/if}
   </main>
+
+  {#if shareToastMessage}
+    <div
+      data-testid="share-toast"
+      role="status"
+      aria-live="polite"
+      class="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-full border border-zinc-200 bg-white/95 px-4 py-1.5 text-xs font-medium text-zinc-800 shadow-md backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
+    >
+      {shareToastMessage}
+    </div>
+  {/if}
 </div>

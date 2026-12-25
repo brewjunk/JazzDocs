@@ -242,6 +242,18 @@ impl DesktopAdapter for RecordingDesktopAdapter {
             .push(path.to_path_buf());
         Ok(())
     }
+
+    fn share_via_default_mail(&self, _path: &Path, _subject: &str) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn copy_file_to_clipboard(&self, _path: &Path) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn open_url_in_browser(&self, _url: &str) -> Result<(), CoreError> {
+        Ok(())
+    }
 }
 
 #[test]
