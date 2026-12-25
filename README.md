@@ -3,7 +3,11 @@ Clean and simple
 
 A minimalist Windows desktop app for viewing, annotating, and editing PDFs alongside writing Markdown. Built with Tauri, Rust, and Svelte.
 
-## Install & Run
+## Download
+
+Download the latest Windows x64 installer (`.exe` or `.msi`) from [GitHub Releases](https://github.com/brewjunk/JazzDocs/releases/latest).
+
+## Build from Source
 
 You'll need Windows, [Node.js](https://nodejs.org/) (22+), [Rust](https://rustup.rs/), and the Visual Studio C++ Build Tools.
 
