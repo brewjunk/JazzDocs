@@ -3,8 +3,36 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { JazzDocsE2eWorkspace } from "./appHarness";
-import { sleep } from "./cdpClient";
+import { sleep, type CdpClient, type Point } from "./cdpClient";
 import { buildSamplePdfBytes } from "./pdfFixture";
+
+const MARKDOWN_EDITOR_SELECTOR =
+  '[role="textbox"][aria-label="Markdown Document editor"]';
+
+async function waitForMarkdownEditorText(
+  cdp: CdpClient,
+  expectedText: string,
+  description: string,
+): Promise<void> {
+  await cdp.waitFor(
+    `(document.querySelector(${JSON.stringify(MARKDOWN_EDITOR_SELECTOR)})?.textContent ?? "").includes(${JSON.stringify(expectedText)})`,
+    { description },
+  );
+}
+
+async function waitForPdfPageImage(
+  cdp: CdpClient,
+  pageIndex: number,
+  description: string,
+): Promise<string> {
+  return cdp.waitFor<string | null>(
+    `(() => {
+      const img = document.querySelector('[data-testid="pdf-page"][data-page-index="${pageIndex}"] img[src^="data:image/png;base64,"]');
+      return img ? img.getAttribute("src") : null;
+    })()`,
+    { timeoutMs: 20_000, description },
+  );
+}
 
 function sha256File(filePath: string): string {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
@@ -77,12 +105,13 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
 
     // 2. Create a new Markdown Document and edit inline.
     await cdp.clickButton("New Markdown", { exact: true });
-    await cdp.clickSelector('[role="textbox"][aria-label="Markdown Document editor"]');
+    await cdp.clickSelector(MARKDOWN_EDITOR_SELECTOR);
     await cdp.typeText("Hello JazzDocs Inline");
 
-    await cdp.waitFor(
-      `(document.querySelector('[role="textbox"][aria-label="Markdown Document editor"]')?.textContent ?? "").includes("Hello JazzDocs Inline")`,
-      { description: "Inline Markdown text rendered" },
+    await waitForMarkdownEditorText(
+      cdp,
+      "Hello JazzDocs Inline",
+      "Inline Markdown text rendered",
     );
 
     // 3. Open Raw Split Pane, verify sync, edit raw Markdown, verify reverse sync.
@@ -98,9 +127,10 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     await cdp.pressShortcut("Enter");
     await cdp.typeText("Synced from raw split pane.");
 
-    await cdp.waitFor(
-      `(document.querySelector('[role="textbox"][aria-label="Markdown Document editor"]')?.textContent ?? "").includes("Synced from raw split pane.")`,
-      { description: "Inline editor synced from raw split pane" },
+    await waitForMarkdownEditorText(
+      cdp,
+      "Synced from raw split pane.",
+      "Inline editor synced from raw split pane",
     );
 
     // 4. Save Markdown Document to a real .md file via Ctrl+S.
@@ -154,32 +184,36 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     const { cdp } = app;
 
     // Wait for real PDFium to render page 1 image and extract selectable text spans.
-    await cdp.waitFor(
-      `Boolean(document.querySelector('[data-testid="pdf-page"][data-page-index="0"] img[src^="data:image/png;base64,"]'))`,
-      { timeoutMs: 20_000, description: "PDFium rendered page 0 PNG" },
+    const lightModePageSrc = await waitForPdfPageImage(
+      cdp,
+      0,
+      "PDFium rendered page 0 PNG",
     );
     await cdp.waitFor(
       `document.querySelectorAll('[data-testid="pdf-page"][data-page-index="0"] [data-testid="pdf-text-span"]').length > 0`,
       { timeoutMs: 15_000, description: "PDFium extracted page 0 text spans" },
     );
 
-    // 2. Toggle Light -> Dark Theme and verify PDF Document page colors remain unchanged.
+    // 2. Toggle Light -> Dark Theme and verify PDF Document page colors and rendered PNG remain unchanged.
     await cdp.clickButton("Switch to Dark Mode", { exact: true });
     await cdp.waitFor(`document.documentElement.classList.contains("dark")`);
 
     const pdfPageColors = await cdp.evaluate<{
       pageBg: string;
       imgFilter: string;
+      imgSrc: string;
     }>(`(() => {
       const page = document.querySelector('[data-testid="pdf-page"][data-page-index="0"]');
       const img = page?.querySelector('img');
       return {
         pageBg: page ? getComputedStyle(page).backgroundColor : "",
         imgFilter: img ? getComputedStyle(img).filter : "",
+        imgSrc: img?.getAttribute("src") ?? "",
       };
     })()`);
     expect(pdfPageColors.pageBg).toBe("rgb(255, 255, 255)");
     expect(pdfPageColors.imgFilter).toBe("none");
+    expect(pdfPageColors.imgSrc).toBe(lightModePageSrc);
 
     await cdp.clickButton("Switch to Light Mode", { exact: true });
     await cdp.waitFor(`!document.documentElement.classList.contains("dark")`);
@@ -187,8 +221,7 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     // 3. Smooth Ctrl + Mouse Wheel zoom and Ctrl+0 reset.
     const initialMetrics = await cdp.evaluate<{
       pageWidth: number;
-      cx: number;
-      cy: number;
+      center: Point;
     }>(`(() => {
       const scroller = document.querySelector('[data-testid="pdf-scroll-container"]');
       const page = document.querySelector('[data-testid="pdf-page"][data-page-index="0"]');
@@ -196,13 +229,15 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
       const pr = page.getBoundingClientRect();
       return {
         pageWidth: pr.width,
-        cx: sr.left + sr.width / 2,
-        cy: sr.top + sr.height / 2,
+        center: {
+          x: sr.left + sr.width / 2,
+          y: sr.top + sr.height / 2,
+        },
       };
     })()`);
 
-    await cdp.ctrlWheel(initialMetrics.cx, initialMetrics.cy, -120);
-    await cdp.ctrlWheel(initialMetrics.cx, initialMetrics.cy, -120);
+    await cdp.ctrlWheel(initialMetrics.center, -120);
+    await cdp.ctrlWheel(initialMetrics.center, -120);
 
     const zoomedPill = await cdp.waitFor<string | null>(
       `document.querySelector('[data-testid="zoom-pill"]')?.textContent?.trim() ?? null`,
@@ -269,7 +304,7 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
       `Array.from(document.querySelectorAll('[data-testid="pdf-annotation-strip"] button[aria-pressed="true"]')).some((b) => b.textContent?.trim() === "Pin Note")`,
       { description: "Pin Note tool active" },
     );
-    const pinTarget = await cdp.evaluate<{ x: number; y: number }>(`(() => {
+    const pinTarget = await cdp.evaluate<Point>(`(() => {
       const scroller = document.querySelector('[data-testid="pdf-scroll-container"]');
       const page = document.querySelector('[data-testid="pdf-page"][data-page-index="0"]');
       const sr = scroller.getBoundingClientRect();
@@ -281,7 +316,7 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
         y: visibleTop + (visibleBottom - visibleTop) * 0.45,
       };
     })()`);
-    await cdp.clickPoint(pinTarget.x, pinTarget.y);
+    await cdp.clickPoint(pinTarget);
 
     await cdp.clickSelector('[data-testid="pdf-annotation-popover"] textarea[aria-label="Annotation note"]');
     await cdp.typeText("E2E standalone pinned note");
@@ -328,10 +363,7 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
 
     // 8. Reopen the embedded .pdf in a fresh launch and verify Highlight, Note, and Bookmark persist via real PDFium.
     const reopened = await workspace.launch([pdfPath]);
-    await reopened.cdp.waitFor(
-      `Boolean(document.querySelector('[data-testid="pdf-page"][data-page-index="0"] img[src^="data:image/png;base64,"]'))`,
-      { timeoutMs: 20_000, description: "Reopened embedded PDF rendered" },
-    );
+    await waitForPdfPageImage(reopened.cdp, 0, "Reopened embedded PDF rendered");
     await reopened.cdp.waitFor(
       `Boolean(document.querySelector('[data-testid="pdf-annotation"][data-annotation-kind="highlight"]')) && Boolean(document.querySelector('[data-testid="pdf-annotation"][data-annotation-kind="note"]'))`,
       { timeoutMs: 15_000, description: "Embedded Highlight and Note reloaded from PDF" },
@@ -354,17 +386,19 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
 
     // 1. Launch with real .md file and make unsaved edits.
     const app = await workspace.launch([draftPath]);
-    await app.cdp.waitFor(
-      `(document.querySelector('[role="textbox"][aria-label="Markdown Document editor"]')?.textContent ?? "").includes("Initial saved paragraph")`,
-      { description: "Markdown draft loaded" },
+    await waitForMarkdownEditorText(
+      app.cdp,
+      "Initial saved paragraph",
+      "Markdown draft loaded",
     );
 
-    await app.cdp.clickSelector('[role="textbox"][aria-label="Markdown Document editor"]');
+    await app.cdp.clickSelector(MARKDOWN_EDITOR_SELECTOR);
     await app.cdp.typeText(" — unsaved crash payload");
 
-    await app.cdp.waitFor(
-      `(document.querySelector('[role="textbox"][aria-label="Markdown Document editor"]')?.textContent ?? "").includes("unsaved crash payload")`,
-      { description: "Unsaved edit present in editor" },
+    await waitForMarkdownEditorText(
+      app.cdp,
+      "unsaved crash payload",
+      "Unsaved edit present in editor",
     );
 
     // Wait for Recovery Cache snapshot to flush to disk (debounced in App.svelte).
@@ -390,6 +424,7 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     );
 
     const bannerInfo = await recovered.cdp.evaluate<{
+      role: string | null;
       text: string;
       hasSave: boolean;
       hasDiscard: boolean;
@@ -397,22 +432,34 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
       const banner = document.querySelector('[data-testid="recovery-banner"]');
       const buttons = Array.from(banner?.querySelectorAll('button') ?? []).map((b) => (b.textContent ?? "").trim());
       return {
+        role: banner?.getAttribute("role") ?? null,
         text: (banner?.textContent ?? "").trim(),
         hasSave: buttons.includes("Save"),
         hasDiscard: buttons.includes("Discard"),
       };
     })()`);
+    expect(bannerInfo.role).toBe("status");
     expect(bannerInfo.hasSave).toBe(true);
     expect(bannerInfo.hasDiscard).toBe(true);
     expect(bannerInfo.text).toContain("crash-draft.md");
 
-    await recovered.cdp.waitFor(
-      `(document.querySelector('[role="textbox"][aria-label="Markdown Document editor"]')?.textContent ?? "").includes("unsaved crash payload")`,
-      { description: "Unsaved Markdown content restored from Recovery Cache" },
+    await waitForMarkdownEditorText(
+      recovered.cdp,
+      "unsaved crash payload",
+      "Unsaved Markdown content restored from Recovery Cache",
+    );
+
+    // Confirm the banner is non-blocking: the user can still edit while it is visible.
+    await recovered.cdp.clickSelector(MARKDOWN_EDITOR_SELECTOR);
+    await recovered.cdp.typeText(" (edited while banner visible)");
+    await waitForMarkdownEditorText(
+      recovered.cdp,
+      "(edited while banner visible)",
+      "Editor remains interactive while recovery banner is displayed",
     );
 
     // 4. Click Save in the non-blocking recovery banner and verify disk persistence.
-    await recovered.cdp.clickSelector('[data-testid="recovery-banner"] button');
+    await recovered.cdp.clickButton("Save", { exact: true });
     await recovered.cdp.waitFor(
       `!document.querySelector('[data-testid="recovery-banner"]')`,
       { description: "Recovery banner dismissed after Save" },
@@ -420,9 +467,11 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
 
     await waitForFile(
       draftPath,
-      (buf) => buf.toString("utf8").includes("unsaved crash payload"),
+      (buf) => buf.toString("utf8").includes("(edited while banner visible)"),
     );
-    expect(fs.readFileSync(draftPath, "utf8")).toContain("unsaved crash payload");
+    const persisted = fs.readFileSync(draftPath, "utf8");
+    expect(persisted).toContain("unsaved crash payload");
+    expect(persisted).toContain("(edited while banner visible)");
 
     await recovered.closeCleanly();
   });

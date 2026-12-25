@@ -29,12 +29,13 @@ export interface ShortcutOptions {
   alt?: boolean;
 }
 
+export interface Point {
+  x: number;
+  y: number;
+}
+
 const SPECIAL_KEY_MAP: Record<string, { key: string; code: string; vk: number }> = {
   Enter: { key: "Enter", code: "Enter", vk: 13 },
-  Escape: { key: "Escape", code: "Escape", vk: 27 },
-  Tab: { key: "Tab", code: "Tab", vk: 9 },
-  Backspace: { key: "Backspace", code: "Backspace", vk: 8 },
-  "\\": { key: "\\", code: "Backslash", vk: 220 },
   "0": { key: "0", code: "Digit0", vk: 48 },
 };
 
@@ -208,7 +209,7 @@ export class CdpClient {
     throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${desc}${errSuffix}`);
   }
 
-  async clickPoint(x: number, y: number): Promise<void> {
+  async clickPoint({ x, y }: Point): Promise<void> {
     await this.send("Input.dispatchMouseEvent", {
       type: "mouseMoved",
       x,
@@ -232,7 +233,7 @@ export class CdpClient {
   }
 
   async clickSelector(selector: string, options: WaitOptions = {}): Promise<void> {
-    const rect = await this.waitFor<{ x: number; y: number } | null>(
+    const point = await this.waitFor<Point | null>(
       `(() => {
         const el = document.querySelector(${JSON.stringify(selector)});
         if (!el) return null;
@@ -243,7 +244,7 @@ export class CdpClient {
       })()`,
       { ...options, description: options.description ?? `clickable ${selector}` },
     );
-    await this.clickPoint(rect.x, rect.y);
+    await this.clickPoint(point);
   }
 
   async clickButton(
@@ -252,7 +253,7 @@ export class CdpClient {
   ): Promise<void> {
     const role = options.role ?? null;
     const exact = options.exact ?? false;
-    const rect = await this.waitFor<{ x: number; y: number } | null>(
+    const point = await this.waitFor<Point | null>(
       `(() => {
         const selector = ${JSON.stringify(
           role ? `[role="${role}"]` : "button, [role='menuitem'], [role='menuitemcheckbox']",
@@ -279,7 +280,7 @@ export class CdpClient {
       })()`,
       { ...options, description: options.description ?? `button "${label}"` },
     );
-    await this.clickPoint(rect.x, rect.y);
+    await this.clickPoint(point);
   }
 
   async typeText(text: string): Promise<void> {
@@ -308,7 +309,7 @@ export class CdpClient {
     });
   }
 
-  async ctrlWheel(x: number, y: number, deltaY: number): Promise<void> {
+  async ctrlWheel({ x, y }: Point, deltaY: number): Promise<void> {
     await this.send("Input.dispatchMouseEvent", {
       type: "mouseWheel",
       x,
@@ -316,46 +317,6 @@ export class CdpClient {
       modifiers: 2,
       deltaX: 0,
       deltaY,
-    });
-  }
-
-  async dragMouse(
-    fromX: number,
-    fromY: number,
-    toX: number,
-    toY: number,
-    steps = 8,
-  ): Promise<void> {
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      x: fromX,
-      y: fromY,
-      button: "none",
-    });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: fromX,
-      y: fromY,
-      button: "left",
-      clickCount: 1,
-    });
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      await this.send("Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: fromX + (toX - fromX) * t,
-        y: fromY + (toY - fromY) * t,
-        button: "left",
-        buttons: 1,
-      });
-      await sleep(15);
-    }
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: toX,
-      y: toY,
-      button: "left",
-      clickCount: 1,
     });
   }
 

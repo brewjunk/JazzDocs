@@ -33,7 +33,6 @@ import type {
 } from "./ipc";
 
 interface E2eDialogQueue {
-  openDocument?: Array<string | null>;
   saveMarkdown?: Array<string | null>;
   savePdf?: Array<string | null>;
 }
@@ -248,8 +247,6 @@ export function createTauriIpc(): JazzDocsIpc {
       return invoke<ShareDocumentResponse>("share_document", { request });
     },
     async pickOpenDocumentPath() {
-      const e2e = takeE2eDialogResponse("openDocument");
-      if (e2e.handled) return e2e.value;
       const selected = await open({
         multiple: false,
         directory: false,

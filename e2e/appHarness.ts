@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { CdpClient, sleep } from "./cdpClient";
 
-export type DialogQueueKind = "openDocument" | "saveMarkdown" | "savePdf";
+export type DialogQueueKind = "saveMarkdown" | "savePdf";
 
 export interface RunningAppInstance {
   readonly child: ChildProcess;
