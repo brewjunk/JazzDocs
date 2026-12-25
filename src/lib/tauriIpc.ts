@@ -11,9 +11,13 @@ import type {
   OpenPdfResponse,
   PdfAnnotation,
   PdfBookmarkItem,
+  PdfFormFieldInfo,
+  PdfImagePlacement,
   PdfPageDimension,
   PdfPageSpec,
   PdfSearchMatch,
+  PdfTextBlock,
+  PdfTextEdit,
   PdfTextSpan,
   RecentDocument,
   RenderedPdfPage,
@@ -119,6 +123,34 @@ export function createTauriIpc(): JazzDocsIpc {
         outputPath,
       });
     },
+    getPdfPageTextBlocks(docId: string, pageIndex: number) {
+      return invoke<PdfTextBlock[]>("get_pdf_page_text_blocks", {
+        docId,
+        pageIndex,
+      });
+    },
+    applyPdfTextEdits(docId: string, textEdits: PdfTextEdit[]) {
+      return invoke<void>("apply_pdf_text_edits", {
+        docId,
+        textEdits,
+      });
+    },
+    savePdfContentEdits(
+      docId: string,
+      textEdits: PdfTextEdit[],
+      images: PdfImagePlacement[],
+      formFields: PdfFormFieldInfo[],
+    ) {
+      return invoke<PdfFormFieldInfo[]>("save_pdf_content_edits", {
+        docId,
+        textEdits,
+        images,
+        formFields,
+      });
+    },
+    readImageAsDataUrl(path: string) {
+      return invoke<string>("read_image_as_data_url", { path });
+    },
     closePdfDocument(docId: string) {
       return invoke<void>("close_pdf_document", { docId });
     },
@@ -164,6 +196,16 @@ export function createTauriIpc(): JazzDocsIpc {
         multiple: false,
         directory: false,
         filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+      });
+      return typeof selected === "string" ? selected : null;
+    },
+    async pickOpenImagePath() {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          { name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] },
+        ],
       });
       return typeof selected === "string" ? selected : null;
     },

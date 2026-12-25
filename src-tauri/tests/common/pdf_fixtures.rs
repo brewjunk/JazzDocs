@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use lopdf::dictionary;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -470,4 +471,263 @@ pub fn write_test_pdf_with_outlines(
     }
 
     fs::write(path, pdf).expect("write test PDF fixture");
+}
+
+/// Writes a single-page PDF 1.4 containing one standard Helvetica text block and one
+/// subsetted font (`/BaseFont /ABCDEF+TimesNewRomanPS-BoldMT`) text block.
+pub fn write_test_pdf_with_subset_font(
+    path: &Path,
+    standard_line: &str,
+    subset_line: &str,
+) {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+
+    let helv_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+
+    let subset_font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "ABCDEF+TimesNewRomanPS-BoldMT",
+    });
+
+    let content_str = format!(
+        "BT\n0 0 0 rg\n/F1 16 Tf\n1 0 0 1 72 700 Tm ({}) Tj\nET\nBT\n0.1 0.2 0.4 rg\n/F2 14 Tf\n1 0 0 1 72 640 Tm ({}) Tj\nET\n",
+        escape_pdf_literal(standard_line),
+        escape_pdf_literal(subset_line),
+    );
+    let content_id = doc.add_object(lopdf::Stream::new(
+        dictionary! {},
+        content_str.into_bytes(),
+    ));
+
+    let resources = dictionary! {
+        "Font" => dictionary! {
+            "F1" => helv_id,
+            "F2" => subset_font_id,
+        },
+    };
+
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => resources,
+        "Contents" => content_id,
+    });
+
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.save(path).expect("save subset font PDF fixture");
+}
+
+/// Writes a single-page PDF 1.4 with interactive AcroForm fields:
+/// - Text field `full_name` (initial value `"Initial Name"`)
+/// - Checkbox `agree_terms` (unchecked)
+/// - Radio group `plan_tier` with two options `Basic` (selected) and `Pro` (unselected)
+/// - ComboBox `country` with options `["USA", "Canada", "Japan"]` (selected `"USA"`)
+pub fn write_test_pdf_with_acroform(path: &Path) {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+
+    let helv_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+
+    let content_id = doc.add_object(lopdf::Stream::new(
+        dictionary! {},
+        b"BT /F1 14 Tf 72 740 Td (JazzDocs Registration Form) Tj ET\n".to_vec(),
+    ));
+
+    let page_id = doc.new_object_id();
+
+    // Helper empty appearance stream
+    let make_ap_stream = |doc: &mut lopdf::Document, draw: &[u8]| -> lopdf::ObjectId {
+        doc.add_object(lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 18.into(), 18.into()],
+            },
+            draw.to_vec(),
+        ))
+    };
+
+    // 1. Text field: full_name
+    let text_field_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => lopdf::Object::String(b"full_name".to_vec(), lopdf::StringFormat::Literal),
+        "V" => lopdf::Object::String(b"Initial Name".to_vec(), lopdf::StringFormat::Literal),
+        "Rect" => vec![72.into(), 660.into(), 300.into(), 686.into()],
+        "DA" => lopdf::Object::String(b"/Helv 12 Tf 0 0 0 rg".to_vec(), lopdf::StringFormat::Literal),
+        "F" => 4,
+        "P" => page_id,
+    });
+
+    // 2. Checkbox: agree_terms
+    let cb_yes_ap = make_ap_stream(&mut doc, b"0 0 0 RG 2 2 14 14 re S 4 9 m 8 4 l 14 14 l S");
+    let cb_off_ap = make_ap_stream(&mut doc, b"0 0 0 RG 2 2 14 14 re S");
+    let checkbox_field_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Btn",
+        "T" => lopdf::Object::String(b"agree_terms".to_vec(), lopdf::StringFormat::Literal),
+        "V" => "Off",
+        "AS" => "Off",
+        "Rect" => vec![72.into(), 610.into(), 90.into(), 628.into()],
+        "AP" => dictionary! {
+            "N" => dictionary! {
+                "Yes" => cb_yes_ap,
+                "Off" => cb_off_ap,
+            },
+        },
+        "F" => 4,
+        "P" => page_id,
+    });
+
+    // 3. Radio group: plan_tier (Basic / Pro)
+    let radio_parent_id = doc.new_object_id();
+    let radio_basic_on = make_ap_stream(&mut doc, b"0 0 0 rg 4 4 10 10 re f");
+    let radio_basic_off = make_ap_stream(&mut doc, b"0 0 0 RG 2 2 14 14 re S");
+    let radio_pro_on = make_ap_stream(&mut doc, b"0 0 0 rg 4 4 10 10 re f");
+    let radio_pro_off = make_ap_stream(&mut doc, b"0 0 0 RG 2 2 14 14 re S");
+
+    let radio_basic_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "Parent" => radio_parent_id,
+        "AS" => "Basic",
+        "Rect" => vec![72.into(), 560.into(), 90.into(), 578.into()],
+        "AP" => dictionary! {
+            "N" => dictionary! {
+                "Basic" => radio_basic_on,
+                "Off" => radio_basic_off,
+            },
+        },
+        "F" => 4,
+        "P" => page_id,
+    });
+
+    let radio_pro_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "Parent" => radio_parent_id,
+        "AS" => "Off",
+        "Rect" => vec![140.into(), 560.into(), 158.into(), 578.into()],
+        "AP" => dictionary! {
+            "N" => dictionary! {
+                "Pro" => radio_pro_on,
+                "Off" => radio_pro_off,
+            },
+        },
+        "F" => 4,
+        "P" => page_id,
+    });
+
+    // Bit 16 (32768) = Radio, Bit 15 (16384) = NoToggleToOff
+    doc.objects.insert(
+        radio_parent_id,
+        lopdf::Object::Dictionary(dictionary! {
+            "FT" => "Btn",
+            "Ff" => 49152,
+            "T" => lopdf::Object::String(b"plan_tier".to_vec(), lopdf::StringFormat::Literal),
+            "V" => "Basic",
+            "Kids" => vec![radio_basic_id.into(), radio_pro_id.into()],
+        }),
+    );
+
+    // 4. ComboBox (dropdown): country
+    // Bit 18 (131072) = Combo
+    let select_field_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Ch",
+        "Ff" => 131072,
+        "T" => lopdf::Object::String(b"country".to_vec(), lopdf::StringFormat::Literal),
+        "Opt" => vec![
+            lopdf::Object::String(b"USA".to_vec(), lopdf::StringFormat::Literal),
+            lopdf::Object::String(b"Canada".to_vec(), lopdf::StringFormat::Literal),
+            lopdf::Object::String(b"Japan".to_vec(), lopdf::StringFormat::Literal),
+        ],
+        "V" => lopdf::Object::String(b"USA".to_vec(), lopdf::StringFormat::Literal),
+        "I" => vec![0.into()],
+        "Rect" => vec![72.into(), 500.into(), 260.into(), 526.into()],
+        "DA" => lopdf::Object::String(b"/Helv 12 Tf 0 0 0 rg".to_vec(), lopdf::StringFormat::Literal),
+        "F" => 4,
+        "P" => page_id,
+    });
+
+    doc.objects.insert(
+        page_id,
+        lopdf::Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => helv_id,
+                },
+            },
+            "Contents" => content_id,
+            "Annots" => vec![
+                text_field_id.into(),
+                checkbox_field_id.into(),
+                radio_basic_id.into(),
+                radio_pro_id.into(),
+                select_field_id.into(),
+            ],
+        }),
+    );
+
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+
+    let acroform_id = doc.add_object(dictionary! {
+        "Fields" => vec![
+            text_field_id.into(),
+            checkbox_field_id.into(),
+            radio_parent_id.into(),
+            select_field_id.into(),
+        ],
+        "NeedAppearances" => true,
+        "DR" => dictionary! {
+            "Font" => dictionary! {
+                "Helv" => helv_id,
+            },
+        },
+    });
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "AcroForm" => acroform_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.save(path).expect("save AcroForm PDF fixture");
 }

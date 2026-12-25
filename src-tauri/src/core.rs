@@ -11,8 +11,9 @@ use thiserror::Error;
 
 pub use crate::pdf::{
     OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
-    PdfNormalizedPoint, PdfNormalizedRect, PdfPageDimension, PdfPageSource, PdfPageSpec,
-    PdfSearchMatch, PdfTextSpan, RenderedPdfPage,
+    PdfFormFieldInfo, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
+    PdfPageDimension, PdfPageSource, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit,
+    PdfTextSpan, RenderedPdfPage,
 };
 
 const MAX_RECENT_DOCUMENTS: usize = 10;
@@ -341,6 +342,39 @@ impl AppCore {
         self.ensure_open_pdf(doc_id)?;
         ensure_pdf_extension(output_path)?;
         pdf::extract_pdf_pages(doc_id, page_indices, output_path)
+    }
+
+    pub fn get_pdf_page_text_blocks(
+        &self,
+        doc_id: &str,
+        page_index: usize,
+    ) -> Result<Vec<PdfTextBlock>, CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        pdf::get_pdf_page_text_blocks(doc_id, page_index)
+    }
+
+    pub fn apply_pdf_text_edits(
+        &self,
+        doc_id: &str,
+        text_edits: &[PdfTextEdit],
+    ) -> Result<(), CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        pdf::apply_pdf_text_edits(doc_id, text_edits)
+    }
+
+    pub fn save_pdf_content_edits(
+        &self,
+        doc_id: &str,
+        text_edits: &[PdfTextEdit],
+        images: &[PdfImagePlacement],
+        form_fields: &[PdfFormFieldInfo],
+    ) -> Result<Vec<PdfFormFieldInfo>, CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        pdf::save_pdf_content_edits(doc_id, text_edits, images, form_fields)
+    }
+
+    pub fn read_image_as_data_url(&self, path: &Path) -> Result<String, CoreError> {
+        pdf::read_image_as_data_url(path)
     }
 
     pub fn close_pdf_document(&self, doc_id: &str) {

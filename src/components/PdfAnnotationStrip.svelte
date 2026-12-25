@@ -14,7 +14,8 @@
     | "strikethrough"
     | "note"
     | "textBox"
-    | "ink";
+    | "ink"
+    | "editText";
 
   interface Props {
     activeTool: PdfAnnotationTool;
@@ -31,6 +32,8 @@
     onToggleInk: () => void;
     onSelectInkColor: (colorHex: string) => void;
     onSelectInkWidth: (widthPt: number) => void;
+    onToggleEditText: () => void;
+    onInsertImage: () => void;
     onClose: () => void;
   }
 
@@ -49,6 +52,8 @@
     onToggleInk,
     onSelectInkColor,
     onSelectInkWidth,
+    onToggleEditText,
+    onInsertImage,
     onClose,
   }: Props = $props();
 
@@ -154,6 +159,25 @@
     Freehand Ink
   </button>
 
+  <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800"></div>
+
+  <button
+    type="button"
+    aria-pressed={activeTool === "editText"}
+    onclick={onToggleEditText}
+    class={toolButtonClass(activeTool === "editText")}
+  >
+    Edit Text
+  </button>
+
+  <button
+    type="button"
+    onclick={onInsertImage}
+    class={toolButtonClass(false)}
+  >
+    Insert Image
+  </button>
+
   {#if activeTool === "ink"}
     <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800"></div>
 
@@ -217,6 +241,10 @@
   {:else if activeTool === "ink"}
     <span class="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
       Draw on page
+    </span>
+  {:else if activeTool === "editText"}
+    <span class="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+      Click text block to edit in-place
     </span>
   {/if}
 

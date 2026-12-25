@@ -1,9 +1,13 @@
 mod common;
 
-use common::pdf_fixtures::{write_test_pdf, write_test_pdf_with_outlines, OutlineSpec, PageSpec};
+use common::pdf_fixtures::{
+    write_test_pdf, write_test_pdf_with_acroform, write_test_pdf_with_outlines,
+    write_test_pdf_with_subset_font, OutlineSpec, PageSpec,
+};
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind,
-    PdfBookmarkItem, PdfNormalizedPoint, PdfNormalizedRect, PdfPageSource, PdfPageSpec, Theme,
+    PdfBookmarkItem, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
+    PdfPageSource, PdfPageSpec, PdfTextEdit, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::path::{Path, PathBuf};
@@ -1134,4 +1138,300 @@ fn merges_external_pdf_and_extracts_selected_pages_to_new_pdf_via_pdfium() {
         .iter()
         .any(|s| s.text.contains("Main Page Two")));
     core.close_pdf_document(&reopened_excerpt.doc_id);
+}
+
+#[test]
+fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_via_pdfium() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("editable_text.pdf");
+    write_test_pdf_with_subset_font(
+        &pdf_path,
+        "Original Standard Heading",
+        "Original Subsetted Paragraph",
+    );
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open pdf with subset font")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let blocks = core
+        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .expect("read page text blocks");
+    assert_eq!(blocks.len(), 2);
+
+    let std_block = blocks
+        .iter()
+        .find(|b| b.text.contains("Original Standard Heading"))
+        .expect("standard font block");
+    assert!(!std_block.is_subset_font);
+
+    let sub_block = blocks
+        .iter()
+        .find(|b| b.text.contains("Original Subsetted Paragraph"))
+        .expect("subset font block");
+    assert!(sub_block.is_subset_font);
+    assert_eq!(sub_block.fallback_font, "Times-Bold");
+
+    // Apply live in-place text edits
+    let edits = vec![
+        PdfTextEdit {
+            page_index: 0,
+            object_index: std_block.object_index,
+            text: "Updated Standard Heading".to_string(),
+        },
+        PdfTextEdit {
+            page_index: 0,
+            object_index: sub_block.object_index,
+            text: "Updated With Fallback Font".to_string(),
+        },
+    ];
+    core.apply_pdf_text_edits(&doc.doc_id, &edits)
+        .expect("apply live text edits");
+
+    let live_text: String = core
+        .get_pdf_page_text(&doc.doc_id, 0)
+        .expect("live text")
+        .into_iter()
+        .map(|s| s.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(live_text.contains("Updated Standard Heading"));
+    assert!(live_text.contains("Updated With Fallback Font"));
+
+    // Undo back to empty edits restores the original base text cleanly
+    core.apply_pdf_text_edits(&doc.doc_id, &[])
+        .expect("undo live text edits");
+    let restored_text: String = core
+        .get_pdf_page_text(&doc.doc_id, 0)
+        .expect("restored text")
+        .into_iter()
+        .map(|s| s.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(restored_text.contains("Original Standard Heading"));
+    assert!(restored_text.contains("Original Subsetted Paragraph"));
+
+    // Re-apply and save into the .pdf
+    core.save_pdf_content_edits(&doc.doc_id, &edits, &[], &[])
+        .expect("save text edits");
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen via real PDFium and verify persisted text
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen edited pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let persisted_text: String = core
+        .get_pdf_page_text(&reopened.doc_id, 0)
+        .expect("persisted text")
+        .into_iter()
+        .map(|s| s.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(persisted_text.contains("Updated Standard Heading"));
+    assert!(persisted_text.contains("Updated With Fallback Font"));
+    assert!(!persisted_text.contains("Original Standard Heading"));
+    assert!(!persisted_text.contains("Original Subsetted Paragraph"));
+    core.close_pdf_document(&reopened.doc_id);
+}
+
+#[test]
+fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("image_target.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[PageSpec::letter(vec!["Signature Page".to_string()])],
+        None,
+    );
+
+    // Write a solid red 24x24 PNG signature graphic on disk
+    let img_path = docs_dir.path().join("signature.png");
+    let img = image::RgbaImage::from_pixel(24, 24, image::Rgba([220, 20, 30, 255]));
+    img.save(&img_path).expect("save signature png");
+
+    let data_url = core
+        .read_image_as_data_url(&img_path)
+        .expect("read image as data url");
+    assert!(data_url.starts_with("data:image/png;base64,"));
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let placement = PdfImagePlacement {
+        id: "img-1".to_string(),
+        page_index: 0,
+        rect: PdfNormalizedRect {
+            left: 0.25,
+            top: 0.4,
+            width: 0.3,
+            height: 0.2,
+        },
+        image_data_url: data_url,
+    };
+
+    core.save_pdf_content_edits(&doc.doc_id, &[], &[placement], &[])
+        .expect("save image placement");
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen via real PDFium and verify rendered pixels inside the placed image rect are red
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen pdf with image")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let rendered = core
+        .render_pdf_page(&reopened.doc_id, 0, 612)
+        .expect("render page 0 with image");
+    let rgba = image::load_from_memory(&rendered.png_bytes)
+        .expect("decode rendered page")
+        .to_rgba8();
+    // Center of rect (left=0.25..0.55 => x=0.40, top=0.40..0.60 => y=0.50)
+    let cx = (rgba.width() as f32 * 0.40) as u32;
+    let cy = (rgba.height() as f32 * 0.50) as u32;
+    let pixel = rgba.get_pixel(cx, cy).0;
+    assert!(
+        pixel[0] > 180 && pixel[1] < 60 && pixel[2] < 60,
+        "expected red signature pixel at ({cx},{cy}), got {pixel:?}"
+    );
+    core.close_pdf_document(&reopened.doc_id);
+}
+
+#[test]
+fn reads_and_persists_acroform_text_checkbox_radio_and_select_fields_via_pdfium_round_trip() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("acroform.pdf");
+    write_test_pdf_with_acroform(&pdf_path);
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open acroform pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    assert_eq!(doc.form_fields.len(), 5);
+
+    let text_field = doc
+        .form_fields
+        .iter()
+        .find(|f| f.name == "full_name")
+        .expect("text field");
+    assert_eq!(text_field.kind, PdfFormFieldKind::Text);
+    assert_eq!(text_field.value, "Initial Name");
+
+    let checkbox = doc
+        .form_fields
+        .iter()
+        .find(|f| f.name == "agree_terms")
+        .expect("checkbox field");
+    assert_eq!(checkbox.kind, PdfFormFieldKind::Checkbox);
+    assert!(!checkbox.checked);
+
+    let radios: Vec<_> = doc
+        .form_fields
+        .iter()
+        .filter(|f| f.name == "plan_tier")
+        .collect();
+    assert_eq!(radios.len(), 2);
+    assert!(radios.iter().all(|r| r.kind == PdfFormFieldKind::Radio));
+    assert_eq!(radios.iter().filter(|r| r.checked).count(), 1);
+
+    let select = doc
+        .form_fields
+        .iter()
+        .find(|f| f.name == "country")
+        .expect("select field");
+    assert_eq!(select.kind, PdfFormFieldKind::Select);
+    assert_eq!(select.value, "USA");
+    assert_eq!(select.options, vec!["USA", "Canada", "Japan"]);
+
+    // Fill all four field kinds
+    let mut updated = doc.form_fields.clone();
+    for field in &mut updated {
+        match field.name.as_str() {
+            "full_name" => field.value = "Miles Davis".to_string(),
+            "agree_terms" => field.checked = true,
+            "plan_tier" => {
+                field.checked = field.export_value == "Pro";
+            }
+            "country" => field.value = "Japan".to_string(),
+            _ => {}
+        }
+    }
+
+    let saved_fields = core
+        .save_pdf_content_edits(&doc.doc_id, &[], &[], &updated)
+        .expect("save acroform edits");
+    assert_eq!(saved_fields.len(), 5);
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen via real PDFium and verify all persisted AcroForm values
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen acroform pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let text_after = reopened
+        .form_fields
+        .iter()
+        .find(|f| f.name == "full_name")
+        .expect("reopened text field");
+    assert_eq!(text_after.value, "Miles Davis");
+
+    let checkbox_after = reopened
+        .form_fields
+        .iter()
+        .find(|f| f.name == "agree_terms")
+        .expect("reopened checkbox");
+    assert!(checkbox_after.checked);
+
+    let basic_after = reopened
+        .form_fields
+        .iter()
+        .find(|f| f.name == "plan_tier" && f.export_value == "Basic")
+        .expect("reopened basic radio");
+    let pro_after = reopened
+        .form_fields
+        .iter()
+        .find(|f| f.name == "plan_tier" && f.export_value == "Pro")
+        .expect("reopened pro radio");
+    assert!(!basic_after.checked);
+    assert!(pro_after.checked);
+
+    let select_after = reopened
+        .form_fields
+        .iter()
+        .find(|f| f.name == "country")
+        .expect("reopened select");
+    assert_eq!(select_after.value, "Japan");
+
+    core.close_pdf_document(&reopened.doc_id);
 }

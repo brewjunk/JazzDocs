@@ -11,8 +11,11 @@
     PdfAnnotation,
     PdfBookmarkItem,
     PdfDocumentInfo,
+    PdfFormFieldInfo,
+    PdfImagePlacement,
     PdfPageDimension,
     PdfPageSpec,
+    PdfTextEdit,
     RecentDocument,
     Theme,
   } from "./lib/ipc";
@@ -21,6 +24,17 @@
     cloneAnnotations,
   } from "./lib/pdfAnnotations";
   import { bookmarksEqual, cloneBookmarkTree } from "./lib/pdfBookmarks";
+  import {
+    cloneFormFields,
+    cloneImagePlacements,
+    cloneTextEdits,
+    formFieldsEqual,
+    imagePlacementsEqual,
+    remapFormFieldsForPageChange,
+    remapImagesForPageChange,
+    remapTextEditsForPageChange,
+    textEditsEqual,
+  } from "./lib/pdfContentEdits";
   import {
     clonePageSpecs,
     createInitialPageSpecs,
@@ -68,6 +82,14 @@
     savedAnnotations: PdfAnnotation[];
     annotationsDirty: boolean;
     annotationsVersion: number;
+    textEdits: PdfTextEdit[];
+    savedTextEdits: PdfTextEdit[];
+    images: PdfImagePlacement[];
+    savedImages: PdfImagePlacement[];
+    formFields: PdfFormFieldInfo[];
+    savedFormFields: PdfFormFieldInfo[];
+    contentEditsDirty: boolean;
+    contentEditsVersion: number;
     editHistory: PdfEditHistory;
     annotationStripOpen: boolean;
     locked: boolean;
@@ -157,7 +179,10 @@
       isDirty:
         t.kind === "markdown"
           ? t.content !== t.diskContent
-          : t.bookmarksDirty || t.annotationsDirty || t.pagesDirty,
+          : t.bookmarksDirty ||
+            t.annotationsDirty ||
+            t.pagesDirty ||
+            t.contentEditsDirty,
     })),
   );
 
@@ -196,6 +221,7 @@
   function appendOpenedPdfTab(doc: PdfDocumentInfo): string {
     const id = `tab-${nextTabSeq++}`;
     const initialAnnotations = cloneAnnotations(doc.annotations ?? []);
+    const initialFormFields = cloneFormFields(doc.formFields ?? []);
     const initialPageSpecs = createInitialPageSpecs(doc.pages.length);
     openTabs.push({
       kind: "pdf",
@@ -218,6 +244,14 @@
       savedAnnotations: cloneAnnotations(initialAnnotations),
       annotationsDirty: false,
       annotationsVersion: 0,
+      textEdits: [],
+      savedTextEdits: [],
+      images: [],
+      savedImages: [],
+      formFields: initialFormFields,
+      savedFormFields: cloneFormFields(initialFormFields),
+      contentEditsDirty: false,
+      contentEditsVersion: 0,
       editHistory: new PdfEditHistory(),
       annotationStripOpen: false,
       locked: false,
@@ -254,6 +288,14 @@
       savedAnnotations: [],
       annotationsDirty: false,
       annotationsVersion: 0,
+      textEdits: [],
+      savedTextEdits: [],
+      images: [],
+      savedImages: [],
+      formFields: [],
+      savedFormFields: [],
+      contentEditsDirty: false,
+      contentEditsVersion: 0,
       editHistory: new PdfEditHistory(),
       annotationStripOpen: false,
       locked: true,
@@ -411,6 +453,9 @@
         const initialAnnotations = cloneAnnotations(
           result.document.annotations ?? [],
         );
+        const initialFormFields = cloneFormFields(
+          result.document.formFields ?? [],
+        );
         const initialPageSpecs = createInitialPageSpecs(
           result.document.pages.length,
         );
@@ -429,6 +474,14 @@
         tab.annotations = initialAnnotations;
         tab.savedAnnotations = cloneAnnotations(initialAnnotations);
         tab.annotationsDirty = false;
+        tab.textEdits = [];
+        tab.savedTextEdits = [];
+        tab.images = [];
+        tab.savedImages = [];
+        tab.formFields = initialFormFields;
+        tab.savedFormFields = cloneFormFields(initialFormFields);
+        tab.contentEditsDirty = false;
+        tab.contentEditsVersion = 0;
         tab.editHistory.clear();
         tab.annotationStripOpen = false;
         tab.locked = false;
@@ -477,16 +530,64 @@
     tab.bookmarksVersion += 1;
   }
 
-  function handlePdfAnnotationsChange(tab: PdfTab, next: PdfAnnotation[]) {
-    if (annotationsEqual(tab.annotations, next)) return;
-    tab.editHistory.push({
+  function isPdfContentEditsDirty(tab: PdfTab): boolean {
+    return (
+      !textEditsEqual(tab.textEdits, tab.savedTextEdits) ||
+      !imagePlacementsEqual(tab.images, tab.savedImages) ||
+      !formFieldsEqual(tab.formFields, tab.savedFormFields)
+    );
+  }
+
+  function snapshotPdfTab(tab: PdfTab) {
+    return {
       pageSpecs: tab.pageSpecs,
       annotations: tab.annotations,
       bookmarks: tab.bookmarks,
-    });
+      textEdits: tab.textEdits,
+      images: tab.images,
+      formFields: tab.formFields,
+    };
+  }
+
+  function handlePdfAnnotationsChange(tab: PdfTab, next: PdfAnnotation[]) {
+    if (annotationsEqual(tab.annotations, next)) return;
+    tab.editHistory.push(snapshotPdfTab(tab));
     tab.annotations = cloneAnnotations(next);
     tab.annotationsDirty = !annotationsEqual(tab.annotations, tab.savedAnnotations);
     tab.annotationsVersion += 1;
+  }
+
+  async function handlePdfTextEditsChange(tab: PdfTab, next: PdfTextEdit[]) {
+    if (tab.locked || !tab.docId || textEditsEqual(tab.textEdits, next)) return;
+    const previousSnapshot = snapshotPdfTab(tab);
+    try {
+      errorMessage = null;
+      await ipc.applyPdfTextEdits(tab.docId, next);
+      if (!openTabs.some((t) => t.id === tab.id)) return;
+      tab.editHistory.push(previousSnapshot);
+      tab.textEdits = cloneTextEdits(next);
+      tab.contentEditsDirty = isPdfContentEditsDirty(tab);
+      tab.contentEditsVersion += 1;
+      tab.pagesVersion += 1;
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
+  function handlePdfImagesChange(tab: PdfTab, next: PdfImagePlacement[]) {
+    if (imagePlacementsEqual(tab.images, next)) return;
+    tab.editHistory.push(snapshotPdfTab(tab));
+    tab.images = cloneImagePlacements(next);
+    tab.contentEditsDirty = isPdfContentEditsDirty(tab);
+    tab.contentEditsVersion += 1;
+  }
+
+  function handlePdfFormFieldsChange(tab: PdfTab, next: PdfFormFieldInfo[]) {
+    if (formFieldsEqual(tab.formFields, next)) return;
+    tab.editHistory.push(snapshotPdfTab(tab));
+    tab.formFields = cloneFormFields(next);
+    tab.contentEditsDirty = isPdfContentEditsDirty(tab);
+    tab.contentEditsVersion += 1;
   }
 
   async function applyPdfPageMutation(
@@ -496,11 +597,7 @@
     if (!mutation || tab.locked || !tab.docId || tab.pageOperationBusy) {
       return null;
     }
-    const previousSnapshot = {
-      pageSpecs: clonePageSpecs(tab.pageSpecs),
-      annotations: cloneAnnotations(tab.annotations),
-      bookmarks: cloneBookmarkTree(tab.bookmarks),
-    };
+    const previousSnapshot = snapshotPdfTab(tab);
     tab.pageOperationBusy = true;
     try {
       errorMessage = null;
@@ -536,6 +633,29 @@
           tab.bookmarksDirty = !bookmarksEqual(tab.bookmarks, tab.savedBookmarks);
           tab.bookmarksVersion += 1;
         }
+      }
+      const remappedTextEdits = remapTextEditsForPageChange(
+        tab.textEdits,
+        mutation.oldToNewIndex,
+      );
+      const remappedImages = remapImagesForPageChange(
+        tab.images,
+        mutation.oldToNewIndex,
+      );
+      const remappedFormFields = remapFormFieldsForPageChange(
+        tab.formFields,
+        mutation.oldToNewIndex,
+      );
+      if (
+        !textEditsEqual(tab.textEdits, remappedTextEdits) ||
+        !imagePlacementsEqual(tab.images, remappedImages) ||
+        !formFieldsEqual(tab.formFields, remappedFormFields)
+      ) {
+        tab.textEdits = remappedTextEdits;
+        tab.images = remappedImages;
+        tab.formFields = remappedFormFields;
+        tab.contentEditsDirty = isPdfContentEditsDirty(tab);
+        tab.contentEditsVersion += 1;
       }
       return mutation.selectedIndices;
     } catch (err) {
@@ -652,14 +772,16 @@
     const pagesVersionAtSave = tab.pagesVersion;
     const bookmarksVersionAtSave = tab.bookmarksVersion;
     const annotationsVersionAtSave = tab.annotationsVersion;
+    const contentEditsVersionAtSave = tab.contentEditsVersion;
     const shouldSavePages = tab.pagesDirty;
+    const shouldSaveContentEdits = tab.contentEditsDirty;
     const shouldSaveBookmarks =
       tab.bookmarksDirty ||
       (shouldSavePages && tab.bookmarks.length > 0) ||
-      (!shouldSavePages && !tab.annotationsDirty);
+      (!shouldSavePages && !tab.annotationsDirty && !shouldSaveContentEdits);
     const shouldSaveAnnotations = tab.annotationsDirty;
 
-    if (shouldSavePages) {
+    if (shouldSavePages || shouldSaveContentEdits) {
       tab.pageOperationBusy = true;
     }
     try {
@@ -679,6 +801,31 @@
           // Pre-save page-plan snapshots reference the prior on-disk base document,
           // so reset history cleanly once the new page structure becomes the base.
           tab.editHistory.clear();
+        }
+      }
+      if (shouldSaveContentEdits) {
+        const hadObjectEdits = tab.textEdits.length > 0 || tab.images.length > 0;
+        const savedFormFields = await ipc.savePdfContentEdits(
+          tab.docId,
+          tab.textEdits,
+          tab.images,
+          tab.formFields,
+        );
+        if (
+          openTabs.some((t) => t.id === tab.id) &&
+          tab.contentEditsVersion === contentEditsVersionAtSave
+        ) {
+          tab.textEdits = [];
+          tab.savedTextEdits = [];
+          tab.images = [];
+          tab.savedImages = [];
+          tab.formFields = cloneFormFields(savedFormFields);
+          tab.savedFormFields = cloneFormFields(savedFormFields);
+          tab.contentEditsDirty = false;
+          tab.pagesVersion += 1;
+          if (hadObjectEdits) {
+            tab.editHistory.clear();
+          }
         }
       }
       if (shouldSaveBookmarks) {
@@ -709,7 +856,7 @@
     } catch (err) {
       errorMessage = formatError(err);
     } finally {
-      if (shouldSavePages) {
+      if (shouldSavePages || shouldSaveContentEdits) {
         tab.pageOperationBusy = false;
       }
     }
@@ -916,11 +1063,7 @@
     const tab = activePdfTab;
     if (!tab || tab.locked || !tab.docId || tab.pageOperationBusy) return;
     pdfViewerRef?.commitPendingEdits();
-    const currentSnapshot = {
-      pageSpecs: tab.pageSpecs,
-      annotations: tab.annotations,
-      bookmarks: tab.bookmarks,
-    };
+    const currentSnapshot = snapshotPdfTab(tab);
     const next =
       direction === "undo"
         ? tab.editHistory.peekUndo()
@@ -928,15 +1071,22 @@
     if (!next) return;
 
     const pageSpecsChanged = !pageSpecsEqual(tab.pageSpecs, next.pageSpecs);
-    if (pageSpecsChanged) {
+    const textEditsChanged = !textEditsEqual(tab.textEdits, next.textEdits);
+    if (pageSpecsChanged || textEditsChanged) {
       tab.pageOperationBusy = true;
       try {
         errorMessage = null;
-        const updatedPages = await ipc.applyPdfPagePlan(tab.docId, next.pageSpecs);
-        if (!openTabs.some((t) => t.id === tab.id)) return;
-        tab.pages = updatedPages;
-        tab.pageSpecs = clonePageSpecs(next.pageSpecs);
-        tab.pagesDirty = !pageSpecsEqual(tab.pageSpecs, tab.savedPageSpecs);
+        if (pageSpecsChanged) {
+          const updatedPages = await ipc.applyPdfPagePlan(tab.docId, next.pageSpecs);
+          if (!openTabs.some((t) => t.id === tab.id)) return;
+          tab.pages = updatedPages;
+          tab.pageSpecs = clonePageSpecs(next.pageSpecs);
+          tab.pagesDirty = !pageSpecsEqual(tab.pageSpecs, tab.savedPageSpecs);
+        }
+        if (textEditsChanged) {
+          await ipc.applyPdfTextEdits(tab.docId, next.textEdits);
+          if (!openTabs.some((t) => t.id === tab.id)) return;
+        }
         tab.pagesVersion += 1;
       } catch (err) {
         errorMessage = formatError(err);
@@ -946,7 +1096,7 @@
       }
     }
 
-    // Commit stack transition only after any async PDFium page plan update succeeded
+    // Commit stack transition only after any async PDFium update succeeded
     if (direction === "undo") {
       tab.editHistory.commitUndo(currentSnapshot);
     } else {
@@ -959,6 +1109,11 @@
     tab.bookmarks = cloneBookmarkTree(next.bookmarks);
     tab.bookmarksDirty = !bookmarksEqual(tab.bookmarks, tab.savedBookmarks);
     tab.bookmarksVersion += 1;
+    tab.textEdits = cloneTextEdits(next.textEdits);
+    tab.images = cloneImagePlacements(next.images);
+    tab.formFields = cloneFormFields(next.formFields);
+    tab.contentEditsDirty = isPdfContentEditsDirty(tab);
+    tab.contentEditsVersion += 1;
   }
 
   function handleUndo() {
@@ -1282,6 +1437,9 @@
         pagesVersion={activePdfTab.pagesVersion}
         bookmarks={activePdfTab.bookmarks}
         annotations={activePdfTab.annotations}
+        textEdits={activePdfTab.textEdits}
+        images={activePdfTab.images}
+        formFields={activePdfTab.formFields}
         locked={activePdfTab.locked}
         incorrectPassword={activePdfTab.incorrectPassword}
         passwordAttemptSeq={activePdfTab.passwordAttemptSeq}
@@ -1305,6 +1463,9 @@
         }}
         onBookmarksChange={(next) => handlePdfBookmarksChange(activePdfTab, next)}
         onAnnotationsChange={(next) => handlePdfAnnotationsChange(activePdfTab, next)}
+        onTextEditsChange={(next) => handlePdfTextEditsChange(activePdfTab, next)}
+        onImagesChange={(next) => handlePdfImagesChange(activePdfTab, next)}
+        onFormFieldsChange={(next) => handlePdfFormFieldsChange(activePdfTab, next)}
         onRotatePages={(selected, delta) =>
           handleRotatePdfPages(activePdfTab, selected, delta)
         }

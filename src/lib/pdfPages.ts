@@ -1,12 +1,20 @@
 import type {
   PdfAnnotation,
   PdfBookmarkItem,
+  PdfFormFieldInfo,
+  PdfImagePlacement,
   PdfPageDimension,
   PdfPageSource,
   PdfPageSpec,
+  PdfTextEdit,
 } from "./ipc";
 import { cloneAnnotations } from "./pdfAnnotations";
 import { cloneBookmarkTree } from "./pdfBookmarks";
+import {
+  cloneFormFields,
+  cloneImagePlacements,
+  cloneTextEdits,
+} from "./pdfContentEdits";
 
 const MAX_PDF_HISTORY_STEPS = 100;
 const DEFAULT_BLANK_WIDTH_PT = 612;
@@ -355,6 +363,9 @@ export interface PdfEditSnapshot {
   pageSpecs: PdfPageSpec[];
   annotations: PdfAnnotation[];
   bookmarks: PdfBookmarkItem[];
+  textEdits: PdfTextEdit[];
+  images: PdfImagePlacement[];
+  formFields: PdfFormFieldInfo[];
 }
 
 function cloneSnapshot(snapshot: PdfEditSnapshot): PdfEditSnapshot {
@@ -362,6 +373,9 @@ function cloneSnapshot(snapshot: PdfEditSnapshot): PdfEditSnapshot {
     pageSpecs: clonePageSpecs(snapshot.pageSpecs),
     annotations: cloneAnnotations(snapshot.annotations),
     bookmarks: cloneBookmarkTree(snapshot.bookmarks),
+    textEdits: cloneTextEdits(snapshot.textEdits),
+    images: cloneImagePlacements(snapshot.images),
+    formFields: cloneFormFields(snapshot.formFields),
   };
 }
 

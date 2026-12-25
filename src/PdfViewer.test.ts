@@ -1092,3 +1092,328 @@ describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Inse
     ]);
   });
 });
+
+describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Filling", () => {
+  it("selects and edits existing text blocks in-place with subset font fallback indicator, Undo/Redo, and Ctrl+S save", async () => {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/contract.pdf": {
+          pages: [
+            {
+              text: "Agreement Title\nSubsetted Clause",
+              textBlocks: [
+                {
+                  objectIndex: 0,
+                  pageIndex: 0,
+                  text: "Agreement Title",
+                  rect: { left: 0.12, top: 0.12, width: 0.4, height: 0.04 },
+                  fontName: "Helvetica",
+                  fontSizePt: 16,
+                  isSubsetFont: false,
+                  fallbackFont: "Helvetica",
+                  color: "#000000",
+                },
+                {
+                  objectIndex: 1,
+                  pageIndex: 0,
+                  text: "Subsetted Clause",
+                  rect: { left: 0.12, top: 0.24, width: 0.45, height: 0.04 },
+                  fontName: "ABCDEF+TimesNewRomanPS-BoldMT",
+                  fontSizePt: 12,
+                  isSubsetFont: true,
+                  fallbackFont: "Times-Bold",
+                  color: "#112233",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/contract.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("pdf-page")).toHaveLength(1);
+    });
+
+    // Open contextual PDF editing strip and activate Edit Text mode
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Edit Text" }));
+
+    const blocks = await screen.findAllByTestId("pdf-text-block");
+    expect(blocks).toHaveLength(2);
+
+    // Click the subsetted font block — should show fallback font badge
+    await user.click(blocks[1]);
+    expect(screen.getByTestId("subset-font-fallback-badge")).toHaveTextContent(
+      /Times-Bold/,
+    );
+
+    const editor = screen.getByTestId("pdf-text-block-editor");
+    await user.clear(editor);
+    await user.type(editor, "Revised Clause Text");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    await waitFor(() => {
+      expect(fake.appliedPdfTextEdits).toHaveLength(1);
+    });
+    expect(fake.appliedPdfTextEdits[0].textEdits).toEqual([
+      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text" },
+    ]);
+
+    // Undo restores empty text edits; Redo reapplies the edit
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(fake.appliedPdfTextEdits).toHaveLength(2);
+    });
+    expect(fake.appliedPdfTextEdits[1].textEdits).toEqual([]);
+
+    await user.keyboard("{Control>}y{/Control}");
+    await waitFor(() => {
+      expect(fake.appliedPdfTextEdits).toHaveLength(3);
+    });
+    expect(fake.appliedPdfTextEdits[2].textEdits).toEqual([
+      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text" },
+    ]);
+
+    // Ctrl+S persists the modified text object
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfContentEdits).toHaveLength(1);
+    });
+    expect(fake.savedPdfContentEdits[0].textEdits).toEqual([
+      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text" },
+    ]);
+  });
+
+  it("inserts an image/signature onto a PDF page, repositions, resizes, deletes, Undoes/Redoes, and persists via Ctrl+S", async () => {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/sign.pdf": {
+          pages: [{ text: "Sign below" }],
+        },
+      },
+      images: {
+        "C:/Images/signature.png":
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      },
+      nextOpenPath: "C:/Docs/sign.pdf",
+      nextOpenImagePath: "C:/Images/signature.png",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("pdf-page")).toHaveLength(1);
+    });
+
+    // Mock page bounding rect for deterministic drag coordinates
+    const pageEl = screen.getByTestId("pdf-page");
+    vi.spyOn(pageEl, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 500,
+      bottom: 700,
+      width: 500,
+      height: 700,
+      toJSON: () => ({}),
+    });
+
+    // Open contextual PDF editing strip and insert image
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Insert Image" }));
+
+    const imageEl = await screen.findByTestId("pdf-image-placement");
+    const initialLeft = imageEl.style.left;
+    const initialWidth = imageEl.style.width;
+
+    // Move image by dragging move handle
+    const moveHandle = screen.getByTestId("image-move-handle");
+    fireEvent.mouseDown(moveHandle, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 150, clientY: 170 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pdf-image-placement").style.left).not.toBe(
+        initialLeft,
+      );
+    });
+
+    // Resize image by dragging resize handle
+    const resizeHandle = screen.getByTestId("image-resize-handle");
+    fireEvent.mouseDown(resizeHandle, { button: 0, clientX: 200, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 260, clientY: 250 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pdf-image-placement").style.width).not.toBe(
+        initialWidth,
+      );
+    });
+    const resizedWidth = screen.getByTestId("pdf-image-placement").style.width;
+
+    // Delete image, then Undo deletion so it returns with its resized dimensions
+    await user.click(screen.getByRole("button", { name: "Delete Image" }));
+    expect(screen.queryByTestId("pdf-image-placement")).not.toBeInTheDocument();
+
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(screen.getByTestId("pdf-image-placement")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("pdf-image-placement").style.width).toBe(
+      resizedWidth,
+    );
+
+    // Ctrl+S persists the placed image
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfContentEdits).toHaveLength(1);
+    });
+    expect(fake.savedPdfContentEdits[0].images).toHaveLength(1);
+    expect(fake.savedPdfContentEdits[0].images[0].rect.width).toBeGreaterThan(
+      0.35,
+    );
+  });
+
+  it("fills interactive AcroForm fields (text, checkbox, radio, select) directly on the page with Undo/Redo and Ctrl+S save", async () => {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/form.pdf": {
+          pages: [{ text: "Registration Form" }],
+          formFields: [
+            {
+              id: "form-p0-0",
+              name: "full_name",
+              pageIndex: 0,
+              kind: "text",
+              rect: { left: 0.12, top: 0.15, width: 0.35, height: 0.04 },
+              value: "Initial Name",
+              checked: false,
+              options: [],
+              exportValue: "",
+              multiline: false,
+              readOnly: false,
+            },
+            {
+              id: "form-p0-1",
+              name: "agree_terms",
+              pageIndex: 0,
+              kind: "checkbox",
+              rect: { left: 0.12, top: 0.25, width: 0.03, height: 0.03 },
+              value: "",
+              checked: false,
+              options: [],
+              exportValue: "Yes",
+              multiline: false,
+              readOnly: false,
+            },
+            {
+              id: "form-p0-2",
+              name: "plan_tier",
+              pageIndex: 0,
+              kind: "radio",
+              rect: { left: 0.12, top: 0.35, width: 0.03, height: 0.03 },
+              value: "",
+              checked: true,
+              options: [],
+              exportValue: "Basic",
+              multiline: false,
+              readOnly: false,
+            },
+            {
+              id: "form-p0-3",
+              name: "plan_tier",
+              pageIndex: 0,
+              kind: "radio",
+              rect: { left: 0.25, top: 0.35, width: 0.03, height: 0.03 },
+              value: "",
+              checked: false,
+              options: [],
+              exportValue: "Pro",
+              multiline: false,
+              readOnly: false,
+            },
+            {
+              id: "form-p0-4",
+              name: "country",
+              pageIndex: 0,
+              kind: "select",
+              rect: { left: 0.12, top: 0.45, width: 0.3, height: 0.04 },
+              value: "USA",
+              checked: false,
+              options: ["USA", "Canada", "Japan"],
+              exportValue: "",
+              multiline: false,
+              readOnly: false,
+            },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/form.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("pdf-form-field")).toHaveLength(5);
+    });
+
+    // 1. Edit text field
+    const nameInput = screen.getByRole("textbox", { name: "full_name" });
+    await user.clear(nameInput);
+    await user.type(nameInput, "Miles Davis{Enter}");
+
+    // 2. Toggle checkbox
+    const agreeCheckbox = screen.getByRole("checkbox", { name: "agree_terms" });
+    await user.click(agreeCheckbox);
+    expect(agreeCheckbox).toBeChecked();
+
+    // 3. Switch radio button group to Pro
+    const basicRadio = screen.getByRole("radio", { name: "plan_tier Basic" });
+    const proRadio = screen.getByRole("radio", { name: "plan_tier Pro" });
+    await user.click(proRadio);
+    expect(proRadio).toBeChecked();
+    expect(basicRadio).not.toBeChecked();
+
+    // 4. Select dropdown option
+    const countrySelect = screen.getByRole("combobox", { name: "country" });
+    await user.selectOptions(countrySelect, "Japan");
+    expect(countrySelect).toHaveValue("Japan");
+
+    // Multi-step Undo/Redo across form edits
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard("{Control>}z{/Control}");
+    expect(countrySelect).toHaveValue("USA");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(basicRadio).toBeChecked();
+    expect(proRadio).not.toBeChecked();
+
+    await user.keyboard("{Control>}y{/Control}");
+    await user.keyboard("{Control>}y{/Control}");
+    expect(proRadio).toBeChecked();
+    expect(countrySelect).toHaveValue("Japan");
+
+    // Ctrl+S persists all filled AcroForm values
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfContentEdits).toHaveLength(1);
+    });
+    const persisted = fake.savedPdfContentEdits[0].formFields;
+    expect(persisted.find((f) => f.name === "full_name")?.value).toBe(
+      "Miles Davis",
+    );
+    expect(persisted.find((f) => f.name === "agree_terms")?.checked).toBe(true);
+    expect(
+      persisted.find((f) => f.name === "plan_tier" && f.exportValue === "Pro")
+        ?.checked,
+    ).toBe(true);
+    expect(persisted.find((f) => f.name === "country")?.value).toBe("Japan");
+  });
+});

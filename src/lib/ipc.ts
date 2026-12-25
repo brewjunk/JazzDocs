@@ -59,6 +59,47 @@ export interface PdfTextSpan {
   rect: PdfNormalizedRect;
 }
 
+export interface PdfTextBlock {
+  objectIndex: number;
+  pageIndex: number;
+  text: string;
+  rect: PdfNormalizedRect;
+  fontName: string;
+  fontSizePt: number;
+  isSubsetFont: boolean;
+  fallbackFont: string;
+  color: string;
+}
+
+export interface PdfTextEdit {
+  pageIndex: number;
+  objectIndex: number;
+  text: string;
+}
+
+export interface PdfImagePlacement {
+  id: string;
+  pageIndex: number;
+  rect: PdfNormalizedRect;
+  imageDataUrl: string;
+}
+
+export type PdfFormFieldKind = "text" | "checkbox" | "radio" | "select";
+
+export interface PdfFormFieldInfo {
+  id: string;
+  name: string;
+  pageIndex: number;
+  kind: PdfFormFieldKind;
+  rect: PdfNormalizedRect;
+  value: string;
+  checked: boolean;
+  options: string[];
+  exportValue: string;
+  multiline: boolean;
+  readOnly: boolean;
+}
+
 export type PdfAnnotationKind =
   | "highlight"
   | "underline"
@@ -93,6 +134,7 @@ export interface PdfDocumentInfo {
   pages: PdfPageDimension[];
   bookmarks: PdfBookmarkItem[];
   annotations: PdfAnnotation[];
+  formFields?: PdfFormFieldInfo[];
 }
 
 export type OpenPdfResponse =
@@ -176,6 +218,18 @@ export interface JazzDocsIpc {
     pageIndices: number[],
     outputPath: string,
   ): Promise<void>;
+  getPdfPageTextBlocks(
+    docId: string,
+    pageIndex: number,
+  ): Promise<PdfTextBlock[]>;
+  applyPdfTextEdits(docId: string, textEdits: PdfTextEdit[]): Promise<void>;
+  savePdfContentEdits(
+    docId: string,
+    textEdits: PdfTextEdit[],
+    images: PdfImagePlacement[],
+    formFields: PdfFormFieldInfo[],
+  ): Promise<PdfFormFieldInfo[]>;
+  readImageAsDataUrl(path: string): Promise<string>;
   closePdfDocument(docId: string): Promise<void>;
   printPdfDocument(docId: string): Promise<void>;
   exportMarkdownToPdf(
@@ -190,6 +244,7 @@ export interface JazzDocsIpc {
   ): Promise<void>;
   pickOpenDocumentPath(): Promise<string | null>;
   pickOpenPdfPath(): Promise<string | null>;
+  pickOpenImagePath(): Promise<string | null>;
   pickSaveMarkdownPath(defaultFileName: string): Promise<string | null>;
   pickSavePdfPath(defaultFileName: string): Promise<string | null>;
   onFileDrop(handler: (paths: string[]) => void): Promise<() => void>;

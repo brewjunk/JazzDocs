@@ -7,9 +7,13 @@ import type {
   OpenPdfResponse,
   PdfAnnotation,
   PdfBookmarkItem,
+  PdfFormFieldInfo,
+  PdfImagePlacement,
   PdfPageDimension,
   PdfPageSpec,
   PdfSearchMatch,
+  PdfTextBlock,
+  PdfTextEdit,
   PdfTextSpan,
   RecentDocument,
   RenderedPdfPage,
@@ -18,6 +22,11 @@ import type {
 } from "../lib/ipc";
 import { cloneAnnotations } from "../lib/pdfAnnotations";
 import { cloneBookmarkTree } from "../lib/pdfBookmarks";
+import {
+  cloneFormFields,
+  cloneImagePlacements,
+  cloneTextEdits,
+} from "../lib/pdfContentEdits";
 
 export interface FakePdfPage {
   widthPt?: number;
@@ -25,6 +34,15 @@ export interface FakePdfPage {
   rotationDegrees?: number;
   text: string;
   textSpans?: PdfTextSpan[];
+  textBlocks?: PdfTextBlock[];
+}
+
+export interface FakePdfContentEditsSaveCall {
+  docId: string;
+  path: string;
+  textEdits: PdfTextEdit[];
+  images: PdfImagePlacement[];
+  formFields: PdfFormFieldInfo[];
 }
 
 export interface FakePdfPagesSaveCall {
@@ -45,6 +63,7 @@ export interface FakePdfFixture {
   pages: FakePdfPage[];
   bookmarks?: PdfBookmarkItem[];
   annotations?: PdfAnnotation[];
+  formFields?: PdfFormFieldInfo[];
 }
 
 export interface FakePdfBookmarksSaveCall {
@@ -66,8 +85,10 @@ export interface FakeIpcOptions {
   initialRecent?: RecentDocument[];
   files?: Record<string, string>;
   pdfs?: Record<string, FakePdfFixture>;
+  images?: Record<string, string>;
   nextOpenPath?: string | null;
   nextOpenPdfPath?: string | null;
+  nextOpenImagePath?: string | null;
   nextSavePath?: string | null;
   nextSavePdfPath?: string | null;
   isSecondaryWindow?: boolean;
@@ -102,6 +123,8 @@ export interface FakeIpcController {
   savedPdfBookmarks: FakePdfBookmarksSaveCall[];
   savedPdfAnnotations: FakePdfAnnotationsSaveCall[];
   savedPdfPages: FakePdfPagesSaveCall[];
+  savedPdfContentEdits: FakePdfContentEditsSaveCall[];
+  appliedPdfTextEdits: Array<{ docId: string; textEdits: PdfTextEdit[] }>;
   extractedPdfs: FakePdfExtractCall[];
   closedPdfDocIds: string[];
   printedPdfDocIds: string[];
@@ -113,6 +136,7 @@ export interface FakeIpcController {
   triggerExternalChange(path: string, content: string): void;
   setNextOpenPath(path: string | null): void;
   setNextOpenPdfPath(path: string | null): void;
+  setNextOpenImagePath(path: string | null): void;
   setNextSavePath(path: string | null): void;
   setNextSavePdfPath(path: string | null): void;
   windowActions: Array<"minimize" | "toggleMaximize" | "close">;
@@ -147,6 +171,26 @@ function defaultTextSpansForPage(page: FakePdfPage): PdfTextSpan[] {
   }));
 }
 
+function defaultTextBlocksForPage(
+  page: FakePdfPage,
+  pageIndex: number,
+): PdfTextBlock[] {
+  if (page.textBlocks) {
+    return page.textBlocks.map((b) => ({ ...b, rect: { ...b.rect } }));
+  }
+  return defaultTextSpansForPage(page).map((span, idx) => ({
+    objectIndex: idx,
+    pageIndex,
+    text: span.text,
+    rect: { ...span.rect },
+    fontName: "Helvetica",
+    fontSizePt: 14,
+    isSubsetFont: false,
+    fallbackFont: "Helvetica",
+    color: "#000000",
+  }));
+}
+
 export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   let theme: Theme = options.initialTheme ?? "light";
   let reopenLastSession: boolean = options.initialReopenLastSession ?? false;
@@ -158,9 +202,11 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     : { openPaths: [], activePath: null };
   const files: Record<string, string> = { ...(options.files ?? {}) };
   const pdfs: Record<string, FakePdfFixture> = { ...(options.pdfs ?? {}) };
+  const images: Record<string, string> = { ...(options.images ?? {}) };
   let recent: RecentDocument[] = [...(options.initialRecent ?? [])];
   let nextOpenPath: string | null = options.nextOpenPath ?? null;
   let nextOpenPdfPath: string | null = options.nextOpenPdfPath ?? null;
+  let nextOpenImagePath: string | null = options.nextOpenImagePath ?? null;
   let nextSavePath: string | null = options.nextSavePath ?? null;
   let nextSavePdfPath: string | null = options.nextSavePdfPath ?? null;
   const isSecondary = options.isSecondaryWindow ?? false;
@@ -174,6 +220,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const savedPdfBookmarks: FakePdfBookmarksSaveCall[] = [];
   const savedPdfAnnotations: FakePdfAnnotationsSaveCall[] = [];
   const savedPdfPages: FakePdfPagesSaveCall[] = [];
+  const savedPdfContentEdits: FakePdfContentEditsSaveCall[] = [];
+  const appliedPdfTextEdits: Array<{ docId: string; textEdits: PdfTextEdit[] }> = [];
   const extractedPdfs: FakePdfExtractCall[] = [];
   const closedPdfDocIds: string[] = [];
   const printedPdfDocIds: string[] = [];
@@ -189,6 +237,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       fixture: FakePdfFixture;
       basePages: FakePdfPage[];
       livePages: FakePdfPage[];
+      textEdits: PdfTextEdit[];
     }
   >();
 
@@ -197,6 +246,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       ...p,
       ...(p.textSpans
         ? { textSpans: p.textSpans.map((s) => ({ text: s.text, rect: { ...s.rect } })) }
+        : {}),
+      ...(p.textBlocks
+        ? { textBlocks: p.textBlocks.map((b) => ({ ...b, rect: { ...b.rect } })) }
         : {}),
     }));
   }
@@ -230,6 +282,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     savedPdfBookmarks,
     savedPdfAnnotations,
     savedPdfPages,
+    savedPdfContentEdits,
+    appliedPdfTextEdits,
     extractedPdfs,
     closedPdfDocIds,
     printedPdfDocIds,
@@ -250,6 +304,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     setNextOpenPdfPath(path: string | null) {
       nextOpenPdfPath = path;
+    },
+    setNextOpenImagePath(path: string | null) {
+      nextOpenImagePath = path;
     },
     setNextSavePath(path: string | null) {
       nextSavePath = path;
@@ -355,7 +412,13 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       const docId = `pdf-${nextPdfId++}`;
       const basePages = cloneFakePages(fixture.pages);
       const livePages = cloneFakePages(fixture.pages);
-      openPdfMap.set(docId, { path, fixture, basePages, livePages });
+      openPdfMap.set(docId, {
+        path,
+        fixture,
+        basePages,
+        livePages,
+        textEdits: [],
+      });
       recordRecent(path, "pdf");
       return {
         status: "opened",
@@ -367,6 +430,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
           pages: toPageDimensions(livePages),
           bookmarks: cloneBookmarkTree(fixture.bookmarks ?? []),
           annotations: cloneAnnotations(fixture.annotations ?? []),
+          formFields: cloneFormFields(fixture.formFields ?? []),
         },
       };
     },
@@ -575,6 +639,82 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         pages: cloneFakePages(chosen),
       });
     },
+    async getPdfPageTextBlocks(
+      docId: string,
+      pageIndex: number,
+    ): Promise<PdfTextBlock[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const page = entry.livePages[pageIndex];
+      if (!page) {
+        throw new Error(`Page index ${pageIndex} out of bounds`);
+      }
+      const blocks = defaultTextBlocksForPage(page, pageIndex);
+      for (const edit of entry.textEdits) {
+        if (edit.pageIndex !== pageIndex) continue;
+        const target = blocks.find((b) => b.objectIndex === edit.objectIndex);
+        if (target) {
+          target.text = edit.text;
+        }
+      }
+      return blocks;
+    },
+    async applyPdfTextEdits(
+      docId: string,
+      textEdits: PdfTextEdit[],
+    ): Promise<void> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      entry.textEdits = cloneTextEdits(textEdits);
+      appliedPdfTextEdits.push({
+        docId,
+        textEdits: cloneTextEdits(textEdits),
+      });
+    },
+    async savePdfContentEdits(
+      docId: string,
+      textEdits: PdfTextEdit[],
+      imagesToSave: PdfImagePlacement[],
+      formFields: PdfFormFieldInfo[],
+    ): Promise<PdfFormFieldInfo[]> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      for (const edit of textEdits) {
+        const page = entry.livePages[edit.pageIndex];
+        if (!page) continue;
+        const blocks = defaultTextBlocksForPage(page, edit.pageIndex);
+        const target = blocks.find((b) => b.objectIndex === edit.objectIndex);
+        if (target) {
+          target.text = edit.text;
+        }
+        page.textBlocks = blocks;
+        page.text = blocks.map((b) => b.text).join("\n");
+      }
+      entry.textEdits = [];
+      entry.fixture.pages = cloneFakePages(entry.livePages);
+      entry.basePages = cloneFakePages(entry.livePages);
+      const persistedFields = cloneFormFields(
+        formFields.length > 0 ? formFields : (entry.fixture.formFields ?? []),
+      );
+      entry.fixture.formFields = persistedFields;
+      savedPdfContentEdits.push({
+        docId,
+        path: entry.path,
+        textEdits: cloneTextEdits(textEdits),
+        images: cloneImagePlacements(imagesToSave),
+        formFields: cloneFormFields(persistedFields),
+      });
+      return cloneFormFields(persistedFields);
+    },
+    async readImageAsDataUrl(path: string): Promise<string> {
+      return images[path] ?? WHITE_PNG_DATA_URL;
+    },
     async closePdfDocument(docId: string): Promise<void> {
       openPdfMap.delete(docId);
       closedPdfDocIds.push(docId);
@@ -604,6 +744,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async pickOpenPdfPath(): Promise<string | null> {
       return nextOpenPdfPath;
+    },
+    async pickOpenImagePath(): Promise<string | null> {
+      return nextOpenImagePath;
     },
     async pickSaveMarkdownPath(_defaultFileName: string): Promise<string | null> {
       return nextSavePath;

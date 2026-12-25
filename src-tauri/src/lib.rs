@@ -7,8 +7,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use core::{
     AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfAnnotation, PdfBookmarkItem,
-    PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextSpan, RecentDocument, SessionState,
-    Theme,
+    PdfFormFieldInfo, PdfImagePlacement, PdfPageDimension, PdfPageSpec, PdfSearchMatch,
+    PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument, SessionState, Theme,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -248,6 +248,59 @@ async fn extract_pdf_pages(
 }
 
 #[tauri::command]
+async fn get_pdf_page_text_blocks(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    page_index: usize,
+) -> Result<Vec<PdfTextBlock>, String> {
+    run_blocking_core(core, "PDF page text blocks", move |core| {
+        core.get_pdf_page_text_blocks(&doc_id, page_index)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn apply_pdf_text_edits(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    text_edits: Vec<PdfTextEdit>,
+) -> Result<(), String> {
+    run_blocking_core(core, "PDF apply text edits", move |core| {
+        core.apply_pdf_text_edits(&doc_id, &text_edits)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_pdf_content_edits(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    text_edits: Vec<PdfTextEdit>,
+    images: Vec<PdfImagePlacement>,
+    form_fields: Vec<PdfFormFieldInfo>,
+) -> Result<Vec<PdfFormFieldInfo>, String> {
+    run_blocking_core(core, "PDF save content edits", move |core| {
+        core.save_pdf_content_edits(&doc_id, &text_edits, &images, &form_fields)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_image_as_data_url(
+    core: State<'_, Arc<AppCore>>,
+    path: String,
+) -> Result<String, String> {
+    run_blocking_core(core, "Read image as data URL", move |core| {
+        core.read_image_as_data_url(&PathBuf::from(path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
     core.close_pdf_document(&doc_id);
 }
@@ -348,6 +401,10 @@ pub fn run() {
             apply_pdf_page_plan,
             save_pdf_pages,
             extract_pdf_pages,
+            get_pdf_page_text_blocks,
+            apply_pdf_text_edits,
+            save_pdf_content_edits,
+            read_image_as_data_url,
             close_pdf_document,
             print_pdf_document,
             export_markdown_to_pdf,

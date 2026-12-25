@@ -4,12 +4,24 @@
     JazzDocsIpc,
     PdfAnnotation,
     PdfBookmarkItem,
+    PdfFormFieldInfo,
+    PdfImagePlacement,
     PdfNormalizedPoint,
     PdfNormalizedRect,
     PdfPageDimension,
     PdfSearchMatch,
+    PdfTextBlock,
+    PdfTextEdit,
     PdfTextSpan,
   } from "../lib/ipc";
+  import {
+    clampImageRect,
+    clampImageResizeRect,
+    DEFAULT_IMAGE_HEIGHT_NORM,
+    DEFAULT_IMAGE_WIDTH_NORM,
+    nextUniqueImageId,
+    upsertTextEdit,
+  } from "../lib/pdfContentEdits";
   import {
     annotationKindLabel,
     annotationScrollTop,
@@ -77,6 +89,9 @@
     pagesVersion: number;
     bookmarks: PdfBookmarkItem[];
     annotations: PdfAnnotation[];
+    textEdits: PdfTextEdit[];
+    images: PdfImagePlacement[];
+    formFields: PdfFormFieldInfo[];
     locked: boolean;
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
@@ -94,6 +109,9 @@
     onClosePageManager: () => void;
     onBookmarksChange: (next: PdfBookmarkItem[]) => void;
     onAnnotationsChange: (next: PdfAnnotation[]) => void;
+    onTextEditsChange: (next: PdfTextEdit[]) => Promise<void>;
+    onImagesChange: (next: PdfImagePlacement[]) => void;
+    onFormFieldsChange: (next: PdfFormFieldInfo[]) => void;
     onRotatePages: (
       selectedIndices: number[],
       deltaDegrees: number,
@@ -118,6 +136,9 @@
     pagesVersion,
     bookmarks,
     annotations,
+    textEdits,
+    images,
+    formFields,
     locked,
     incorrectPassword,
     passwordAttemptSeq,
@@ -135,6 +156,9 @@
     onClosePageManager,
     onBookmarksChange,
     onAnnotationsChange,
+    onTextEditsChange,
+    onImagesChange,
+    onFormFieldsChange,
     onRotatePages,
     onMovePages,
     onReorderPage,
@@ -195,12 +219,32 @@
     points: PdfNormalizedPoint[];
   } | null>(null);
 
+  let textBlockRevision = $state(0);
+  let editingTextBlock = $state<PdfTextBlock | null>(null);
+  let editingTextDraft = $state("");
+  let editingTextInputEl = $state<HTMLInputElement | null>(null);
+
+  let selectedImageId = $state<string | null>(null);
+  let imageDrag = $state<{
+    id: string;
+    mode: "move" | "resize";
+    pageEl: HTMLElement;
+    startX: number;
+    startY: number;
+    originRect: PdfNormalizedRect;
+    currentRect: PdfNormalizedRect;
+  } | null>(null);
+
+  let formTextDrafts = $state<Record<string, string>>({});
+
   let activeWindowDragCleanup: (() => void) | null = null;
 
   const pageCache = new BoundedPageCache();
   const inFlightRenders = new Set<string>();
   const pageTextCache = new Map<number, PdfTextSpan[]>();
   const inFlightText = new Set<string>();
+  const pageTextBlockCache = new Map<number, PdfTextBlock[]>();
+  const inFlightTextBlocks = new Set<string>();
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
   let lastLockedPath: string | null = null;
@@ -258,9 +302,36 @@
       : null,
   );
 
+  const imagesByPage = $derived.by(() => {
+    const map = new Map<number, PdfImagePlacement[]>();
+    for (const img of images) {
+      let bucket = map.get(img.pageIndex);
+      if (!bucket) {
+        bucket = [];
+        map.set(img.pageIndex, bucket);
+      }
+      bucket.push(img);
+    }
+    return map;
+  });
+
+  const formFieldsByPage = $derived.by(() => {
+    const map = new Map<number, PdfFormFieldInfo[]>();
+    for (const field of formFields) {
+      let bucket = map.get(field.pageIndex);
+      if (!bucket) {
+        bucket = [];
+        map.set(field.pageIndex, bucket);
+      }
+      bucket.push(field);
+    }
+    return map;
+  });
+
   const renderedVisiblePages = $derived.by(() => {
     void renderRevision;
     void textRevision;
+    void textBlockRevision;
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     return visibleLayouts.map((layout) => {
       const targetPixelWidth = computeHiDpiPixelWidth(layout.width, dpr);
@@ -269,7 +340,10 @@
         rendered: pageCache.getBestForPage(layout.pageIndex, targetPixelWidth),
         matches: matchesByPage.get(layout.pageIndex) ?? [],
         textSpans: pageTextCache.get(layout.pageIndex) ?? [],
+        textBlocks: pageTextBlockCache.get(layout.pageIndex) ?? [],
         pageAnnotations: annotationsByPage.get(layout.pageIndex) ?? [],
+        pageImages: imagesByPage.get(layout.pageIndex) ?? [],
+        pageFormFields: formFieldsByPage.get(layout.pageIndex) ?? [],
       };
     });
   });
@@ -353,6 +427,8 @@
     bookmarksDrawerRef?.commitPendingRename();
     bookmarksDrawerRef?.commitPendingNoteEdit();
     commitAnnotationText();
+    commitTextBlockEdit();
+    commitAllFormTextDrafts();
   }
 
   function handleWheel(event: WheelEvent) {
@@ -522,9 +598,206 @@
 
   function handleToggleInk() {
     commitAnnotationText();
+    commitTextBlockEdit();
     pendingSelection = null;
     selectedAnnotationId = null;
+    selectedImageId = null;
     activeTool = activeTool === "ink" ? "select" : "ink";
+  }
+
+  function handleToggleEditText() {
+    commitAnnotationText();
+    commitTextBlockEdit();
+    pendingSelection = null;
+    selectedAnnotationId = null;
+    selectedImageId = null;
+    activeTool = activeTool === "editText" ? "select" : "editText";
+  }
+
+  function startEditingTextBlock(block: PdfTextBlock) {
+    commitTextBlockEdit();
+    editingTextBlock = block;
+    editingTextDraft = block.text;
+    void tick().then(() => {
+      editingTextInputEl?.focus();
+      editingTextInputEl?.select();
+    });
+  }
+
+  function commitTextBlockEdit() {
+    const current = editingTextBlock;
+    if (!current) return;
+    editingTextBlock = null;
+    if (editingTextDraft === current.text) return;
+    const next = upsertTextEdit(textEdits, {
+      pageIndex: current.pageIndex,
+      objectIndex: current.objectIndex,
+      text: editingTextDraft,
+    });
+    void onTextEditsChange(next);
+  }
+
+  function cancelTextBlockEdit() {
+    editingTextBlock = null;
+    editingTextDraft = "";
+  }
+
+  async function handleInsertImage() {
+    if (locked || !docId) return;
+    commitAnnotationText();
+    commitTextBlockEdit();
+    const imagePath = await ipc.pickOpenImagePath();
+    if (!imagePath || !docId) return;
+    const dataUrl = await ipc.readImageAsDataUrl(imagePath);
+    const targetPageIndex = visibleLayouts[0]?.pageIndex ?? 0;
+    const rect = clampImageRect({
+      left: 0.36,
+      top: 0.38,
+      width: DEFAULT_IMAGE_WIDTH_NORM,
+      height: DEFAULT_IMAGE_HEIGHT_NORM,
+    });
+    const id = nextUniqueImageId(images);
+    const created: PdfImagePlacement = {
+      id,
+      pageIndex: targetPageIndex,
+      rect,
+      imageDataUrl: dataUrl,
+    };
+    onImagesChange([...images, created]);
+    activeTool = "select";
+    selectedAnnotationId = null;
+    selectedImageId = id;
+    onOpenAnnotationStrip();
+  }
+
+  function effectiveImageRect(img: PdfImagePlacement): PdfNormalizedRect {
+    if (imageDrag && imageDrag.id === img.id) {
+      return imageDrag.currentRect;
+    }
+    return img.rect;
+  }
+
+  function startImageDrag(
+    event: MouseEvent,
+    img: PdfImagePlacement,
+    mode: "move" | "resize",
+  ) {
+    if (event.button !== 0) return;
+    const handleEl = event.currentTarget as HTMLElement | null;
+    const pageEl = handleEl?.closest<HTMLElement>('[data-testid="pdf-page"]');
+    if (!pageEl) return;
+
+    event.stopPropagation();
+    event.preventDefault();
+    commitAnnotationText();
+    commitTextBlockEdit();
+    onOpenAnnotationStrip();
+    selectedAnnotationId = null;
+    selectedImageId = img.id;
+
+    const originRect = { ...img.rect };
+    imageDrag = {
+      id: img.id,
+      mode,
+      pageEl,
+      startX: event.clientX,
+      startY: event.clientY,
+      originRect,
+      currentRect: { ...originRect },
+    };
+
+    startWindowDrag(
+      (moveEvent) => {
+        if (!imageDrag) return;
+        const pageRect = imageDrag.pageEl.getBoundingClientRect();
+        if (pageRect.width <= 0 || pageRect.height <= 0) return;
+        const dx = (moveEvent.clientX - imageDrag.startX) / pageRect.width;
+        const dy = (moveEvent.clientY - imageDrag.startY) / pageRect.height;
+        const nextRect =
+          imageDrag.mode === "move"
+            ? clampImageRect({
+                left: imageDrag.originRect.left + dx,
+                top: imageDrag.originRect.top + dy,
+                width: imageDrag.originRect.width,
+                height: imageDrag.originRect.height,
+              })
+            : clampImageResizeRect(
+                imageDrag.originRect,
+                imageDrag.originRect.width + dx,
+                imageDrag.originRect.height + dy,
+              );
+        imageDrag = { ...imageDrag, currentRect: nextRect };
+      },
+      () => {
+        const finished = imageDrag;
+        imageDrag = null;
+        if (!finished) return;
+        onImagesChange(
+          images.map((item) =>
+            item.id === finished.id
+              ? { ...item, rect: finished.currentRect }
+              : item,
+          ),
+        );
+      },
+    );
+  }
+
+  function handleDeleteImage(id: string) {
+    if (!images.some((item) => item.id === id)) return;
+    if (selectedImageId === id) {
+      selectedImageId = null;
+    }
+    onImagesChange(images.filter((item) => item.id !== id));
+  }
+
+  function commitFormTextField(field: PdfFormFieldInfo) {
+    const draft = formTextDrafts[field.id];
+    if (draft === undefined || draft === field.value) return;
+    onFormFieldsChange(
+      formFields.map((f) => (f.id === field.id ? { ...f, value: draft } : f)),
+    );
+  }
+
+  function commitAllFormTextDrafts() {
+    let changed = false;
+    const next = formFields.map((f) => {
+      if (f.kind !== "text") return f;
+      const draft = formTextDrafts[f.id];
+      if (draft !== undefined && draft !== f.value) {
+        changed = true;
+        return { ...f, value: draft };
+      }
+      return f;
+    });
+    if (changed) {
+      onFormFieldsChange(next);
+    }
+  }
+
+  function handleToggleFormCheckbox(field: PdfFormFieldInfo, checked: boolean) {
+    if (field.readOnly || field.checked === checked) return;
+    onFormFieldsChange(
+      formFields.map((f) => (f.id === field.id ? { ...f, checked } : f)),
+    );
+  }
+
+  function handleSelectFormRadio(field: PdfFormFieldInfo) {
+    if (field.readOnly || field.checked) return;
+    onFormFieldsChange(
+      formFields.map((f) =>
+        f.kind === "radio" && f.name === field.name
+          ? { ...f, checked: f.id === field.id }
+          : f,
+      ),
+    );
+  }
+
+  function handleSelectFormOption(field: PdfFormFieldInfo, value: string) {
+    if (field.readOnly || field.value === value) return;
+    onFormFieldsChange(
+      formFields.map((f) => (f.id === field.id ? { ...f, value } : f)),
+    );
   }
 
   function handleSelectInkColor(colorHex: string) {
@@ -548,13 +821,16 @@
 
   function handleCloseStrip() {
     commitAnnotationText();
+    commitTextBlockEdit();
     activeWindowDragCleanup?.();
     activeWindowDragCleanup = null;
     textBoxDrag = null;
+    imageDrag = null;
     drawingInk = null;
     activeTool = "select";
     pendingSelection = null;
     selectedAnnotationId = null;
+    selectedImageId = null;
     onCloseAnnotationStrip();
   }
 
@@ -594,7 +870,9 @@
       activeTool === "note" ||
       activeTool === "textBox" ||
       activeTool === "ink" ||
+      activeTool === "editText" ||
       textBoxDrag !== null ||
+      imageDrag !== null ||
       drawingInk !== null
     ) {
       return;
@@ -765,6 +1043,9 @@
     if (activeTool === "select") {
       if (selectedAnnotationId !== null) {
         clearAnnotationSelection();
+      }
+      if (selectedImageId !== null) {
+        selectedImageId = null;
       }
       return;
     }
@@ -1013,6 +1294,31 @@
     }
   }
 
+  function requestVisibleTextBlocks(
+    currentDocId: string,
+    layouts: PdfPageLayout[],
+  ) {
+    for (const pageLayout of layouts) {
+      if (pageTextBlockCache.has(pageLayout.pageIndex)) continue;
+      const flightKey = `${currentDocId}:${pageLayout.pageIndex}`;
+      if (inFlightTextBlocks.has(flightKey)) continue;
+      inFlightTextBlocks.add(flightKey);
+      void ipc
+        .getPdfPageTextBlocks(currentDocId, pageLayout.pageIndex)
+        .then((blocks) => {
+          if (docId !== currentDocId) return;
+          pageTextBlockCache.set(pageLayout.pageIndex, blocks);
+          textBlockRevision += 1;
+        })
+        .catch(() => {
+          // Document may have been closed while text block extraction was in flight
+        })
+        .finally(() => {
+          inFlightTextBlocks.delete(flightKey);
+        });
+    }
+  }
+
   // Reset per-document state when switching PDF tabs or unlocking
   $effect(() => {
     const currentId = docId;
@@ -1023,18 +1329,25 @@
       inFlightRenders.clear();
       pageTextCache.clear();
       inFlightText.clear();
+      pageTextBlockCache.clear();
+      inFlightTextBlocks.clear();
       renderRevision = 0;
       textRevision = 0;
+      textBlockRevision = 0;
       scrollTop = 0;
       searchMatches = [];
       activeMatchIndex = 0;
       activeTool = "select";
       pendingSelection = null;
       selectedAnnotationId = null;
+      selectedImageId = null;
+      editingTextBlock = null;
+      editingTextDraft = "";
       textDraft = "";
       activeWindowDragCleanup?.();
       activeWindowDragCleanup = null;
       textBoxDrag = null;
+      imageDrag = null;
       drawingInk = null;
       if (scrollContainer) {
         scrollContainer.scrollTop = 0;
@@ -1046,7 +1359,7 @@
     }
   });
 
-  // Invalidate cached page bitmaps & text spans whenever page operations mutate the PDF
+  // Invalidate cached page bitmaps, text spans & text blocks whenever page or content edits mutate the PDF
   $effect(() => {
     const currentVersion = pagesVersion;
     if (currentVersion !== lastPagesVersion) {
@@ -1055,9 +1368,31 @@
       inFlightRenders.clear();
       pageTextCache.clear();
       inFlightText.clear();
+      pageTextBlockCache.clear();
+      inFlightTextBlocks.clear();
       renderRevision += 1;
       textRevision += 1;
+      textBlockRevision += 1;
       pendingSelection = null;
+      editingTextBlock = null;
+    }
+  });
+
+  // Sync form text drafts whenever formFields change (including Undo/Redo and save)
+  $effect(() => {
+    const nextDrafts: Record<string, string> = {};
+    for (const f of formFields) {
+      if (f.kind === "text") {
+        nextDrafts[f.id] = f.value;
+      }
+    }
+    formTextDrafts = nextDrafts;
+  });
+
+  // Clear selected image if removed via Undo/Redo
+  $effect(() => {
+    if (selectedImageId && !images.some((i) => i.id === selectedImageId)) {
+      selectedImageId = null;
     }
   });
 
@@ -1125,6 +1460,9 @@
     if (isLocked || isManagingPages || !currentId || layoutsToRender.length === 0) return;
 
     requestVisibleTextSpans(currentId, layoutsToRender);
+    if (activeTool === "editText") {
+      requestVisibleTextBlocks(currentId, layoutsToRender);
+    }
 
     if (renderDebounceTimer) {
       clearTimeout(renderDebounceTimer);
@@ -1313,6 +1651,8 @@
         onToggleInk={handleToggleInk}
         onSelectInkColor={handleSelectInkColor}
         onSelectInkWidth={handleSelectInkWidth}
+        onToggleEditText={handleToggleEditText}
+        onInsertImage={() => void handleInsertImage()}
         onClose={handleCloseStrip}
       />
     {/if}
@@ -1773,6 +2113,255 @@
                       }`}
                     ></span>
                   {/each}
+                {/each}
+              </div>
+            {/if}
+
+            {#if activeTool === "editText" && item.textBlocks.length > 0}
+              <div
+                data-testid="pdf-text-blocks-layer"
+                class="pointer-events-none absolute inset-0 z-20"
+              >
+                {#each item.textBlocks as block (block.objectIndex)}
+                  {#if editingTextBlock && editingTextBlock.pageIndex === block.pageIndex && editingTextBlock.objectIndex === block.objectIndex}
+                    <div
+                      onclick={(e) => e.stopPropagation()}
+                      role="presentation"
+                      style={`left: ${block.rect.left * 100}%; top: ${block.rect.top * 100}%; min-width: ${Math.max(18, block.rect.width * 100)}%;`}
+                      class="pointer-events-auto absolute z-30 flex flex-col gap-1 rounded border border-blue-600 bg-white p-1 shadow-md"
+                    >
+                      <div class="flex items-center gap-1">
+                        <input
+                          bind:this={editingTextInputEl}
+                          bind:value={editingTextDraft}
+                          type="text"
+                          data-testid="pdf-text-block-editor"
+                          aria-label="Edit PDF text block"
+                          onkeydown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitTextBlockEdit();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              cancelTextBlockEdit();
+                            }
+                          }}
+                          class="min-w-0 flex-1 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-xs text-zinc-900 outline-none focus:border-blue-500"
+                        />
+                        <button
+                          type="button"
+                          onclick={commitTextBlockEdit}
+                          class="rounded bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-zinc-800"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                      {#if block.isSubsetFont}
+                        <span
+                          data-testid="subset-font-fallback-badge"
+                          class="text-[10px] text-amber-700"
+                        >
+                          Subset font — using {block.fallbackFont}
+                        </span>
+                      {/if}
+                    </div>
+                  {:else}
+                    <button
+                      type="button"
+                      data-testid="pdf-text-block"
+                      data-object-index={block.objectIndex}
+                      data-subset-font={block.isSubsetFont ? "true" : "false"}
+                      aria-label={`Edit text block: ${block.text}`}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        startEditingTextBlock(block);
+                      }}
+                      style={`left: ${block.rect.left * 100}%; top: ${block.rect.top * 100}%; width: ${block.rect.width * 100}%; height: ${block.rect.height * 100}%;`}
+                      class="pointer-events-auto absolute cursor-text rounded-[2px] border border-dashed border-blue-500/70 bg-blue-500/10 transition-colors hover:border-blue-600 hover:bg-blue-500/20"
+                    ></button>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+
+            {#if item.pageImages.length > 0}
+              <div class="pointer-events-none absolute inset-0 z-20">
+                {#each item.pageImages as img (img.id)}
+                  <div
+                    data-testid="pdf-image-placement"
+                    data-image-id={img.id}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      selectedAnnotationId = null;
+                      selectedImageId = img.id;
+                      onOpenAnnotationStrip();
+                    }}
+                    role="presentation"
+                    style={`left: ${effectiveImageRect(img).left * 100}%; top: ${effectiveImageRect(img).top * 100}%; width: ${effectiveImageRect(img).width * 100}%; height: ${effectiveImageRect(img).height * 100}%;`}
+                    class={`pointer-events-auto absolute rounded border ${
+                      selectedImageId === img.id
+                        ? "z-30 border-blue-600 ring-1 ring-blue-600/40"
+                        : "border-transparent hover:border-zinc-400"
+                    }`}
+                  >
+                    <img
+                      src={img.imageDataUrl}
+                      alt="Inserted graphic"
+                      draggable="false"
+                      class="block h-full w-full select-none object-contain"
+                    />
+                    {#if selectedImageId === img.id}
+                      <div class="absolute -top-6 left-0 flex items-center gap-1 rounded border border-zinc-200 bg-white px-1 py-0.5 text-[10px] text-zinc-700 shadow-xs">
+                        <button
+                          type="button"
+                          data-testid="image-move-handle"
+                          aria-label="Move Image"
+                          title="Drag to move Image"
+                          onmousedown={(e) => startImageDrag(e, img, "move")}
+                          class="cursor-move rounded px-1 font-medium hover:bg-zinc-100"
+                        >
+                          ⋮⋮ Move
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete Image"
+                          title="Delete Image"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteImage(img.id);
+                          }}
+                          class="rounded px-1 font-medium text-red-600 hover:bg-red-50"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="image-resize-handle"
+                        aria-label="Resize Image"
+                        title="Drag to resize Image"
+                        onmousedown={(e) => startImageDrag(e, img, "resize")}
+                        class="absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-xs border border-blue-600 bg-white shadow-xs"
+                      ></button>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
+
+            {#if item.pageFormFields.length > 0}
+              <div
+                data-testid="pdf-acroform-layer"
+                class="pointer-events-none absolute inset-0 z-10"
+              >
+                {#each item.pageFormFields as field (field.id)}
+                  <div
+                    style={`left: ${field.rect.left * 100}%; top: ${field.rect.top * 100}%; width: ${field.rect.width * 100}%; height: ${field.rect.height * 100}%;`}
+                    class="pointer-events-auto absolute flex items-center"
+                    onclick={(e) => e.stopPropagation()}
+                    role="presentation"
+                  >
+                    {#if field.kind === "text"}
+                      {#if field.multiline}
+                        <textarea
+                          data-testid="pdf-form-field"
+                          data-field-id={field.id}
+                          data-field-name={field.name}
+                          data-field-kind="text"
+                          aria-label={field.name}
+                          disabled={field.readOnly}
+                          value={formTextDrafts[field.id] ?? field.value}
+                          oninput={(e) => {
+                            formTextDrafts = {
+                              ...formTextDrafts,
+                              [field.id]: (e.currentTarget as HTMLTextAreaElement).value,
+                            };
+                          }}
+                          onblur={() => commitFormTextField(field)}
+                          class="h-full w-full resize-none rounded-[2px] border border-blue-400/70 bg-blue-50/40 px-1 py-0.5 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
+                        ></textarea>
+                      {:else}
+                        <input
+                          type="text"
+                          data-testid="pdf-form-field"
+                          data-field-id={field.id}
+                          data-field-name={field.name}
+                          data-field-kind="text"
+                          aria-label={field.name}
+                          disabled={field.readOnly}
+                          value={formTextDrafts[field.id] ?? field.value}
+                          oninput={(e) => {
+                            formTextDrafts = {
+                              ...formTextDrafts,
+                              [field.id]: (e.currentTarget as HTMLInputElement).value,
+                            };
+                          }}
+                          onblur={() => commitFormTextField(field)}
+                          onkeydown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitFormTextField(field);
+                            }
+                          }}
+                          class="h-full w-full rounded-[2px] border border-blue-400/70 bg-blue-50/40 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
+                        />
+                      {/if}
+                    {:else if field.kind === "checkbox"}
+                      <input
+                        type="checkbox"
+                        data-testid="pdf-form-field"
+                        data-field-id={field.id}
+                        data-field-name={field.name}
+                        data-field-kind="checkbox"
+                        aria-label={field.name}
+                        disabled={field.readOnly}
+                        checked={field.checked}
+                        onchange={(e) =>
+                          handleToggleFormCheckbox(
+                            field,
+                            (e.currentTarget as HTMLInputElement).checked,
+                          )
+                        }
+                        class="h-full w-full cursor-pointer accent-blue-600"
+                      />
+                    {:else if field.kind === "radio"}
+                      <input
+                        type="radio"
+                        data-testid="pdf-form-field"
+                        data-field-id={field.id}
+                        data-field-name={field.name}
+                        data-field-kind="radio"
+                        name={`pdf-radio-${docId}-${field.name}`}
+                        value={field.exportValue}
+                        aria-label={`${field.name} ${field.exportValue}`}
+                        disabled={field.readOnly}
+                        checked={field.checked}
+                        onchange={() => handleSelectFormRadio(field)}
+                        class="h-full w-full cursor-pointer accent-blue-600"
+                      />
+                    {:else if field.kind === "select"}
+                      <select
+                        data-testid="pdf-form-field"
+                        data-field-id={field.id}
+                        data-field-name={field.name}
+                        data-field-kind="select"
+                        aria-label={field.name}
+                        disabled={field.readOnly}
+                        value={field.value}
+                        onchange={(e) =>
+                          handleSelectFormOption(
+                            field,
+                            (e.currentTarget as HTMLSelectElement).value,
+                          )
+                        }
+                        class="h-full w-full rounded-[2px] border border-blue-400/70 bg-blue-50/40 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
+                      >
+                        {#each field.options as option (option)}
+                          <option value={option}>{option}</option>
+                        {/each}
+                      </select>
+                    {/if}
+                  </div>
                 {/each}
               </div>
             {/if}
