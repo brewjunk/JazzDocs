@@ -2,6 +2,7 @@ use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
 use crate::markdown_pdf;
 use crate::overlay;
 use crate::pdf;
+use crate::recovery;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 pub use crate::overlay::{ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot};
+pub use crate::recovery::{RecoverySnapshot, RecoveryTab};
 pub use crate::pdf::{
     OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
     PdfFormFieldInfo, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
@@ -49,6 +51,8 @@ pub struct AppPreferences {
     pub theme: Theme,
     #[serde(default)]
     pub reopen_last_session: bool,
+    #[serde(default)]
+    pub auto_save: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -215,6 +219,13 @@ impl AppCore {
         Ok(prefs)
     }
 
+    pub fn set_auto_save(&self, enabled: bool) -> Result<AppPreferences, CoreError> {
+        let mut prefs = self.get_preferences()?;
+        prefs.auto_save = enabled;
+        self.write_json(&self.preferences_path(), &prefs)?;
+        Ok(prefs)
+    }
+
     pub fn get_session(&self) -> Result<SessionState, CoreError> {
         self.read_json_or_default(&self.session_path())
     }
@@ -222,6 +233,22 @@ impl AppCore {
     pub fn save_session(&self, session: SessionState) -> Result<SessionState, CoreError> {
         self.write_json(&self.session_path(), &session)?;
         Ok(session)
+    }
+
+    pub fn begin_recovery_session(&self) -> Result<Option<RecoverySnapshot>, CoreError> {
+        recovery::begin_session(&self.app_data_dir)
+    }
+
+    pub fn save_recovery_snapshot(&self, snapshot: RecoverySnapshot) -> Result<(), CoreError> {
+        recovery::save_snapshot(&self.app_data_dir, snapshot)
+    }
+
+    pub fn clear_recovery_cache(&self) -> Result<(), CoreError> {
+        recovery::clear_snapshot(&self.app_data_dir)
+    }
+
+    pub fn mark_clean_shutdown(&self) -> Result<(), CoreError> {
+        recovery::mark_clean_shutdown(&self.app_data_dir)
     }
 
     pub fn list_recent_documents(&self) -> Result<Vec<RecentDocument>, CoreError> {

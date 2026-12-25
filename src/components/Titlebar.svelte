@@ -12,6 +12,7 @@
   interface Props {
     theme: Theme;
     reopenLastSession: boolean;
+    autoSave: boolean;
     splitPaneOpen: boolean;
     bookmarksDrawerOpen: boolean;
     annotationStripOpen: boolean;
@@ -41,6 +42,7 @@
     onSaveAsPdf: () => void;
     onPrint: () => void;
     onCloseDocument: () => void;
+    onToggleAutoSave: () => void;
     onToggleReopenLastSession: () => void;
     onUndo: () => void;
     onRedo: () => void;
@@ -64,6 +66,7 @@
   let {
     theme,
     reopenLastSession,
+    autoSave,
     splitPaneOpen,
     bookmarksDrawerOpen,
     annotationStripOpen,
@@ -93,6 +96,7 @@
     onSaveAsPdf,
     onPrint,
     onCloseDocument,
+    onToggleAutoSave,
     onToggleReopenLastSession,
     onUndo,
     onRedo,
@@ -264,6 +268,18 @@
             </button>
           {/if}
           <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={autoSave}
+            onclick={onToggleAutoSave}
+            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Auto-Save</span>
+            <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+              {autoSave ? "✓" : ""}
+            </span>
+          </button>
           <button
             type="button"
             role="menuitemcheckbox"

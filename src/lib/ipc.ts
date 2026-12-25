@@ -3,6 +3,34 @@ export type Theme = "light" | "dark";
 export interface AppPreferences {
   theme: Theme;
   reopenLastSession: boolean;
+  autoSave: boolean;
+}
+
+export interface RecoveryMarkdownTab {
+  kind: "markdown";
+  tabId: string;
+  path: string | null;
+  title: string;
+  content: string;
+  diskContent: string;
+  hasUnsavedChanges: boolean;
+}
+
+export interface RecoveryPdfTab {
+  kind: "pdf";
+  tabId: string;
+  path: string;
+  title: string;
+  pendingOverlay: PdfOverlayData;
+  hasUnsavedChanges: boolean;
+}
+
+export type RecoveryTab = RecoveryMarkdownTab | RecoveryPdfTab;
+
+export interface RecoverySnapshot {
+  version: number;
+  activeTabId: string | null;
+  tabs: RecoveryTab[];
 }
 
 export interface SessionState {
@@ -197,6 +225,11 @@ export interface JazzDocsIpc {
   getPreferences(): Promise<AppPreferences>;
   setTheme(theme: Theme): Promise<AppPreferences>;
   setReopenLastSession(enabled: boolean): Promise<AppPreferences>;
+  setAutoSave(enabled: boolean): Promise<AppPreferences>;
+  beginRecoverySession(): Promise<RecoverySnapshot | null>;
+  saveRecoverySnapshot(snapshot: RecoverySnapshot): Promise<void>;
+  clearRecoveryCache(): Promise<void>;
+  markCleanShutdown(): Promise<void>;
   getSession(): Promise<SessionState>;
   saveSession(session: SessionState): Promise<SessionState>;
   listRecentDocuments(): Promise<RecentDocument[]>;

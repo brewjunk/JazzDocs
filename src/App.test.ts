@@ -491,3 +491,265 @@ describe("Markdown Document PDF Export & Printing", () => {
     });
   });
 });
+
+describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
+  it("snapshots unsaved Markdown Documents, untitled drafts, and pending PDF edits to Recovery Cache, and restores them after an unclean exit with a non-blocking Save / Discard banner", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/notes.md": "# Original Notes",
+      },
+      pdfs: {
+        "C:/Docs/report.pdf": {
+          pages: [{ text: "Quarterly Report Page 1" }],
+        },
+      },
+      nextOpenPath: "C:/Docs/notes.md",
+    });
+
+    const first = render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // 1. Open an existing Markdown Document and make unsaved edits
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await editViaSplitPane(user, "# Recovered Notes");
+
+    // 2. Create a brand-new untitled Markdown draft with unsaved text
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /New Markdown/i }));
+    await editViaSplitPane(user, "# Brand-New Untitled Draft");
+
+    // 3. Open a PDF Document and add a pending Bookmark (unsaved)
+    fake.setNextOpenPath("C:/Docs/report.pdf");
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Bookmarks & Notes/i }),
+    );
+    await user.click(screen.getAllByRole("button", { name: /Add Bookmark/i })[0]);
+    expect(await screen.findByText("Page 1")).toBeInTheDocument();
+
+    // Wait for Recovery Cache snapshot to capture all 3 tabs with unsaved state
+    await waitFor(() => {
+      const latest = fake.recoverySnapshots[fake.recoverySnapshots.length - 1];
+      expect(latest).toBeDefined();
+      expect(latest.tabs).toHaveLength(3);
+      const mdTab = latest.tabs.find(
+        (t) => t.kind === "markdown" && t.path === "C:/Docs/notes.md",
+      );
+      const untitledTab = latest.tabs.find(
+        (t) => t.kind === "markdown" && t.path === null,
+      );
+      const pdfTab = latest.tabs.find((t) => t.kind === "pdf");
+      expect(mdTab?.kind === "markdown" && mdTab.content).toBe("# Recovered Notes");
+      expect(untitledTab?.kind === "markdown" && untitledTab.content).toBe(
+        "# Brand-New Untitled Draft",
+      );
+      expect(
+        pdfTab?.kind === "pdf" &&
+          pdfTab.pendingOverlay.bookmarks.some((b) => b.title === "Page 1"),
+      ).toBe(true);
+    });
+
+    // Simulate unclean crash: unmount WITHOUT clicking Close
+    first.unmount();
+
+    // Relaunch JazzDocs against the same storage
+    render(App, { props: { ipc: fake.ipc } });
+
+    // All 3 tabs are automatically restored with a non-blocking Save / Discard banner (no modal)
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /notes\.md/i })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /Untitled\.md/i })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /report\.pdf/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    const banner = await screen.findByTestId("recovery-banner");
+    expect(banner).toHaveTextContent(/Recovered unsaved changes/i);
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
+
+    // Active tab is report.pdf with recovered Bookmark; verify in drawer then Discard
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Bookmarks & Notes/i }),
+    );
+    expect(await screen.findByText("Page 1")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Page 1")).not.toBeInTheDocument();
+    });
+
+    // Switch to notes.md: exact unsaved content restored; Save writes it to disk
+    await user.click(screen.getByRole("tab", { name: /notes\.md/i }));
+    const notesEditor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+    await waitFor(() => {
+      expect(notesEditor.querySelector("h1")).toHaveTextContent("Recovered Notes");
+    });
+    expect(screen.getByTestId("recovery-banner")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/notes.md"]).toBe("# Recovered Notes");
+    });
+
+    // Switch to Untitled.md: exact unsaved draft restored; Discard closes the untitled draft
+    await user.click(screen.getByRole("tab", { name: /Untitled\.md/i }));
+    const untitledEditor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+    await waitFor(() => {
+      expect(untitledEditor.querySelector("h1")).toHaveTextContent(
+        "Brand-New Untitled Draft",
+      );
+    });
+    expect(screen.getByTestId("recovery-banner")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("tab", { name: /Untitled\.md/i }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId("recovery-banner")).not.toBeInTheDocument();
+    });
+  });
+
+  it("clears the crash marker on clean shutdown so relaunch follows the normal startup setting", async () => {
+    const fake = createFakeIpc({
+      initialReopenLastSession: false,
+      files: {
+        "C:/Docs/clean.md": "# Clean",
+      },
+      nextOpenPath: "C:/Docs/clean.md",
+    });
+
+    const first = render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await editViaSplitPane(user, "# Unsaved before clean close");
+
+    // Wait for Recovery Cache to snapshot
+    await waitFor(() => {
+      expect(fake.recoverySnapshots.length).toBeGreaterThan(0);
+    });
+
+    // Cleanly close the window
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(fake.cleanShutdowns).toBe(1);
+      expect(fake.windowActions).toContain("close");
+    });
+
+    first.unmount();
+
+    // Normal relaunch follows user's startup setting (Start View, no recovery banner)
+    render(App, { props: { ipc: fake.ipc } });
+    expect(
+      await screen.findByRole("button", { name: "New Markdown" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("recovery-banner")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("Auto-Save menu toggle defaults OFF, persists across launches, writes Markdown Documents to disk, keeps untitled drafts in Recovery Cache, and writes PDF edits to PDF Overlay", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/auto.md": "# Initial",
+      },
+      pdfs: {
+        "C:/Docs/deck.pdf": {
+          pages: [{ text: "Slide 1" }],
+        },
+      },
+      nextOpenPath: "C:/Docs/auto.md",
+      nextSavePath: "C:/Docs/should-never-auto-prompt.md",
+    });
+
+    const first = render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // Verify Auto-Save defaults to OFF in File menu
+    await user.click(screen.getByRole("button", { name: "File" }));
+    const autoSaveItem = screen.getByRole("menuitemcheckbox", {
+      name: /Auto-Save/i,
+    });
+    expect(autoSaveItem).toHaveAttribute("aria-checked", "false");
+
+    // Enable Auto-Save
+    await user.click(autoSaveItem);
+    await waitFor(() => {
+      expect(fake.autoSaveChanges).toEqual([true]);
+    });
+
+    // 1. Saved Markdown Document auto-saves directly to disk without Ctrl+S
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await editViaSplitPane(user, "# Auto-Saved to Disk");
+
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/auto.md"]).toBe("# Auto-Saved to Disk");
+    });
+
+    // 2. Untitled Markdown draft stays in Recovery Cache (never auto-saved to disk)
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /New Markdown/i }));
+    await editViaSplitPane(user, "# Untitled Draft In Cache");
+
+    await waitFor(() => {
+      const latest = fake.recoverySnapshots[fake.recoverySnapshots.length - 1];
+      const untitled = latest?.tabs.find(
+        (t) => t.kind === "markdown" && t.path === null,
+      );
+      expect(untitled?.kind === "markdown" && untitled.content).toBe(
+        "# Untitled Draft In Cache",
+      );
+    });
+    expect(fake.savedFiles["C:/Docs/should-never-auto-prompt.md"]).toBeUndefined();
+
+    // 3. PDF Document edits auto-save to PDF Overlay instead of rewriting the source PDF
+    fake.setNextOpenPath("C:/Docs/deck.pdf");
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Bookmarks & Notes/i }),
+    );
+    await user.click(screen.getAllByRole("button", { name: /Add Bookmark/i })[0]);
+
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays.length).toBeGreaterThanOrEqual(1);
+      const lastOverlay = fake.savedPdfOverlays[fake.savedPdfOverlays.length - 1];
+      expect(lastOverlay.path).toBe("C:/Docs/deck.pdf");
+      expect(lastOverlay.data.bookmarks.some((b) => b.title === "Page 1")).toBe(
+        true,
+      );
+    });
+    // Source PDF binary was NOT rewritten
+    expect(fake.savedPdfBookmarks).toHaveLength(0);
+    expect(fake.embeddedPdfOverlays).toHaveLength(0);
+
+    // Cleanly close and relaunch: Auto-Save preference persists as ON
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(fake.cleanShutdowns).toBe(1);
+    });
+    first.unmount();
+
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "File" }));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /Auto-Save/i }),
+    ).toHaveAttribute("aria-checked", "true");
+  });
+});

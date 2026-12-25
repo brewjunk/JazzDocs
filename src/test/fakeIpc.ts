@@ -20,6 +20,7 @@ import type {
   PdfTextEdit,
   PdfTextSpan,
   RecentDocument,
+  RecoverySnapshot,
   RenderedPdfPage,
   SessionState,
   Theme,
@@ -106,6 +107,9 @@ export interface FakePdfAnnotationsSaveCall {
 export interface FakeIpcOptions {
   initialTheme?: Theme;
   initialReopenLastSession?: boolean;
+  initialAutoSave?: boolean;
+  initialRecoverySnapshot?: RecoverySnapshot | null;
+  initialUncleanExit?: boolean;
   initialSession?: SessionState;
   initialRecent?: RecentDocument[];
   files?: Record<string, string>;
@@ -142,6 +146,10 @@ export interface FakeIpcController {
   savedFiles: Record<string, string>;
   themeChanges: Theme[];
   reopenLastSessionChanges: boolean[];
+  autoSaveChanges: boolean[];
+  recoverySnapshots: RecoverySnapshot[];
+  recoveryClears: number;
+  cleanShutdowns: number;
   sessionSaves: SessionState[];
   unwatchedPaths: string[];
   renderedPdfPages: FakePdfRenderCall[];
@@ -225,6 +233,12 @@ function defaultTextBlocksForPage(
 export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   let theme: Theme = options.initialTheme ?? "light";
   let reopenLastSession: boolean = options.initialReopenLastSession ?? false;
+  let autoSave: boolean = options.initialAutoSave ?? false;
+  let runningMarker: boolean =
+    options.initialUncleanExit ?? Boolean(options.initialRecoverySnapshot);
+  let storedRecoverySnapshot: RecoverySnapshot | null = options.initialRecoverySnapshot
+    ? structuredClone(options.initialRecoverySnapshot)
+    : null;
   let session: SessionState = options.initialSession
     ? {
         openPaths: [...options.initialSession.openPaths],
@@ -246,6 +260,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const externalPdfChangeHandlers: Array<(change: ExternalPdfChange) => void> = [];
   const themeChanges: Theme[] = [];
   const reopenLastSessionChanges: boolean[] = [];
+  const autoSaveChanges: boolean[] = [];
+  const recoverySnapshots: RecoverySnapshot[] = [];
   const sessionSaves: SessionState[] = [];
   const unwatchedPaths: string[] = [];
   const renderedPdfPages: FakePdfRenderCall[] = [];
@@ -374,6 +390,10 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     savedFiles: files,
     themeChanges,
     reopenLastSessionChanges,
+    autoSaveChanges,
+    recoverySnapshots,
+    recoveryClears: 0,
+    cleanShutdowns: 0,
     sessionSaves,
     unwatchedPaths,
     renderedPdfPages,
@@ -437,17 +457,48 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
 
   controller.ipc = {
     async getPreferences(): Promise<AppPreferences> {
-      return { theme, reopenLastSession };
+      return { theme, reopenLastSession, autoSave };
     },
     async setTheme(next: Theme): Promise<AppPreferences> {
       theme = next;
       themeChanges.push(next);
-      return { theme, reopenLastSession };
+      return { theme, reopenLastSession, autoSave };
     },
     async setReopenLastSession(enabled: boolean): Promise<AppPreferences> {
       reopenLastSession = enabled;
       reopenLastSessionChanges.push(enabled);
-      return { theme, reopenLastSession };
+      return { theme, reopenLastSession, autoSave };
+    },
+    async setAutoSave(enabled: boolean): Promise<AppPreferences> {
+      autoSave = enabled;
+      autoSaveChanges.push(enabled);
+      return { theme, reopenLastSession, autoSave };
+    },
+    async beginRecoverySession(): Promise<RecoverySnapshot | null> {
+      const hadUncleanExit = runningMarker;
+      let recovered: RecoverySnapshot | null = null;
+      if (hadUncleanExit && storedRecoverySnapshot && storedRecoverySnapshot.tabs.length > 0) {
+        recovered = structuredClone(storedRecoverySnapshot);
+      } else if (!hadUncleanExit) {
+        storedRecoverySnapshot = null;
+      }
+      runningMarker = true;
+      return recovered;
+    },
+    async saveRecoverySnapshot(snapshot: RecoverySnapshot): Promise<void> {
+      runningMarker = true;
+      const cloned = structuredClone(snapshot);
+      recoverySnapshots.push(cloned);
+      storedRecoverySnapshot = cloned.tabs.length > 0 ? cloned : null;
+    },
+    async clearRecoveryCache(): Promise<void> {
+      controller.recoveryClears += 1;
+      storedRecoverySnapshot = null;
+    },
+    async markCleanShutdown(): Promise<void> {
+      controller.cleanShutdowns += 1;
+      runningMarker = false;
+      storedRecoverySnapshot = null;
     },
     async getSession(): Promise<SessionState> {
       return {

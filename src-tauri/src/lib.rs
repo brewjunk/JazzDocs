@@ -3,6 +3,7 @@ pub mod desktop;
 pub mod markdown_pdf;
 pub mod overlay;
 pub mod pdf;
+pub mod recovery;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -10,7 +11,7 @@ use core::{
     AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfAnnotation, PdfBookmarkItem,
     PdfDocumentInfo, PdfFormFieldInfo, PdfImagePlacement, PdfOverlayData, PdfOverlaySnapshot,
     PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan,
-    RecentDocument, SessionState, Theme,
+    RecentDocument, RecoverySnapshot, SessionState, Theme,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -47,6 +48,40 @@ fn set_reopen_last_session(
 ) -> Result<AppPreferences, String> {
     core.set_reopen_last_session(enabled)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_auto_save(
+    core: State<'_, Arc<AppCore>>,
+    enabled: bool,
+) -> Result<AppPreferences, String> {
+    core.set_auto_save(enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn begin_recovery_session(
+    core: State<'_, Arc<AppCore>>,
+) -> Result<Option<RecoverySnapshot>, String> {
+    core.begin_recovery_session().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_recovery_snapshot(
+    core: State<'_, Arc<AppCore>>,
+    snapshot: RecoverySnapshot,
+) -> Result<(), String> {
+    core.save_recovery_snapshot(snapshot)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_recovery_cache(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
+    core.clear_recovery_cache().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mark_clean_shutdown(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
+    core.mark_clean_shutdown().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -453,6 +488,11 @@ pub fn run() {
             get_preferences,
             set_theme,
             set_reopen_last_session,
+            set_auto_save,
+            begin_recovery_session,
+            save_recovery_snapshot,
+            clear_recovery_cache,
+            mark_clean_shutdown,
             get_session,
             save_session,
             list_recent_documents,
@@ -485,6 +525,13 @@ pub fn run() {
             print_markdown_document,
             open_new_window,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running JazzDocs");
+        .build(tauri::generate_context!())
+        .expect("error while building JazzDocs")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(core) = app_handle.try_state::<Arc<AppCore>>() {
+                    let _ = core.mark_clean_shutdown();
+                }
+            }
+        });
 }

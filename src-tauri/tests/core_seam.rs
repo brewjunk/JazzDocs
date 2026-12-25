@@ -1,4 +1,7 @@
-use jazzdocs_lib::core::{AppCore, CoreError, DocumentKind, SessionState, Theme};
+use jazzdocs_lib::core::{
+    AppCore, CoreError, DocumentKind, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem,
+    PdfNormalizedRect, PdfOverlayData, RecoverySnapshot, RecoveryTab, SessionState, Theme,
+};
 use std::fs;
 use tempfile::TempDir;
 
@@ -174,4 +177,246 @@ fn detects_external_markdown_changes_without_false_positives_on_self_save() {
     core.unwatch_markdown_document(&doc_path);
     fs::write(&doc_path, "# After Final Unwatch").expect("write after final unwatch");
     assert!(core.poll_external_changes().is_empty());
+}
+
+#[test]
+fn auto_save_defaults_to_false_and_persists_across_restarts() {
+    let data_dir = TempDir::new().expect("temp data dir");
+
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    assert!(!core.get_preferences().expect("get prefs").auto_save);
+
+    let updated = core.set_auto_save(true).expect("enable auto-save");
+    assert!(updated.auto_save);
+
+    let restarted = AppCore::new(data_dir.path().to_path_buf()).expect("reinit core");
+    assert!(
+        restarted
+            .get_preferences()
+            .expect("get prefs after restart")
+            .auto_save
+    );
+
+    let disabled = restarted.set_auto_save(false).expect("disable auto-save");
+    assert!(!disabled.auto_save);
+}
+
+#[test]
+fn recovery_cache_restores_markdown_untitled_and_pdf_edits_after_simulated_crash() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+
+    let md_path = docs_dir.path().join("notes.md");
+    fs::write(&md_path, "# Original Notes").expect("seed markdown");
+    let pdf_path = docs_dir.path().join("report.pdf");
+
+    {
+        let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+        // Fresh launch has no prior crash marker, so no recovery snapshot is returned.
+        assert!(
+            core.begin_recovery_session()
+                .expect("begin clean session")
+                .is_none()
+        );
+
+        let snapshot = RecoverySnapshot {
+            version: 1,
+            active_tab_id: Some("tab-2".to_string()),
+            tabs: vec![
+                RecoveryTab::Markdown {
+                    tab_id: "tab-1".to_string(),
+                    path: Some(md_path.to_string_lossy().to_string()),
+                    title: "notes.md".to_string(),
+                    content: "# Unsaved Edited Notes".to_string(),
+                    disk_content: "# Original Notes".to_string(),
+                    has_unsaved_changes: true,
+                },
+                RecoveryTab::Markdown {
+                    tab_id: "tab-2".to_string(),
+                    path: None,
+                    title: "Untitled.md".to_string(),
+                    content: "# Brand-new draft".to_string(),
+                    disk_content: String::new(),
+                    has_unsaved_changes: true,
+                },
+                RecoveryTab::Pdf {
+                    tab_id: "tab-3".to_string(),
+                    path: pdf_path.to_string_lossy().to_string(),
+                    title: "report.pdf".to_string(),
+                    pending_overlay: PdfOverlayData {
+                        overlay_mode: false,
+                        bookmarks: vec![PdfBookmarkItem {
+                            id: "bm-1".to_string(),
+                            title: "Pending Chapter".to_string(),
+                            page_index: Some(0),
+                            y_pt: Some(720.0),
+                            children: vec![],
+                        }],
+                        annotations: vec![PdfAnnotation {
+                            id: "ann-1".to_string(),
+                            kind: PdfAnnotationKind::Highlight,
+                            page_index: 0,
+                            rects: vec![PdfNormalizedRect {
+                                left: 0.1,
+                                top: 0.2,
+                                width: 0.3,
+                                height: 0.04,
+                            }],
+                            color: "#fde047".to_string(),
+                            quoted_text: "Important quote".to_string(),
+                            note: "Check before publishing".to_string(),
+                            ink_strokes: vec![],
+                            stroke_width: None,
+                            font_size: None,
+                        }],
+                        page_specs: None,
+                        text_edits: vec![],
+                        images: vec![],
+                        form_fields: vec![],
+                    },
+                    has_unsaved_changes: true,
+                },
+            ],
+        };
+
+        core.save_recovery_snapshot(snapshot.clone())
+            .expect("save recovery snapshot");
+
+        // Verify atomic write left no stray temporary files in recovery directory.
+        let recovery_dir = data_dir.path().join("recovery");
+        let leftover_temps: Vec<_> = fs::read_dir(&recovery_dir)
+            .expect("read recovery dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_temps.is_empty());
+
+        // Drop `core` WITHOUT calling `mark_clean_shutdown()` to simulate a crash.
+    }
+
+    // Relaunch after crash: must automatically surface the exact snapshot.
+    let restarted = AppCore::new(data_dir.path().to_path_buf()).expect("reinit core");
+    let recovered = restarted
+        .begin_recovery_session()
+        .expect("begin session after crash")
+        .expect("expected recovery snapshot after unclean exit");
+
+    assert_eq!(recovered.active_tab_id.as_deref(), Some("tab-2"));
+    assert_eq!(recovered.tabs.len(), 3);
+    match &recovered.tabs[0] {
+        RecoveryTab::Markdown {
+            path,
+            content,
+            disk_content,
+            has_unsaved_changes,
+            ..
+        } => {
+            assert_eq!(path.as_deref(), Some(md_path.to_string_lossy().as_ref()));
+            assert_eq!(content, "# Unsaved Edited Notes");
+            assert_eq!(disk_content, "# Original Notes");
+            assert!(*has_unsaved_changes);
+        }
+        other => panic!("expected Markdown recovery tab, got {other:?}"),
+    }
+    match &recovered.tabs[1] {
+        RecoveryTab::Markdown {
+            path,
+            title,
+            content,
+            has_unsaved_changes,
+            ..
+        } => {
+            assert_eq!(*path, None);
+            assert_eq!(title, "Untitled.md");
+            assert_eq!(content, "# Brand-new draft");
+            assert!(*has_unsaved_changes);
+        }
+        other => panic!("expected untitled Markdown recovery tab, got {other:?}"),
+    }
+    match &recovered.tabs[2] {
+        RecoveryTab::Pdf {
+            path,
+            pending_overlay,
+            has_unsaved_changes,
+            ..
+        } => {
+            assert_eq!(path, pdf_path.to_string_lossy().as_ref());
+            assert_eq!(pending_overlay.bookmarks.len(), 1);
+            assert_eq!(pending_overlay.bookmarks[0].title, "Pending Chapter");
+            assert_eq!(pending_overlay.annotations.len(), 1);
+            assert_eq!(pending_overlay.annotations[0].note, "Check before publishing");
+            assert!(*has_unsaved_changes);
+        }
+        other => panic!("expected Pdf recovery tab, got {other:?}"),
+    }
+}
+
+#[test]
+fn clean_shutdown_clears_crash_marker_and_recovery_cache() {
+    let data_dir = TempDir::new().expect("temp data dir");
+
+    {
+        let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+        assert!(core.begin_recovery_session().expect("begin").is_none());
+
+        core.save_recovery_snapshot(RecoverySnapshot {
+            version: 1,
+            active_tab_id: Some("tab-1".to_string()),
+            tabs: vec![RecoveryTab::Markdown {
+                tab_id: "tab-1".to_string(),
+                path: None,
+                title: "Untitled.md".to_string(),
+                content: "# Temporary draft".to_string(),
+                disk_content: String::new(),
+                has_unsaved_changes: true,
+            }],
+        })
+        .expect("save snapshot");
+
+        // Clean shutdown removes both the crash marker and recovery snapshot.
+        core.mark_clean_shutdown().expect("mark clean shutdown");
+    }
+
+    let restarted = AppCore::new(data_dir.path().to_path_buf()).expect("reinit core");
+    assert!(
+        restarted
+            .begin_recovery_session()
+            .expect("begin after clean shutdown")
+            .is_none()
+    );
+}
+
+#[test]
+fn clearing_recovery_cache_prevents_restoring_discarded_snapshot_on_later_crash() {
+    let data_dir = TempDir::new().expect("temp data dir");
+
+    {
+        let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+        assert!(core.begin_recovery_session().expect("begin").is_none());
+
+        core.save_recovery_snapshot(RecoverySnapshot {
+            version: 1,
+            active_tab_id: Some("tab-1".to_string()),
+            tabs: vec![RecoveryTab::Markdown {
+                tab_id: "tab-1".to_string(),
+                path: None,
+                title: "Untitled.md".to_string(),
+                content: "# Discarded draft".to_string(),
+                disk_content: String::new(),
+                has_unsaved_changes: true,
+            }],
+        })
+        .expect("save snapshot");
+
+        core.clear_recovery_cache().expect("clear recovery cache");
+        // Drop without clean shutdown: crash marker still exists, but snapshot was cleared.
+    }
+
+    let restarted = AppCore::new(data_dir.path().to_path_buf()).expect("reinit core");
+    assert!(
+        restarted
+            .begin_recovery_session()
+            .expect("begin after clear + crash")
+            .is_none()
+    );
 }

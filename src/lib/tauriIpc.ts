@@ -24,6 +24,7 @@ import type {
   PdfTextEdit,
   PdfTextSpan,
   RecentDocument,
+  RecoverySnapshot,
   RenderedPdfPage,
   SessionState,
   Theme,
@@ -39,6 +40,21 @@ export function createTauriIpc(): JazzDocsIpc {
     },
     setReopenLastSession(enabled: boolean) {
       return invoke<AppPreferences>("set_reopen_last_session", { enabled });
+    },
+    setAutoSave(enabled: boolean) {
+      return invoke<AppPreferences>("set_auto_save", { enabled });
+    },
+    beginRecoverySession() {
+      return invoke<RecoverySnapshot | null>("begin_recovery_session");
+    },
+    saveRecoverySnapshot(snapshot: RecoverySnapshot) {
+      return invoke<void>("save_recovery_snapshot", { snapshot });
+    },
+    clearRecoveryCache() {
+      return invoke<void>("clear_recovery_cache");
+    },
+    markCleanShutdown() {
+      return invoke<void>("mark_clean_shutdown");
     },
     getSession() {
       return invoke<SessionState>("get_session");
