@@ -1,4 +1,4 @@
-JazzDocs 
+#### JazzDocs 
 Clean and simple
 PDF Viewer/Editor + MD Viewer/Editor
 Built in Rust & TypeScript.
