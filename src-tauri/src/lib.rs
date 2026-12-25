@@ -3,7 +3,7 @@ pub mod desktop;
 pub mod fs_util;
 pub mod launch;
 pub mod markdown_pdf;
-pub mod overlay;
+mod overlay;
 pub mod pdf;
 pub mod recovery;
 

@@ -10,6 +10,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "verify": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1",
     "build:e2e": "npm run build && cargo build --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "tauri": "tauri"

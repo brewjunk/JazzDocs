@@ -239,10 +239,7 @@ impl PdfStore {
             if current_sha256 == prev_sha256 {
                 continue;
             }
-            let overlay_record = match overlay::read_overlay(&self.app_data_dir, &path) {
-                Ok(rec) => rec,
-                Err(_) => None,
-            };
+            let overlay_record = overlay::read_overlay(&self.app_data_dir, &path).unwrap_or_default();
             if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
                 if let Some(track) = open_pdfs.get_mut(&doc_id) {
                     if !track.suppress_poll
