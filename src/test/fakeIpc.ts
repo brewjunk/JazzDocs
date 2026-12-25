@@ -2,13 +2,17 @@ import type {
   AppPreferences,
   DocumentKind,
   ExternalMarkdownChange,
+  ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
   OpenPdfResponse,
   PdfAnnotation,
   PdfBookmarkItem,
+  PdfDocumentInfo,
   PdfFormFieldInfo,
   PdfImagePlacement,
+  PdfOverlayData,
+  PdfOverlaySnapshot,
   PdfPageDimension,
   PdfPageSpec,
   PdfSearchMatch,
@@ -27,6 +31,7 @@ import {
   cloneImagePlacements,
   cloneTextEdits,
 } from "../lib/pdfContentEdits";
+import { clonePageSpecs } from "../lib/pdfPages";
 
 export interface FakePdfPage {
   widthPt?: number;
@@ -64,6 +69,26 @@ export interface FakePdfFixture {
   bookmarks?: PdfBookmarkItem[];
   annotations?: PdfAnnotation[];
   formFields?: PdfFormFieldInfo[];
+  sourceSha256?: string;
+}
+
+export interface FakePdfOverlaySaveCall {
+  docId: string;
+  path: string;
+  data: PdfOverlayData;
+}
+
+export interface FakePdfOverlayEmbedCall {
+  docId: string;
+  path: string;
+  data: PdfOverlayData;
+}
+
+export interface FakePdfCopySaveCall {
+  docId: string;
+  sourcePath: string;
+  outputPath: string;
+  data: PdfOverlayData;
 }
 
 export interface FakePdfBookmarksSaveCall {
@@ -124,6 +149,10 @@ export interface FakeIpcController {
   savedPdfAnnotations: FakePdfAnnotationsSaveCall[];
   savedPdfPages: FakePdfPagesSaveCall[];
   savedPdfContentEdits: FakePdfContentEditsSaveCall[];
+  savedPdfOverlays: FakePdfOverlaySaveCall[];
+  embeddedPdfOverlays: FakePdfOverlayEmbedCall[];
+  savedPdfCopies: FakePdfCopySaveCall[];
+  clearedPdfOverlays: string[];
   appliedPdfTextEdits: Array<{ docId: string; textEdits: PdfTextEdit[] }>;
   extractedPdfs: FakePdfExtractCall[];
   closedPdfDocIds: string[];
@@ -134,6 +163,7 @@ export interface FakeIpcController {
   newWindowCalls: number;
   triggerFileDrop(paths: string[]): void;
   triggerExternalChange(path: string, content: string): void;
+  triggerExternalPdfChange(path: string, newSha256?: string): void;
   setNextOpenPath(path: string | null): void;
   setNextOpenPdfPath(path: string | null): void;
   setNextOpenImagePath(path: string | null): void;
@@ -212,6 +242,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const isSecondary = options.isSecondaryWindow ?? false;
   const dropHandlers: Array<(paths: string[]) => void> = [];
   const externalChangeHandlers: Array<(change: ExternalMarkdownChange) => void> = [];
+  const externalPdfChangeHandlers: Array<(change: ExternalPdfChange) => void> = [];
   const themeChanges: Theme[] = [];
   const reopenLastSessionChanges: boolean[] = [];
   const sessionSaves: SessionState[] = [];
@@ -221,6 +252,40 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const savedPdfAnnotations: FakePdfAnnotationsSaveCall[] = [];
   const savedPdfPages: FakePdfPagesSaveCall[] = [];
   const savedPdfContentEdits: FakePdfContentEditsSaveCall[] = [];
+  const savedPdfOverlays: FakePdfOverlaySaveCall[] = [];
+  const embeddedPdfOverlays: FakePdfOverlayEmbedCall[] = [];
+  const savedPdfCopies: FakePdfCopySaveCall[] = [];
+  const clearedPdfOverlays: string[] = [];
+  const pdfOverlays = new Map<
+    string,
+    { savedSha256: string; data: PdfOverlayData }
+  >();
+  let shaSeq = 1;
+  const pdfSha256Map = new Map<string, string>();
+  function getPdfSha256(path: string): string {
+    const fixture = pdfs[path];
+    if (fixture?.sourceSha256) {
+      pdfSha256Map.set(path, fixture.sourceSha256);
+      return fixture.sourceSha256;
+    }
+    let sha = pdfSha256Map.get(path);
+    if (!sha) {
+      sha = `sha256-${String(shaSeq++).padStart(8, "0")}`;
+      pdfSha256Map.set(path, sha);
+    }
+    return sha;
+  }
+  function cloneOverlayData(data: PdfOverlayData): PdfOverlayData {
+    return {
+      overlayMode: data.overlayMode,
+      bookmarks: cloneBookmarkTree(data.bookmarks),
+      annotations: cloneAnnotations(data.annotations),
+      pageSpecs: data.pageSpecs ? clonePageSpecs(data.pageSpecs) : null,
+      textEdits: cloneTextEdits(data.textEdits),
+      images: cloneImagePlacements(data.images),
+      formFields: cloneFormFields(data.formFields),
+    };
+  }
   const appliedPdfTextEdits: Array<{ docId: string; textEdits: PdfTextEdit[] }> = [];
   const extractedPdfs: FakePdfExtractCall[] = [];
   const closedPdfDocIds: string[] = [];
@@ -283,6 +348,10 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     savedPdfAnnotations,
     savedPdfPages,
     savedPdfContentEdits,
+    savedPdfOverlays,
+    embeddedPdfOverlays,
+    savedPdfCopies,
+    clearedPdfOverlays,
     appliedPdfTextEdits,
     extractedPdfs,
     closedPdfDocIds,
@@ -298,6 +367,22 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     triggerExternalChange(path: string, content: string) {
       files[path] = content;
       for (const h of externalChangeHandlers) h({ path, content });
+    },
+    triggerExternalPdfChange(path: string, newSha256?: string) {
+      const nextSha = newSha256 ?? `sha256-ext-${String(shaSeq++).padStart(4, "0")}`;
+      pdfSha256Map.set(path, nextSha);
+      if (pdfs[path]) {
+        pdfs[path].sourceSha256 = nextSha;
+      }
+      const saved = pdfOverlays.get(path);
+      if (saved && saved.savedSha256 !== nextSha) {
+        const change: ExternalPdfChange = {
+          path,
+          sourceSha256: nextSha,
+          savedSha256: saved.savedSha256,
+        };
+        for (const h of externalPdfChangeHandlers) h(change);
+      }
     },
     setNextOpenPath(path: string | null) {
       nextOpenPath = path;
@@ -392,6 +477,15 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         if (idx >= 0) externalChangeHandlers.splice(idx, 1);
       };
     },
+    async onExternalPdfChange(
+      handler: (change: ExternalPdfChange) => void,
+    ): Promise<() => void> {
+      externalPdfChangeHandlers.push(handler);
+      return () => {
+        const idx = externalPdfChangeHandlers.indexOf(handler);
+        if (idx >= 0) externalPdfChangeHandlers.splice(idx, 1);
+      };
+    },
     async openPdfDocument(
       path: string,
       password?: string | null,
@@ -420,17 +514,59 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         textEdits: [],
       });
       recordRecent(path, "pdf");
+
+      const currentSha = getPdfSha256(path);
+      const savedOverlay = pdfOverlays.get(path);
+      let overlaySnapshot: PdfOverlaySnapshot | null = null;
+      let bookmarks = cloneBookmarkTree(fixture.bookmarks ?? []);
+      let annotations = cloneAnnotations(fixture.annotations ?? []);
+      let formFields = cloneFormFields(fixture.formFields ?? []);
+      let pagesDim = toPageDimensions(livePages);
+
+      if (savedOverlay) {
+        const cloned = cloneOverlayData(savedOverlay.data);
+        if (cloned.pageSpecs && cloned.pageSpecs.length > 0) {
+          try {
+            pagesDim = await controller.ipc.applyPdfPagePlan(docId, cloned.pageSpecs);
+          } catch {
+            // Keep source pages if external modification invalidated page indices
+          }
+        }
+        if (cloned.textEdits.length > 0) {
+          const entry = openPdfMap.get(docId);
+          if (entry) entry.textEdits = cloneTextEdits(cloned.textEdits);
+        }
+        bookmarks = cloned.bookmarks;
+        annotations = cloned.annotations;
+        if (cloned.formFields.length > 0) {
+          formFields = cloned.formFields;
+        }
+        overlaySnapshot = {
+          overlayMode: cloned.overlayMode,
+          hashMismatch: savedOverlay.savedSha256 !== currentSha,
+          sourceSha256: currentSha,
+          savedSha256: savedOverlay.savedSha256,
+          bookmarks: cloneBookmarkTree(cloned.bookmarks),
+          annotations: cloneAnnotations(cloned.annotations),
+          pageSpecs: cloned.pageSpecs ? clonePageSpecs(cloned.pageSpecs) : null,
+          textEdits: cloneTextEdits(cloned.textEdits),
+          images: cloneImagePlacements(cloned.images),
+          formFields: cloneFormFields(cloned.formFields),
+        };
+      }
+
       return {
         status: "opened",
         document: {
           docId,
           path,
           title,
-          pageCount: livePages.length,
-          pages: toPageDimensions(livePages),
-          bookmarks: cloneBookmarkTree(fixture.bookmarks ?? []),
-          annotations: cloneAnnotations(fixture.annotations ?? []),
-          formFields: cloneFormFields(fixture.formFields ?? []),
+          pageCount: pagesDim.length,
+          pages: pagesDim,
+          bookmarks,
+          annotations,
+          formFields,
+          overlay: overlaySnapshot,
         },
       };
     },
@@ -711,6 +847,135 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         formFields: cloneFormFields(persistedFields),
       });
       return cloneFormFields(persistedFields);
+    },
+    async savePdfOverlay(
+      docId: string,
+      data: PdfOverlayData,
+    ): Promise<PdfOverlaySnapshot> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const cloned = cloneOverlayData(data);
+      const currentSha = getPdfSha256(entry.path);
+      pdfOverlays.set(entry.path, { savedSha256: currentSha, data: cloned });
+      savedPdfOverlays.push({
+        docId,
+        path: entry.path,
+        data: cloneOverlayData(cloned),
+      });
+      return {
+        overlayMode: cloned.overlayMode,
+        hashMismatch: false,
+        sourceSha256: currentSha,
+        savedSha256: currentSha,
+        bookmarks: cloneBookmarkTree(cloned.bookmarks),
+        annotations: cloneAnnotations(cloned.annotations),
+        pageSpecs: cloned.pageSpecs ? clonePageSpecs(cloned.pageSpecs) : null,
+        textEdits: cloneTextEdits(cloned.textEdits),
+        images: cloneImagePlacements(cloned.images),
+        formFields: cloneFormFields(cloned.formFields),
+      };
+    },
+    async embedPdfOverlay(
+      docId: string,
+      data: PdfOverlayData,
+    ): Promise<PdfDocumentInfo> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const cloned = cloneOverlayData(data);
+      if (cloned.pageSpecs && cloned.pageSpecs.length > 0) {
+        await controller.ipc.applyPdfPagePlan(docId, cloned.pageSpecs);
+      }
+      for (const edit of cloned.textEdits) {
+        const page = entry.livePages[edit.pageIndex];
+        if (!page) continue;
+        const blocks = defaultTextBlocksForPage(page, edit.pageIndex);
+        const target = blocks.find((b) => b.objectIndex === edit.objectIndex);
+        if (target) target.text = edit.text;
+        page.textBlocks = blocks;
+        page.text = blocks.map((b) => b.text).join("\n");
+      }
+      entry.textEdits = [];
+      entry.fixture.pages = cloneFakePages(entry.livePages);
+      entry.basePages = cloneFakePages(entry.livePages);
+      entry.fixture.bookmarks = cloneBookmarkTree(cloned.bookmarks);
+      entry.fixture.annotations = cloneAnnotations(cloned.annotations);
+      if (cloned.formFields.length > 0) {
+        entry.fixture.formFields = cloneFormFields(cloned.formFields);
+      }
+      const nextSha = `sha256-embedded-${String(shaSeq++).padStart(4, "0")}`;
+      pdfSha256Map.set(entry.path, nextSha);
+      entry.fixture.sourceSha256 = nextSha;
+      pdfOverlays.delete(entry.path);
+      embeddedPdfOverlays.push({
+        docId,
+        path: entry.path,
+        data: cloneOverlayData(cloned),
+      });
+      return {
+        docId,
+        path: entry.path,
+        title: titleFromPath(entry.path),
+        pageCount: entry.livePages.length,
+        pages: toPageDimensions(entry.livePages),
+        bookmarks: cloneBookmarkTree(entry.fixture.bookmarks ?? []),
+        annotations: cloneAnnotations(entry.fixture.annotations ?? []),
+        formFields: cloneFormFields(entry.fixture.formFields ?? []),
+        overlay: null,
+      };
+    },
+    async savePdfCopy(
+      docId: string,
+      outputPath: string,
+      data: PdfOverlayData,
+    ): Promise<void> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      const cloned = cloneOverlayData(data);
+      const copyPages = cloneFakePages(entry.livePages);
+      pdfs[outputPath] = {
+        pages: copyPages,
+        bookmarks: cloneBookmarkTree(cloned.bookmarks),
+        annotations: cloneAnnotations(cloned.annotations),
+        formFields: cloneFormFields(
+          cloned.formFields.length > 0
+            ? cloned.formFields
+            : (entry.fixture.formFields ?? []),
+        ),
+      };
+      savedPdfCopies.push({
+        docId,
+        sourcePath: entry.path,
+        outputPath,
+        data: cloneOverlayData(cloned),
+      });
+    },
+    async clearPdfOverlay(docId: string): Promise<PdfDocumentInfo> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      pdfOverlays.delete(entry.path);
+      clearedPdfOverlays.push(entry.path);
+      entry.basePages = cloneFakePages(entry.fixture.pages);
+      entry.livePages = cloneFakePages(entry.fixture.pages);
+      entry.textEdits = [];
+      return {
+        docId,
+        path: entry.path,
+        title: titleFromPath(entry.path),
+        pageCount: entry.livePages.length,
+        pages: toPageDimensions(entry.livePages),
+        bookmarks: cloneBookmarkTree(entry.fixture.bookmarks ?? []),
+        annotations: cloneAnnotations(entry.fixture.annotations ?? []),
+        formFields: cloneFormFields(entry.fixture.formFields ?? []),
+        overlay: null,
+      };
     },
     async readImageAsDataUrl(path: string): Promise<string> {
       return images[path] ?? WHITE_PNG_DATA_URL;

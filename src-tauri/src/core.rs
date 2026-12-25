@@ -1,5 +1,6 @@
 use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
 use crate::markdown_pdf;
+use crate::overlay;
 use crate::pdf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
+pub use crate::overlay::{ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot};
 pub use crate::pdf::{
     OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
     PdfFormFieldInfo, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
@@ -93,11 +95,17 @@ struct WatchedMarkdown {
     ref_count: usize,
 }
 
+#[derive(Debug, Clone)]
+struct OpenPdfTrack {
+    path: PathBuf,
+    last_known_sha256: String,
+}
+
 pub struct AppCore {
     app_data_dir: PathBuf,
     desktop_adapter: Arc<dyn DesktopAdapter>,
     watched_markdown: Mutex<HashMap<String, WatchedMarkdown>>,
-    open_pdfs: Mutex<HashMap<String, PathBuf>>,
+    open_pdfs: Mutex<HashMap<String, OpenPdfTrack>>,
 }
 
 impl Drop for AppCore {
@@ -241,10 +249,35 @@ impl AppCore {
         }
         let doc_id = pdf::next_doc_id();
         let title = document_title(path);
-        let response = pdf::open_pdf(doc_id.clone(), path, title, password)?;
-        if let OpenPdfResponse::Opened { .. } = &response {
+        let current_sha256 = overlay::sha256_file(path)?;
+        let mut response = pdf::open_pdf(doc_id.clone(), path, title, password)?;
+        if let OpenPdfResponse::Opened { ref mut document } = response {
             if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                open_pdfs.insert(doc_id, path.to_path_buf());
+                open_pdfs.insert(
+                    doc_id.clone(),
+                    OpenPdfTrack {
+                        path: path.to_path_buf(),
+                        last_known_sha256: current_sha256.clone(),
+                    },
+                );
+            }
+            if let Some(record) = overlay::read_overlay(&self.app_data_dir, path)? {
+                let snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
+                if let Some(ref specs) = record.data.page_specs {
+                    if let Ok(updated_pages) = pdf::apply_pdf_page_plan(&doc_id, specs) {
+                        document.page_count = updated_pages.len();
+                        document.pages = updated_pages;
+                    }
+                }
+                if !record.data.text_edits.is_empty() {
+                    let _ = pdf::apply_pdf_text_edits(&doc_id, &record.data.text_edits);
+                }
+                document.bookmarks = record.data.bookmarks.clone();
+                document.annotations = record.data.annotations.clone();
+                if !record.data.form_fields.is_empty() {
+                    document.form_fields = record.data.form_fields.clone();
+                }
+                document.overlay = Some(snapshot);
             }
             self.record_recent_document(path, DocumentKind::Pdf)?;
         }
@@ -256,8 +289,123 @@ impl AppCore {
             .lock()
             .map_err(|_| CoreError::Pdf("Open PDF map lock poisoned".to_string()))?
             .get(doc_id)
-            .cloned()
+            .map(|track| track.path.clone())
             .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))
+    }
+
+    fn refresh_open_pdf_sha256(&self, doc_id: &str) {
+        let path = match self.ensure_open_pdf(doc_id) {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        if let Ok(sha) = overlay::sha256_file(&path) {
+            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
+                if let Some(track) = open_pdfs.get_mut(doc_id) {
+                    track.last_known_sha256 = sha;
+                }
+            }
+        }
+    }
+
+    pub fn save_pdf_overlay(
+        &self,
+        doc_id: &str,
+        data: PdfOverlayData,
+    ) -> Result<PdfOverlaySnapshot, CoreError> {
+        let path = self.ensure_open_pdf(doc_id)?;
+        let current_sha256 = overlay::sha256_file(&path)?;
+        let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
+        if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
+            if let Some(track) = open_pdfs.get_mut(doc_id) {
+                track.last_known_sha256 = current_sha256.clone();
+            }
+        }
+        Ok(PdfOverlaySnapshot::from_record(&record, &current_sha256))
+    }
+
+    pub fn embed_pdf_overlay(
+        &self,
+        doc_id: &str,
+        data: PdfOverlayData,
+    ) -> Result<PdfDocumentInfo, CoreError> {
+        let path = self.ensure_open_pdf(doc_id)?;
+        let embedded = pdf::embed_pdf_overlay(doc_id, &data)?;
+        let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
+        self.refresh_open_pdf_sha256(doc_id);
+        Ok(embedded)
+    }
+
+    pub fn save_pdf_copy(
+        &self,
+        doc_id: &str,
+        output_path: &Path,
+        data: PdfOverlayData,
+    ) -> Result<(), CoreError> {
+        self.ensure_open_pdf(doc_id)?;
+        ensure_pdf_extension(output_path)?;
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        pdf::save_pdf_copy(doc_id, output_path, &data)
+    }
+
+    pub fn clear_pdf_overlay(&self, doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
+        let path = self.ensure_open_pdf(doc_id)?;
+        let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
+        let reloaded = pdf::reload_pdf_from_disk(doc_id)?;
+        self.refresh_open_pdf_sha256(doc_id);
+        Ok(reloaded)
+    }
+
+    pub fn poll_external_pdf_changes(&self) -> Vec<ExternalPdfChange> {
+        let snapshot: Vec<(String, PathBuf, String)> = match self.open_pdfs.lock() {
+            Ok(open_pdfs) => open_pdfs
+                .iter()
+                .map(|(id, track)| {
+                    (
+                        id.clone(),
+                        track.path.clone(),
+                        track.last_known_sha256.clone(),
+                    )
+                })
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
+
+        let mut changes = Vec::new();
+        for (doc_id, path, prev_sha256) in snapshot {
+            let Ok(current_sha256) = overlay::sha256_file(&path) else {
+                continue;
+            };
+            if current_sha256 == prev_sha256 {
+                continue;
+            }
+            let overlay_record = match overlay::read_overlay(&self.app_data_dir, &path) {
+                Ok(rec) => rec,
+                Err(_) => None,
+            };
+            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
+                if let Some(track) = open_pdfs.get_mut(&doc_id) {
+                    if track.last_known_sha256 == prev_sha256
+                        && track.last_known_sha256 != current_sha256
+                    {
+                        track.last_known_sha256 = current_sha256.clone();
+                        if let Some(record) = overlay_record {
+                            if record.source_sha256 != current_sha256 {
+                                changes.push(ExternalPdfChange {
+                                    path: path.to_string_lossy().to_string(),
+                                    source_sha256: current_sha256,
+                                    saved_sha256: record.source_sha256,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        changes
     }
 
     pub fn render_pdf_page(
@@ -286,7 +434,9 @@ impl AppCore {
         bookmarks: &[PdfBookmarkItem],
     ) -> Result<Vec<PdfBookmarkItem>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        pdf::save_pdf_bookmarks(doc_id, bookmarks)
+        let saved = pdf::save_pdf_bookmarks(doc_id, bookmarks)?;
+        self.refresh_open_pdf_sha256(doc_id);
+        Ok(saved)
     }
 
     pub fn get_pdf_page_text(
@@ -304,7 +454,9 @@ impl AppCore {
         annotations: &[PdfAnnotation],
     ) -> Result<Vec<PdfAnnotation>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        pdf::save_pdf_annotations(doc_id, annotations)
+        let saved = pdf::save_pdf_annotations(doc_id, annotations)?;
+        self.refresh_open_pdf_sha256(doc_id);
+        Ok(saved)
     }
 
     pub fn inspect_pdf_pages(&self, path: &Path) -> Result<Vec<PdfPageDimension>, CoreError> {
@@ -330,7 +482,9 @@ impl AppCore {
 
     pub fn save_pdf_pages(&self, doc_id: &str) -> Result<Vec<PdfPageDimension>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        pdf::save_pdf_pages(doc_id)
+        let saved = pdf::save_pdf_pages(doc_id)?;
+        self.refresh_open_pdf_sha256(doc_id);
+        Ok(saved)
     }
 
     pub fn extract_pdf_pages(
@@ -370,7 +524,9 @@ impl AppCore {
         form_fields: &[PdfFormFieldInfo],
     ) -> Result<Vec<PdfFormFieldInfo>, CoreError> {
         self.ensure_open_pdf(doc_id)?;
-        pdf::save_pdf_content_edits(doc_id, text_edits, images, form_fields)
+        let saved = pdf::save_pdf_content_edits(doc_id, text_edits, images, form_fields)?;
+        self.refresh_open_pdf_sha256(doc_id);
+        Ok(saved)
     }
 
     pub fn read_image_as_data_url(&self, path: &Path) -> Result<String, CoreError> {

@@ -196,6 +196,8 @@ pub struct PdfDocumentInfo {
     pub annotations: Vec<PdfAnnotation>,
     #[serde(default)]
     pub form_fields: Vec<PdfFormFieldInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<crate::overlay::PdfOverlaySnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -310,6 +312,21 @@ enum PdfRequest {
         images: Vec<PdfImagePlacement>,
         form_fields: Vec<PdfFormFieldInfo>,
         reply: mpsc::SyncSender<Result<Vec<PdfFormFieldInfo>, CoreError>>,
+    },
+    EmbedOverlay {
+        doc_id: String,
+        data: crate::overlay::PdfOverlayData,
+        reply: mpsc::SyncSender<Result<PdfDocumentInfo, CoreError>>,
+    },
+    SaveCopy {
+        doc_id: String,
+        output_path: PathBuf,
+        data: crate::overlay::PdfOverlayData,
+        reply: mpsc::SyncSender<Result<(), CoreError>>,
+    },
+    ReloadFromDisk {
+        doc_id: String,
+        reply: mpsc::SyncSender<Result<PdfDocumentInfo, CoreError>>,
     },
     Close {
         doc_id: String,
@@ -2847,6 +2864,353 @@ fn search_document_text(
     Ok(matches)
 }
 
+fn is_identity_page_specs(specs: &[PdfPageSpec], page_count: usize) -> bool {
+    if specs.len() != page_count {
+        return false;
+    }
+    specs.iter().enumerate().all(|(idx, spec)| {
+        matches!(spec.source, PdfPageSource::Original { page_index } if page_index == idx)
+            && spec.rotation_delta.rem_euclid(360) == 0
+    })
+}
+
+fn build_pdf_from_page_specs<'a>(
+    pdfium: &'a Pdfium,
+    base_doc: &PdfDocument<'a>,
+    specs: &[PdfPageSpec],
+) -> Result<PdfDocument<'a>, CoreError> {
+    if specs.is_empty() {
+        return Err(CoreError::Pdf(
+            "A PDF Document must contain at least one page.".to_string(),
+        ));
+    }
+
+    let mut external_docs: HashMap<PathBuf, PdfDocument<'a>> = HashMap::new();
+    for spec in specs {
+        if let PdfPageSource::External { path, .. } = &spec.source {
+            let ext_path = PathBuf::from(path);
+            if !external_docs.contains_key(&ext_path) {
+                let ext_doc = pdfium.load_pdf_from_file(&ext_path, None).map_err(|e| {
+                    CoreError::Pdf(format!(
+                        "Failed to open PDF Document '{}' for merge: {e}",
+                        ext_path.display()
+                    ))
+                })?;
+                external_docs.insert(ext_path, ext_doc);
+            }
+        }
+    }
+
+    let mut new_doc = pdfium
+        .create_new_pdf()
+        .map_err(|e| CoreError::Pdf(format!("Failed to create PDFium working document: {e}")))?;
+
+    for (dest_idx, spec) in specs.iter().enumerate() {
+        let dest_page_index = dest_idx as PdfPageIndex;
+        match &spec.source {
+            PdfPageSource::Original { page_index } => {
+                let src_len = base_doc.pages().len() as usize;
+                if *page_index >= src_len {
+                    return Err(CoreError::Pdf(format!(
+                        "Source page index {page_index} out of bounds (base document has {src_len} pages)"
+                    )));
+                }
+                new_doc
+                    .pages_mut()
+                    .copy_page_from_document(base_doc, *page_index as PdfPageIndex, dest_page_index)
+                    .map_err(|e| {
+                        CoreError::Pdf(format!("Failed to copy page {page_index}: {e}"))
+                    })?;
+            }
+            PdfPageSource::External { path, page_index } => {
+                let ext_path = PathBuf::from(path);
+                let ext_doc = external_docs.get(&ext_path).ok_or_else(|| {
+                    CoreError::Pdf(format!("Merged PDF Document '{path}' is not loaded"))
+                })?;
+                let src_len = ext_doc.pages().len() as usize;
+                if *page_index >= src_len {
+                    return Err(CoreError::Pdf(format!(
+                        "Merged page index {page_index} out of bounds in '{path}' ({src_len} pages)"
+                    )));
+                }
+                new_doc
+                    .pages_mut()
+                    .copy_page_from_document(ext_doc, *page_index as PdfPageIndex, dest_page_index)
+                    .map_err(|e| {
+                        CoreError::Pdf(format!(
+                            "Failed to copy page {page_index} from '{path}': {e}"
+                        ))
+                    })?;
+            }
+            PdfPageSource::Blank {
+                width_pt,
+                height_pt,
+            } => {
+                let w = if width_pt.is_finite() && *width_pt > 0.0 {
+                    *width_pt
+                } else {
+                    612.0
+                };
+                let h = if height_pt.is_finite() && *height_pt > 0.0 {
+                    *height_pt
+                } else {
+                    792.0
+                };
+                new_doc
+                    .pages_mut()
+                    .create_page_at_index(
+                        PdfPagePaperSize::Custom(PdfPoints::new(w), PdfPoints::new(h)),
+                        dest_page_index,
+                    )
+                    .map_err(|e| {
+                        CoreError::Pdf(format!(
+                            "Failed to insert blank page at index {dest_idx}: {e}"
+                        ))
+                    })?;
+            }
+        }
+
+        let delta = spec.rotation_delta.rem_euclid(360);
+        if delta != 0 {
+            let mut page = new_doc.pages_mut().get(dest_page_index).map_err(|e| {
+                CoreError::Pdf(format!("Failed to load page {dest_idx} for rotation: {e}"))
+            })?;
+            let current =
+                rotation_to_degrees(page.rotation().unwrap_or(PdfPageRenderRotation::None)) as i32;
+            page.set_rotation(degrees_to_rotation(current + delta));
+        }
+    }
+
+    Ok(new_doc)
+}
+
+fn write_embedded_overlay_to_temp_file(
+    source_path: &Path,
+    password: Option<&str>,
+    pdfium: &Pdfium,
+    data: &crate::overlay::PdfOverlayData,
+    tmp_path: &Path,
+) -> Result<(), CoreError> {
+    if password.is_some() {
+        return Err(CoreError::Pdf(
+            "Embedding overlay edits into encrypted PDF Documents is not supported yet."
+                .to_string(),
+        ));
+    }
+
+    let base_doc = pdfium.load_pdf_from_file(source_path, None).map_err(|e| {
+        CoreError::Pdf(format!(
+            "Failed to load PDF Document '{}' for embedding: {e}",
+            source_path.display()
+        ))
+    })?;
+    let base_len = base_doc.pages().len() as usize;
+    let needs_page_rebuild = data
+        .page_specs
+        .as_ref()
+        .is_some_and(|specs| !is_identity_page_specs(specs, base_len));
+    let needs_pdfium_write =
+        needs_page_rebuild || !data.text_edits.is_empty() || !data.images.is_empty();
+
+    if needs_pdfium_write {
+        let mut working = if needs_page_rebuild {
+            let specs = data.page_specs.as_deref().unwrap_or(&[]);
+            build_pdf_from_page_specs(pdfium, &base_doc, specs)?
+        } else {
+            base_doc
+        };
+
+        if !data.text_edits.is_empty() {
+            apply_text_edits_to_doc(&mut working, &data.text_edits)?;
+        }
+        if !data.images.is_empty() {
+            apply_image_placements_to_doc(&mut working, &data.images)?;
+        }
+        working.save_to_file(tmp_path).map_err(|e| {
+            CoreError::Pdf(format!(
+                "Failed to write embedded PDF Document '{}': {e}",
+                tmp_path.display()
+            ))
+        })?;
+    } else {
+        drop(base_doc);
+        std::fs::copy(source_path, tmp_path)?;
+    }
+
+    if !data.form_fields.is_empty() {
+        embed_form_fields_in_pdf(tmp_path, &data.form_fields)?;
+    }
+    embed_bookmarks_in_pdf(tmp_path, &data.bookmarks)?;
+    embed_annotations_in_pdf(tmp_path, &data.annotations)?;
+
+    Ok(())
+}
+
+fn save_embedded_copy(
+    source_path: &Path,
+    password: Option<&str>,
+    pdfium: &Pdfium,
+    output_path: &Path,
+    data: &crate::overlay::PdfOverlayData,
+) -> Result<(), CoreError> {
+    let tmp_path = temp_atomic_pdf_path(output_path);
+    if let Err(err) =
+        write_embedded_overlay_to_temp_file(source_path, password, pdfium, data, &tmp_path)
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, output_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(CoreError::Io(err));
+    }
+    Ok(())
+}
+
+fn read_document_info(
+    doc_id: String,
+    path: &Path,
+    doc: &PdfDocument<'_>,
+) -> Result<PdfDocumentInfo, CoreError> {
+    let pages = read_page_dimensions(doc)?;
+    let page_count = pages.len();
+    let bookmarks = read_bookmarks(doc);
+    let annotations = read_annotations(doc, path);
+    let form_fields = read_form_fields(doc, path);
+    let title = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Document.pdf".to_string());
+    Ok(PdfDocumentInfo {
+        doc_id,
+        path: path.to_string_lossy().to_string(),
+        title,
+        page_count,
+        pages,
+        bookmarks,
+        annotations,
+        form_fields,
+        overlay: None,
+    })
+}
+
+fn embed_overlay_and_reload<'a>(
+    open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
+    pdfium: &'a Pdfium,
+    doc_id: String,
+    data: &crate::overlay::PdfOverlayData,
+) -> Result<PdfDocumentInfo, CoreError> {
+    if let Some(entry) = open_docs.get(&doc_id) {
+        if entry.password.is_some() {
+            return Err(CoreError::Pdf(
+                "Embedding overlay edits into encrypted PDF Documents is not supported yet."
+                    .to_string(),
+            ));
+        }
+    }
+
+    let entry = open_docs
+        .remove(&doc_id)
+        .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
+    let path = entry.path.clone();
+    let password = entry.password.clone();
+    let tmp_path = temp_atomic_pdf_path(&path);
+
+    if let Err(err) =
+        write_embedded_overlay_to_temp_file(&path, password.as_deref(), pdfium, data, &tmp_path)
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        open_docs.insert(doc_id, entry);
+        return Err(err);
+    }
+
+    // Release all PDFium handles before atomic rename so Windows does not hold a file lock
+    drop(entry.doc);
+    drop(entry.base_doc);
+    drop(entry.external_docs);
+
+    if let Err(err) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
+            open_docs.insert(
+                doc_id,
+                OpenPdfEntry {
+                    doc: reopened,
+                    base_doc: None,
+                    external_docs: HashMap::new(),
+                    page_specs: None,
+                    text_edits: Vec::new(),
+                    path,
+                    password,
+                },
+            );
+        }
+        return Err(CoreError::Io(err));
+    }
+
+    let reloaded = pdfium
+        .load_pdf_from_file(&path, password.as_deref())
+        .map_err(|e| {
+            CoreError::Pdf(format!(
+                "Embedded PDF Overlay, but failed to reload PDF Document '{}': {e}",
+                path.display()
+            ))
+        })?;
+    let info = read_document_info(doc_id.clone(), &path, &reloaded)?;
+    open_docs.insert(
+        doc_id,
+        OpenPdfEntry {
+            doc: reloaded,
+            base_doc: None,
+            external_docs: HashMap::new(),
+            page_specs: None,
+            text_edits: Vec::new(),
+            path,
+            password,
+        },
+    );
+    Ok(info)
+}
+
+fn reload_open_pdf_from_disk<'a>(
+    open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
+    pdfium: &'a Pdfium,
+    doc_id: String,
+) -> Result<PdfDocumentInfo, CoreError> {
+    let entry = open_docs
+        .remove(&doc_id)
+        .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
+    let path = entry.path.clone();
+    let password = entry.password.clone();
+    drop(entry.doc);
+    drop(entry.base_doc);
+    drop(entry.external_docs);
+
+    let reloaded = pdfium
+        .load_pdf_from_file(&path, password.as_deref())
+        .map_err(|e| {
+            CoreError::Pdf(format!(
+                "Failed to reload PDF Document '{}': {e}",
+                path.display()
+            ))
+        })?;
+    let info = read_document_info(doc_id.clone(), &path, &reloaded)?;
+    open_docs.insert(
+        doc_id,
+        OpenPdfEntry {
+            doc: reloaded,
+            base_doc: None,
+            external_docs: HashMap::new(),
+            page_specs: None,
+            text_edits: Vec::new(),
+            path,
+            password,
+        },
+    );
+    Ok(info)
+}
+
 fn embed_and_reload<'a, T>(
     open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
     pdfium: &'a Pdfium,
@@ -2951,6 +3315,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                             bookmarks,
                                             annotations,
                                             form_fields,
+                                            overlay: None,
                                         },
                                     }));
                                 }
@@ -3150,6 +3515,38 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                             &images,
                             &form_fields,
                         );
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::EmbedOverlay {
+                        doc_id,
+                        data,
+                        reply,
+                    } => {
+                        let res = embed_overlay_and_reload(&mut open_docs, &pdfium, doc_id, &data);
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::SaveCopy {
+                        doc_id,
+                        output_path,
+                        data,
+                        reply,
+                    } => {
+                        let res = match open_docs.get(&doc_id) {
+                            Some(entry) => save_embedded_copy(
+                                &entry.path,
+                                entry.password.as_deref(),
+                                &pdfium,
+                                &output_path,
+                                &data,
+                            ),
+                            None => Err(CoreError::Pdf(format!(
+                                "PDF Document '{doc_id}' is not open"
+                            ))),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    PdfRequest::ReloadFromDisk { doc_id, reply } => {
+                        let res = reload_open_pdf_from_disk(&mut open_docs, &pdfium, doc_id);
                         let _ = reply.send(res);
                     }
                     PdfRequest::Close { doc_id, reply } => {
@@ -3378,6 +3775,43 @@ pub fn save_pdf_content_edits(
         text_edits: edits_owned,
         images: images_owned,
         form_fields: fields_owned,
+        reply,
+    })?
+}
+
+pub fn embed_pdf_overlay(
+    doc_id: &str,
+    data: &crate::overlay::PdfOverlayData,
+) -> Result<PdfDocumentInfo, CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    let data_owned = data.clone();
+    request_worker(|reply| PdfRequest::EmbedOverlay {
+        doc_id: doc_id_owned,
+        data: data_owned,
+        reply,
+    })?
+}
+
+pub fn save_pdf_copy(
+    doc_id: &str,
+    output_path: &Path,
+    data: &crate::overlay::PdfOverlayData,
+) -> Result<(), CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    let output_owned = output_path.to_path_buf();
+    let data_owned = data.clone();
+    request_worker(|reply| PdfRequest::SaveCopy {
+        doc_id: doc_id_owned,
+        output_path: output_owned,
+        data: data_owned,
+        reply,
+    })?
+}
+
+pub fn reload_pdf_from_disk(doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
+    let doc_id_owned = doc_id.to_string();
+    request_worker(|reply| PdfRequest::ReloadFromDisk {
+        doc_id: doc_id_owned,
         reply,
     })?
 }

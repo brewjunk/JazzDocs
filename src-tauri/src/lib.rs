@@ -1,14 +1,16 @@
 pub mod core;
 pub mod desktop;
 pub mod markdown_pdf;
+pub mod overlay;
 pub mod pdf;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use core::{
     AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfAnnotation, PdfBookmarkItem,
-    PdfFormFieldInfo, PdfImagePlacement, PdfPageDimension, PdfPageSpec, PdfSearchMatch,
-    PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument, SessionState, Theme,
+    PdfDocumentInfo, PdfFormFieldInfo, PdfImagePlacement, PdfOverlayData, PdfOverlaySnapshot,
+    PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan,
+    RecentDocument, SessionState, Theme,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -289,6 +291,57 @@ async fn save_pdf_content_edits(
 }
 
 #[tauri::command]
+async fn save_pdf_overlay(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    data: PdfOverlayData,
+) -> Result<PdfOverlaySnapshot, String> {
+    run_blocking_core(core, "PDF save overlay", move |core| {
+        core.save_pdf_overlay(&doc_id, data)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn embed_pdf_overlay(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    data: PdfOverlayData,
+) -> Result<PdfDocumentInfo, String> {
+    run_blocking_core(core, "PDF embed overlay", move |core| {
+        core.embed_pdf_overlay(&doc_id, data)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_pdf_copy(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    output_path: String,
+    data: PdfOverlayData,
+) -> Result<(), String> {
+    run_blocking_core(core, "PDF save copy", move |core| {
+        core.save_pdf_copy(&doc_id, &PathBuf::from(output_path), data)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clear_pdf_overlay(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+) -> Result<PdfDocumentInfo, String> {
+    run_blocking_core(core, "PDF clear overlay", move |core| {
+        core.clear_pdf_overlay(&doc_id).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn read_image_as_data_url(
     core: State<'_, Arc<AppCore>>,
     path: String,
@@ -376,6 +429,9 @@ pub fn run() {
                 for change in core.poll_external_changes() {
                     let _ = handle.emit("markdown-external-change", &change);
                 }
+                for pdf_change in core.poll_external_pdf_changes() {
+                    let _ = handle.emit("pdf-external-change", &pdf_change);
+                }
             });
 
             Ok(())
@@ -404,6 +460,10 @@ pub fn run() {
             get_pdf_page_text_blocks,
             apply_pdf_text_edits,
             save_pdf_content_edits,
+            save_pdf_overlay,
+            embed_pdf_overlay,
+            save_pdf_copy,
+            clear_pdf_overlay,
             read_image_as_data_url,
             close_pdf_document,
             print_pdf_document,

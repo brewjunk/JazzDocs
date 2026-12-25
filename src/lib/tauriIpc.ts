@@ -6,13 +6,17 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppPreferences,
   ExternalMarkdownChange,
+  ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
   OpenPdfResponse,
   PdfAnnotation,
   PdfBookmarkItem,
+  PdfDocumentInfo,
   PdfFormFieldInfo,
   PdfImagePlacement,
+  PdfOverlayData,
+  PdfOverlaySnapshot,
   PdfPageDimension,
   PdfPageSpec,
   PdfSearchMatch,
@@ -60,6 +64,15 @@ export function createTauriIpc(): JazzDocsIpc {
     async onExternalMarkdownChange(handler: (change: ExternalMarkdownChange) => void) {
       const unlisten = await listen<ExternalMarkdownChange>(
         "markdown-external-change",
+        (event) => {
+          handler(event.payload);
+        },
+      );
+      return unlisten;
+    },
+    async onExternalPdfChange(handler: (change: ExternalPdfChange) => void) {
+      const unlisten = await listen<ExternalPdfChange>(
+        "pdf-external-change",
         (event) => {
           handler(event.payload);
         },
@@ -147,6 +160,18 @@ export function createTauriIpc(): JazzDocsIpc {
         images,
         formFields,
       });
+    },
+    savePdfOverlay(docId: string, data: PdfOverlayData) {
+      return invoke<PdfOverlaySnapshot>("save_pdf_overlay", { docId, data });
+    },
+    embedPdfOverlay(docId: string, data: PdfOverlayData) {
+      return invoke<PdfDocumentInfo>("embed_pdf_overlay", { docId, data });
+    },
+    savePdfCopy(docId: string, outputPath: string, data: PdfOverlayData) {
+      return invoke<void>("save_pdf_copy", { docId, outputPath, data });
+    },
+    clearPdfOverlay(docId: string) {
+      return invoke<PdfDocumentInfo>("clear_pdf_overlay", { docId });
     },
     readImageAsDataUrl(path: string) {
       return invoke<string>("read_image_as_data_url", { path });

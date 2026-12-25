@@ -16,8 +16,10 @@
     bookmarksDrawerOpen: boolean;
     annotationStripOpen: boolean;
     pageManagerOpen: boolean;
+    pdfOverlayMode: boolean;
     activeDocumentKind: DocumentKind | null;
     canSave: boolean;
+    canPdfOverlayActions: boolean;
     canViewDocument: boolean;
     canToggleBookmarks: boolean;
     canEditPdf: boolean;
@@ -31,6 +33,10 @@
     onNewWindow: () => void;
     onOpenDocument: () => void;
     onSave: () => void;
+    onSaveToPdfOverlay: () => void;
+    onTogglePdfOverlayMode: () => void;
+    onEmbedPdfOverlay: () => void;
+    onSavePdfCopy: () => void;
     onSaveAs: () => void;
     onSaveAsPdf: () => void;
     onPrint: () => void;
@@ -62,8 +68,10 @@
     bookmarksDrawerOpen,
     annotationStripOpen,
     pageManagerOpen,
+    pdfOverlayMode,
     activeDocumentKind,
     canSave,
+    canPdfOverlayActions,
     canViewDocument,
     canToggleBookmarks,
     canEditPdf,
@@ -77,6 +85,10 @@
     onNewWindow,
     onOpenDocument,
     onSave,
+    onSaveToPdfOverlay,
+    onTogglePdfOverlayMode,
+    onEmbedPdfOverlay,
+    onSavePdfCopy,
     onSaveAs,
     onSaveAsPdf,
     onPrint,
@@ -168,6 +180,48 @@
             <span>Save</span>
             <span class="text-zinc-400">Ctrl+S</span>
           </button>
+          {#if activeDocumentKind === "pdf"}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canPdfOverlayActions}
+              onclick={onSaveToPdfOverlay}
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <span>Save to PDF Overlay</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={pdfOverlayMode}
+              disabled={!canPdfOverlayActions}
+              onclick={onTogglePdfOverlayMode}
+              class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <span>Overlay Mode</span>
+              <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+                {pdfOverlayMode ? "✓" : ""}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canPdfOverlayActions}
+              onclick={onEmbedPdfOverlay}
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <span>Embed into PDF</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canPdfOverlayActions}
+              onclick={onSavePdfCopy}
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <span>Save a Copy…</span>
+            </button>
+          {/if}
           <button
             type="button"
             role="menuitem"

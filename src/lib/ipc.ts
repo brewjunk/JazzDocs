@@ -29,6 +29,35 @@ export interface ExternalMarkdownChange {
   content: string;
 }
 
+export interface ExternalPdfChange {
+  path: string;
+  sourceSha256: string;
+  savedSha256: string;
+}
+
+export interface PdfOverlayData {
+  overlayMode: boolean;
+  bookmarks: PdfBookmarkItem[];
+  annotations: PdfAnnotation[];
+  pageSpecs: PdfPageSpec[] | null;
+  textEdits: PdfTextEdit[];
+  images: PdfImagePlacement[];
+  formFields: PdfFormFieldInfo[];
+}
+
+export interface PdfOverlaySnapshot {
+  overlayMode: boolean;
+  hashMismatch: boolean;
+  sourceSha256: string;
+  savedSha256: string;
+  bookmarks: PdfBookmarkItem[];
+  annotations: PdfAnnotation[];
+  pageSpecs: PdfPageSpec[] | null;
+  textEdits: PdfTextEdit[];
+  images: PdfImagePlacement[];
+  formFields: PdfFormFieldInfo[];
+}
+
 export interface PdfPageDimension {
   pageIndex: number;
   widthPt: number;
@@ -135,6 +164,7 @@ export interface PdfDocumentInfo {
   bookmarks: PdfBookmarkItem[];
   annotations: PdfAnnotation[];
   formFields?: PdfFormFieldInfo[];
+  overlay?: PdfOverlaySnapshot | null;
 }
 
 export type OpenPdfResponse =
@@ -184,6 +214,9 @@ export interface JazzDocsIpc {
   onExternalMarkdownChange(
     handler: (change: ExternalMarkdownChange) => void,
   ): Promise<() => void>;
+  onExternalPdfChange(
+    handler: (change: ExternalPdfChange) => void,
+  ): Promise<() => void>;
   openPdfDocument(
     path: string,
     password?: string | null,
@@ -229,6 +262,20 @@ export interface JazzDocsIpc {
     images: PdfImagePlacement[],
     formFields: PdfFormFieldInfo[],
   ): Promise<PdfFormFieldInfo[]>;
+  savePdfOverlay(
+    docId: string,
+    data: PdfOverlayData,
+  ): Promise<PdfOverlaySnapshot>;
+  embedPdfOverlay(
+    docId: string,
+    data: PdfOverlayData,
+  ): Promise<PdfDocumentInfo>;
+  savePdfCopy(
+    docId: string,
+    outputPath: string,
+    data: PdfOverlayData,
+  ): Promise<void>;
+  clearPdfOverlay(docId: string): Promise<PdfDocumentInfo>;
   readImageAsDataUrl(path: string): Promise<string>;
   closePdfDocument(docId: string): Promise<void>;
   printPdfDocument(docId: string): Promise<void>;

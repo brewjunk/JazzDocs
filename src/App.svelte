@@ -6,6 +6,7 @@
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
   import type {
     ExternalMarkdownChange,
+    ExternalPdfChange,
     JazzDocsIpc,
     MarkdownDocument,
     PdfAnnotation,
@@ -13,6 +14,7 @@
     PdfDocumentInfo,
     PdfFormFieldInfo,
     PdfImagePlacement,
+    PdfOverlayData,
     PdfPageDimension,
     PdfPageSpec,
     PdfTextEdit,
@@ -92,6 +94,9 @@
     contentEditsVersion: number;
     editHistory: PdfEditHistory;
     annotationStripOpen: boolean;
+    hasOverlay: boolean;
+    overlayMode: boolean;
+    overlayHashMismatch: boolean;
     locked: boolean;
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
@@ -167,6 +172,10 @@
       (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
   );
 
+  const canPdfOverlayActions = $derived(
+    activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null,
+  );
+
   const canPrintActive = $derived(
     activeMarkdownTab !== null ||
       (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
@@ -204,6 +213,64 @@
     return `${stripped || "Document"}-extracted.pdf`;
   }
 
+  function defaultCopyPdfFileName(title: string): string {
+    const stripped = title.replace(/\.pdf$/i, "");
+    return `${stripped || "Document"}-copy.pdf`;
+  }
+
+  function buildPdfOverlayData(tab: PdfTab): PdfOverlayData {
+    return {
+      overlayMode: tab.overlayMode,
+      bookmarks: cloneBookmarkTree(tab.bookmarks),
+      annotations: cloneAnnotations(tab.annotations),
+      pageSpecs: clonePageSpecs(tab.pageSpecs),
+      textEdits: cloneTextEdits(tab.textEdits),
+      images: cloneImagePlacements(tab.images),
+      formFields: cloneFormFields(tab.formFields),
+    };
+  }
+
+  function resetPdfTabFromDocumentInfo(tab: PdfTab, doc: PdfDocumentInfo) {
+    const overlay = doc.overlay ?? null;
+    const nextAnnotations = cloneAnnotations(doc.annotations ?? []);
+    const nextFormFields = cloneFormFields(doc.formFields ?? []);
+    const nextPageSpecs =
+      overlay?.pageSpecs && overlay.pageSpecs.length > 0
+        ? clonePageSpecs(overlay.pageSpecs)
+        : createInitialPageSpecs(doc.pages.length);
+    const nextTextEdits = cloneTextEdits(overlay?.textEdits ?? []);
+    const nextImages = cloneImagePlacements(overlay?.images ?? []);
+
+    tab.docId = doc.docId;
+    tab.title = doc.title;
+    tab.pages = doc.pages;
+    tab.pageSpecs = nextPageSpecs;
+    tab.savedPageSpecs = clonePageSpecs(nextPageSpecs);
+    tab.pagesDirty = false;
+    tab.pagesVersion += 1;
+    tab.pageOperationBusy = false;
+    tab.bookmarks = cloneBookmarkTree(doc.bookmarks);
+    tab.savedBookmarks = cloneBookmarkTree(doc.bookmarks);
+    tab.bookmarksDirty = false;
+    tab.bookmarksVersion += 1;
+    tab.annotations = nextAnnotations;
+    tab.savedAnnotations = cloneAnnotations(nextAnnotations);
+    tab.annotationsDirty = false;
+    tab.annotationsVersion += 1;
+    tab.textEdits = nextTextEdits;
+    tab.savedTextEdits = cloneTextEdits(nextTextEdits);
+    tab.images = nextImages;
+    tab.savedImages = cloneImagePlacements(nextImages);
+    tab.formFields = nextFormFields;
+    tab.savedFormFields = cloneFormFields(nextFormFields);
+    tab.contentEditsDirty = false;
+    tab.contentEditsVersion += 1;
+    tab.editHistory.clear();
+    tab.hasOverlay = overlay !== null;
+    tab.overlayMode = overlay?.overlayMode ?? false;
+    tab.overlayHashMismatch = overlay?.hashMismatch ?? false;
+  }
+
   function appendMarkdownTab(doc: MarkdownDocument): string {
     const id = `tab-${nextTabSeq++}`;
     openTabs.push({
@@ -220,9 +287,15 @@
 
   function appendOpenedPdfTab(doc: PdfDocumentInfo): string {
     const id = `tab-${nextTabSeq++}`;
+    const overlay = doc.overlay ?? null;
     const initialAnnotations = cloneAnnotations(doc.annotations ?? []);
     const initialFormFields = cloneFormFields(doc.formFields ?? []);
-    const initialPageSpecs = createInitialPageSpecs(doc.pages.length);
+    const initialPageSpecs =
+      overlay?.pageSpecs && overlay.pageSpecs.length > 0
+        ? clonePageSpecs(overlay.pageSpecs)
+        : createInitialPageSpecs(doc.pages.length);
+    const initialTextEdits = cloneTextEdits(overlay?.textEdits ?? []);
+    const initialImages = cloneImagePlacements(overlay?.images ?? []);
     openTabs.push({
       kind: "pdf",
       id,
@@ -244,16 +317,19 @@
       savedAnnotations: cloneAnnotations(initialAnnotations),
       annotationsDirty: false,
       annotationsVersion: 0,
-      textEdits: [],
-      savedTextEdits: [],
-      images: [],
-      savedImages: [],
+      textEdits: initialTextEdits,
+      savedTextEdits: cloneTextEdits(initialTextEdits),
+      images: initialImages,
+      savedImages: cloneImagePlacements(initialImages),
       formFields: initialFormFields,
       savedFormFields: cloneFormFields(initialFormFields),
       contentEditsDirty: false,
       contentEditsVersion: 0,
       editHistory: new PdfEditHistory(),
       annotationStripOpen: false,
+      hasOverlay: overlay !== null,
+      overlayMode: overlay?.overlayMode ?? false,
+      overlayHashMismatch: overlay?.hashMismatch ?? false,
       locked: false,
       incorrectPassword: false,
       passwordAttemptSeq: 0,
@@ -298,6 +374,9 @@
       contentEditsVersion: 0,
       editHistory: new PdfEditHistory(),
       annotationStripOpen: false,
+      hasOverlay: false,
+      overlayMode: false,
+      overlayHashMismatch: false,
       locked: true,
       incorrectPassword,
       passwordAttemptSeq: 0,
@@ -450,39 +529,8 @@
         return;
       }
       if (result.status === "opened") {
-        const initialAnnotations = cloneAnnotations(
-          result.document.annotations ?? [],
-        );
-        const initialFormFields = cloneFormFields(
-          result.document.formFields ?? [],
-        );
-        const initialPageSpecs = createInitialPageSpecs(
-          result.document.pages.length,
-        );
-        tab.docId = result.document.docId;
-        tab.title = result.document.title;
-        tab.pages = result.document.pages;
-        tab.pageSpecs = initialPageSpecs;
-        tab.savedPageSpecs = clonePageSpecs(initialPageSpecs);
-        tab.pagesDirty = false;
-        tab.pagesVersion = 0;
+        resetPdfTabFromDocumentInfo(tab, result.document);
         tab.pageManagerOpen = false;
-        tab.pageOperationBusy = false;
-        tab.bookmarks = cloneBookmarkTree(result.document.bookmarks);
-        tab.savedBookmarks = cloneBookmarkTree(result.document.bookmarks);
-        tab.bookmarksDirty = false;
-        tab.annotations = initialAnnotations;
-        tab.savedAnnotations = cloneAnnotations(initialAnnotations);
-        tab.annotationsDirty = false;
-        tab.textEdits = [];
-        tab.savedTextEdits = [];
-        tab.images = [];
-        tab.savedImages = [];
-        tab.formFields = initialFormFields;
-        tab.savedFormFields = cloneFormFields(initialFormFields);
-        tab.contentEditsDirty = false;
-        tab.contentEditsVersion = 0;
-        tab.editHistory.clear();
         tab.annotationStripOpen = false;
         tab.locked = false;
         tab.incorrectPassword = false;
@@ -770,8 +818,140 @@
     }
   }
 
+  async function savePdfTabToOverlay(tab: PdfTab) {
+    if (tab.locked || !tab.docId || tab.pageOperationBusy) return;
+    const pagesVersionAtSave = tab.pagesVersion;
+    const bookmarksVersionAtSave = tab.bookmarksVersion;
+    const annotationsVersionAtSave = tab.annotationsVersion;
+    const contentEditsVersionAtSave = tab.contentEditsVersion;
+    const payload = buildPdfOverlayData(tab);
+    try {
+      errorMessage = null;
+      const snapshot = await ipc.savePdfOverlay(tab.docId, payload);
+      if (!openTabs.some((t) => t.id === tab.id)) return;
+      tab.hasOverlay = true;
+      tab.overlayMode = snapshot.overlayMode;
+      tab.overlayHashMismatch = snapshot.hashMismatch;
+      if (tab.pagesVersion === pagesVersionAtSave) {
+        tab.savedPageSpecs = clonePageSpecs(tab.pageSpecs);
+        tab.pagesDirty = false;
+      }
+      if (tab.bookmarksVersion === bookmarksVersionAtSave) {
+        tab.savedBookmarks = cloneBookmarkTree(tab.bookmarks);
+        tab.bookmarksDirty = false;
+      }
+      if (tab.annotationsVersion === annotationsVersionAtSave) {
+        tab.savedAnnotations = cloneAnnotations(tab.annotations);
+        tab.annotationsDirty = false;
+      }
+      if (tab.contentEditsVersion === contentEditsVersionAtSave) {
+        tab.savedTextEdits = cloneTextEdits(tab.textEdits);
+        tab.savedImages = cloneImagePlacements(tab.images);
+        tab.savedFormFields = cloneFormFields(tab.formFields);
+        tab.contentEditsDirty = false;
+      }
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
+  async function embedPdfTabOverlay(tab: PdfTab) {
+    if (tab.locked || !tab.docId || tab.pageOperationBusy) return;
+    tab.pageOperationBusy = true;
+    try {
+      errorMessage = null;
+      const embedded = await ipc.embedPdfOverlay(
+        tab.docId,
+        buildPdfOverlayData(tab),
+      );
+      if (!openTabs.some((t) => t.id === tab.id)) return;
+      resetPdfTabFromDocumentInfo(tab, embedded);
+    } catch (err) {
+      errorMessage = formatError(err);
+    } finally {
+      tab.pageOperationBusy = false;
+    }
+  }
+
+  async function handleSaveToPdfOverlay() {
+    openMenu = null;
+    if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    await pdfViewerRef?.commitPendingEdits();
+    await savePdfTabToOverlay(activePdfTab);
+  }
+
+  async function handleTogglePdfOverlayMode() {
+    openMenu = null;
+    if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    activePdfTab.overlayMode = !activePdfTab.overlayMode;
+    if (activePdfTab.overlayMode || activePdfTab.hasOverlay) {
+      await pdfViewerRef?.commitPendingEdits();
+      await savePdfTabToOverlay(activePdfTab);
+    }
+  }
+
+  async function handleEmbedPdfOverlay() {
+    openMenu = null;
+    if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    await pdfViewerRef?.commitPendingEdits();
+    await embedPdfTabOverlay(activePdfTab);
+  }
+
+  async function handleSavePdfCopy() {
+    openMenu = null;
+    if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    const targetPath = await ipc.pickSavePdfPath(
+      defaultCopyPdfFileName(activePdfTab.title),
+    );
+    if (!targetPath || !openTabs.some((t) => t.id === activePdfTab.id)) return;
+    await pdfViewerRef?.commitPendingEdits();
+    try {
+      errorMessage = null;
+      await ipc.savePdfCopy(
+        activePdfTab.docId,
+        targetPath,
+        buildPdfOverlayData(activePdfTab),
+      );
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
+  async function handleKeepPdfOverlay() {
+    if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    await pdfViewerRef?.commitPendingEdits();
+    await savePdfTabToOverlay(activePdfTab);
+  }
+
+  async function handleClearPdfOverlay() {
+    const tab = activePdfTab;
+    if (!tab || tab.locked || !tab.docId || tab.pageOperationBusy) {
+      return;
+    }
+    const docId = tab.docId;
+    tab.pageOperationBusy = true;
+    try {
+      errorMessage = null;
+      const cleanDoc = await ipc.clearPdfOverlay(docId);
+      if (!openTabs.some((t) => t.id === tab.id)) return;
+      resetPdfTabFromDocumentInfo(tab, cleanDoc);
+    } catch (err) {
+      errorMessage = formatError(err);
+    } finally {
+      tab.pageOperationBusy = false;
+    }
+  }
+
   async function savePdfTab(tab: PdfTab) {
     if (tab.locked || !tab.docId || tab.pageOperationBusy) return;
+    if (tab.overlayMode) {
+      await savePdfTabToOverlay(tab);
+      return;
+    }
+    if (tab.hasOverlay) {
+      await embedPdfTabOverlay(tab);
+      return;
+    }
     const pagesVersionAtSave = tab.pagesVersion;
     const bookmarksVersionAtSave = tab.bookmarksVersion;
     const annotationsVersionAtSave = tab.annotationsVersion;
@@ -980,6 +1160,15 @@
       } else {
         tab.externalChangeContent = change.content;
       }
+    }
+  }
+
+  function handleExternalPdfChange(change: ExternalPdfChange) {
+    for (const tab of openTabs) {
+      if (tab.kind !== "pdf") continue;
+      if (!pathsEqual(tab.path, change.path)) continue;
+      tab.hasOverlay = true;
+      tab.overlayHashMismatch = true;
     }
   }
 
@@ -1242,6 +1431,7 @@
   onMount(() => {
     let unlistenDrop: (() => void) | null = null;
     let unlistenExternal: (() => void) | null = null;
+    let unlistenExternalPdf: (() => void) | null = null;
     let disposed = false;
 
     void ipc
@@ -1269,6 +1459,18 @@
           unlisten();
         } else {
           unlistenExternal = unlisten;
+        }
+      });
+
+    void ipc
+      .onExternalPdfChange((change) => {
+        handleExternalPdfChange(change);
+      })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenExternalPdf = unlisten;
         }
       });
 
@@ -1312,6 +1514,7 @@
       disposed = true;
       unlistenDrop?.();
       unlistenExternal?.();
+      unlistenExternalPdf?.();
     };
   });
 </script>
@@ -1332,8 +1535,10 @@
     {bookmarksDrawerOpen}
     annotationStripOpen={activePdfTab?.annotationStripOpen ?? false}
     pageManagerOpen={activePdfTab?.pageManagerOpen ?? false}
+    pdfOverlayMode={activePdfTab?.overlayMode ?? false}
     activeDocumentKind={activeTab?.kind ?? null}
     canSave={canSaveActive}
+    {canPdfOverlayActions}
     canViewDocument={canViewActive}
     {canToggleBookmarks}
     {canEditPdf}
@@ -1347,6 +1552,10 @@
     onNewWindow={() => void handleNewWindow()}
     onOpenDocument={() => void handleOpenDocument()}
     onSave={() => void handleSave()}
+    onSaveToPdfOverlay={() => void handleSaveToPdfOverlay()}
+    onTogglePdfOverlayMode={() => void handleTogglePdfOverlayMode()}
+    onEmbedPdfOverlay={() => void handleEmbedPdfOverlay()}
+    onSavePdfCopy={() => void handleSavePdfCopy()}
     onSaveAs={() => void handleSaveAs()}
     onSaveAsPdf={() => void handleSaveAsPdf()}
     onPrint={() => void handlePrint()}
@@ -1415,6 +1624,76 @@
         >
           Save As
         </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if activePdfTab && !activePdfTab.locked && activePdfTab.overlayHashMismatch}
+    <div
+      role="alert"
+      class="flex items-center justify-between gap-4 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200"
+    >
+      <span>
+        {activePdfTab.title} was modified outside JazzDocs. Your PDF Overlay may no longer align.
+      </span>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onclick={() => void handleKeepPdfOverlay()}
+          class="rounded bg-amber-900 px-2.5 py-1 font-medium text-white hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
+        >
+          Keep Overlay
+        </button>
+        <button
+          type="button"
+          onclick={() => void handleSavePdfCopy()}
+          class="rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+        >
+          Embed to Copy
+        </button>
+        <button
+          type="button"
+          onclick={() => void handleClearPdfOverlay()}
+          class="rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+        >
+          Clear Overlay
+        </button>
+      </div>
+    </div>
+  {:else if activePdfTab && !activePdfTab.locked && (activePdfTab.hasOverlay || activePdfTab.overlayMode)}
+    <div
+      role="status"
+      class="flex items-center justify-between gap-4 border-b border-sky-200 bg-sky-50/80 px-4 py-1.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200"
+    >
+      <span>
+        {activePdfTab.overlayMode
+          ? "PDF Overlay mode active — saves stay non-destructive."
+          : "PDF Overlay active — source PDF is unmodified."}
+      </span>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onclick={() => void handleEmbedPdfOverlay()}
+          class="rounded bg-sky-900 px-2.5 py-1 font-medium text-white hover:bg-sky-800 dark:bg-sky-200 dark:text-sky-950 dark:hover:bg-sky-100"
+        >
+          Embed into PDF
+        </button>
+        <button
+          type="button"
+          onclick={() => void handleSavePdfCopy()}
+          class="rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-zinc-900 dark:text-sky-200 dark:hover:bg-sky-950"
+        >
+          Save a Copy
+        </button>
+        {#if activePdfTab.hasOverlay}
+          <button
+            type="button"
+            onclick={() => void handleClearPdfOverlay()}
+            class="rounded border border-sky-300 bg-white px-2.5 py-1 font-medium text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-zinc-900 dark:text-sky-200 dark:hover:bg-sky-950"
+          >
+            Clear Overlay
+          </button>
+        {/if}
       </div>
     </div>
   {/if}

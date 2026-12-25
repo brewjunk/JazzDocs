@@ -1417,3 +1417,210 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
     expect(persisted.find((f) => f.name === "country")?.value).toBe("Japan");
   });
 });
+
+describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Conflict Detection", () => {
+  it("saves Annotations and Bookmarks via File -> Save to PDF Overlay and per-document Overlay Mode without mutating source, and auto-reloads on reopen", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/contract.pdf": {
+          pages: [
+            {
+              widthPt: 612,
+              heightPt: 792,
+              text: "Clause One\nClause Two",
+            },
+          ],
+          bookmarks: [],
+          annotations: [],
+        },
+      },
+      nextOpenPath: "C:/Docs/contract.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    // Add a Bookmark in the Bookmarks & Notes drawer and rename it
+    await user.keyboard("{Control>}b{/Control}");
+    await user.click(screen.getAllByRole("button", { name: "Add Bookmark" })[0]);
+    await user.click(screen.getByRole("button", { name: "Rename Page 1" }));
+    const titleInput = await screen.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(titleInput);
+    await user.type(titleInput, "Overlay Bookmark{Enter}");
+    expect(screen.getByText("Overlay Bookmark")).toBeInTheDocument();
+
+    // Save via File -> Save to PDF Overlay (must NOT mutate source via savePdfBookmarks)
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: "Save to PDF Overlay" }));
+
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays).toHaveLength(1);
+    });
+    expect(fake.savedPdfBookmarks).toHaveLength(0);
+    expect(fake.savedPdfOverlays[0].data.bookmarks).toHaveLength(1);
+    expect(fake.savedPdfOverlays[0].data.bookmarks[0].title).toBe("Overlay Bookmark");
+    expect(screen.getByText(/PDF Overlay active/i)).toBeInTheDocument();
+
+    // Enable per-document Overlay Mode via File -> Overlay Mode
+    await user.click(screen.getByRole("button", { name: "File" }));
+    const overlayModeItem = screen.getByRole("menuitemcheckbox", {
+      name: /Overlay Mode/i,
+    });
+    expect(overlayModeItem).toHaveAttribute("aria-checked", "false");
+    await user.click(overlayModeItem);
+
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays).toHaveLength(2);
+      expect(fake.savedPdfOverlays[1].data.overlayMode).toBe(true);
+    });
+
+    // Add a second bookmark and press Ctrl+S -> routes to PDF Overlay instead of mutating source
+    await user.click(screen.getAllByRole("button", { name: "Add Bookmark" })[0]);
+    await user.click(screen.getByRole("button", { name: "Rename Page 1" }));
+    const secondInput = await screen.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(secondInput);
+    await user.type(secondInput, "Second Overlay Bookmark{Enter}");
+
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays).toHaveLength(3);
+    });
+    expect(fake.savedPdfBookmarks).toHaveLength(0);
+    expect(fake.savedPdfOverlays[2].data.bookmarks).toHaveLength(2);
+
+    // Close and reopen the PDF -> automatically restores overlaid bookmarks and Overlay Mode
+    await user.keyboard("{Control>}w{/Control}");
+    await screen.findByRole("button", { name: "Open File" });
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+    expect(screen.getByText("Overlay Bookmark")).toBeInTheDocument();
+    expect(screen.getByText("Second Overlay Bookmark")).toBeInTheDocument();
+    expect(screen.getByText(/PDF Overlay mode active/i)).toBeInTheDocument();
+  });
+
+  it("supports one-click Embed into PDF and Save a Copy actions", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/proposal.pdf": {
+          pages: [{ widthPt: 612, heightPt: 792, text: "Proposal Body" }],
+          bookmarks: [],
+          annotations: [],
+        },
+      },
+      nextOpenPath: "C:/Docs/proposal.pdf",
+      nextSavePdfPath: "C:/Docs/proposal-copy.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    // Add a bookmark and save to PDF Overlay
+    await user.keyboard("{Control>}b{/Control}");
+    await user.click(screen.getAllByRole("button", { name: "Add Bookmark" })[0]);
+    await user.click(screen.getByRole("button", { name: "Rename Page 1" }));
+    const titleInput = await screen.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(titleInput);
+    await user.type(titleInput, "Baked Bookmark{Enter}");
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: "Save to PDF Overlay" }));
+    await screen.findByRole("button", { name: "Save a Copy" });
+
+    // 1. One-click Save a Copy writes an embedded copy without clearing the overlay
+    await user.click(screen.getByRole("button", { name: "Save a Copy" }));
+    await waitFor(() => {
+      expect(fake.savedPdfCopies).toHaveLength(1);
+    });
+    expect(fake.savedPdfCopies[0].outputPath).toBe("C:/Docs/proposal-copy.pdf");
+    expect(fake.savedPdfCopies[0].data.bookmarks[0].title).toBe("Baked Bookmark");
+    expect(fake.embeddedPdfOverlays).toHaveLength(0);
+
+    // 2. One-click Embed into PDF bakes the overlay into the source PDF and clears the overlay banner
+    await user.click(screen.getByRole("button", { name: "Embed into PDF" }));
+    await waitFor(() => {
+      expect(fake.embeddedPdfOverlays).toHaveLength(1);
+    });
+    expect(fake.embeddedPdfOverlays[0].path).toBe("C:/Docs/proposal.pdf");
+    expect(screen.queryByText(/PDF Overlay active/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Baked Bookmark")).toBeInTheDocument();
+  });
+
+  it("shows non-blocking hash-mismatch conflict banner on external PDF modification and handles Keep Overlay, Embed to Copy, and Clear Overlay", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/report.pdf": {
+          pages: [{ widthPt: 612, heightPt: 792, text: "Report Body" }],
+          bookmarks: [],
+          annotations: [],
+        },
+      },
+      nextOpenPath: "C:/Docs/report.pdf",
+      nextSavePdfPath: "C:/Docs/report-conflict-copy.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    // Add a bookmark and save to PDF Overlay
+    await user.keyboard("{Control>}b{/Control}");
+    await user.click(screen.getAllByRole("button", { name: "Add Bookmark" })[0]);
+    await user.click(screen.getByRole("button", { name: "Rename Page 1" }));
+    const titleInput = await screen.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(titleInput);
+    await user.type(titleInput, "Preserved Note Marker{Enter}");
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: "Save to PDF Overlay" }));
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays).toHaveLength(1);
+    });
+
+    // External modification while open triggers the non-blocking conflict banner
+    fake.triggerExternalPdfChange("C:/Docs/report.pdf");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/report\.pdf was modified outside JazzDocs/i);
+    expect(screen.getByText("Preserved Note Marker")).toBeInTheDocument();
+
+    // Action 1: Embed to Copy saves an embedded copy
+    await user.click(screen.getByRole("button", { name: "Embed to Copy" }));
+    await waitFor(() => {
+      expect(fake.savedPdfCopies).toHaveLength(1);
+    });
+    expect(fake.savedPdfCopies[0].outputPath).toBe("C:/Docs/report-conflict-copy.pdf");
+
+    // Action 2: Keep Overlay rebinds the overlay hash and dismisses the conflict banner
+    await user.click(screen.getByRole("button", { name: "Keep Overlay" }));
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays).toHaveLength(2);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    // Close PDF, modify externally while closed, and reopen -> conflict banner appears on open
+    await user.keyboard("{Control>}w{/Control}");
+    await screen.findByRole("button", { name: "Open File" });
+    fake.triggerExternalPdfChange("C:/Docs/report.pdf");
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    const reopenAlert = await screen.findByRole("alert");
+    expect(reopenAlert).toHaveTextContent(/report\.pdf was modified outside JazzDocs/i);
+    expect(screen.getByText("Preserved Note Marker")).toBeInTheDocument();
+
+    // Action 3: Clear Overlay deletes the overlay, reloads clean PDF, and dismisses the banner
+    await user.click(screen.getByRole("button", { name: "Clear Overlay" }));
+    await waitFor(() => {
+      expect(fake.clearedPdfOverlays).toContain("C:/Docs/report.pdf");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText("Preserved Note Marker")).not.toBeInTheDocument();
+  });
+});

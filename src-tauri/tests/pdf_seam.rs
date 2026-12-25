@@ -7,7 +7,7 @@ use common::pdf_fixtures::{
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind,
     PdfBookmarkItem, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
-    PdfPageSource, PdfPageSpec, PdfTextEdit, Theme,
+    PdfOverlayData, PdfPageSource, PdfPageSpec, PdfTextEdit, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::path::{Path, PathBuf};
@@ -1444,4 +1444,492 @@ fn reads_and_persists_acroform_text_checkbox_radio_and_select_fields_via_pdfium_
     assert_eq!(select_after.value, "Japan");
 
     core.close_pdf_document(&reopened.doc_id);
+}
+
+#[test]
+fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("contract.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[
+            PageSpec::letter(vec!["Original Clause Alpha".to_string()]),
+            PageSpec::letter(vec!["Appendix Beta".to_string()]),
+        ],
+        None,
+    );
+    let original_bytes = std::fs::read(&pdf_path).expect("read original pdf bytes");
+
+    let doc = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert!(doc.overlay.is_none());
+
+    // Locate text block for in-place text edit
+    let blocks = core
+        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .expect("read page 0 text blocks");
+    let target_block = blocks
+        .iter()
+        .find(|b| b.text.contains("Original Clause Alpha"))
+        .expect("find target text block");
+
+    let overlay_bookmarks = vec![PdfBookmarkItem {
+        id: "bm-1".to_string(),
+        title: "Key Clause".to_string(),
+        page_index: Some(0),
+        y_pt: Some(720.0),
+        children: vec![],
+    }];
+    let overlay_annotations = vec![
+        PdfAnnotation {
+            id: "ann-1".to_string(),
+            kind: PdfAnnotationKind::Highlight,
+            page_index: 0,
+            rects: vec![PdfNormalizedRect {
+                left: 0.1,
+                top: 0.1,
+                width: 0.35,
+                height: 0.04,
+            }],
+            color: "#F4D06F".to_string(),
+            quoted_text: "Original Clause Alpha".to_string(),
+            note: "Review with legal".to_string(),
+            ink_strokes: vec![],
+            stroke_width: None,
+            font_size: None,
+        },
+        PdfAnnotation {
+            id: "ann-2".to_string(),
+            kind: PdfAnnotationKind::Note,
+            page_index: 1,
+            rects: vec![PdfNormalizedRect {
+                left: 0.5,
+                top: 0.25,
+                width: 0.04,
+                height: 0.04,
+            }],
+            color: "#93C5FD".to_string(),
+            quoted_text: String::new(),
+            note: "Standalone margin note".to_string(),
+            ink_strokes: vec![],
+            stroke_width: None,
+            font_size: None,
+        },
+    ];
+    let overlay_page_specs = vec![
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 0 },
+            rotation_delta: 90,
+        },
+        PdfPageSpec {
+            source: PdfPageSource::Original { page_index: 1 },
+            rotation_delta: 0,
+        },
+    ];
+    let overlay_text_edits = vec![PdfTextEdit {
+        page_index: 0,
+        object_index: target_block.object_index,
+        text: "Revised Clause Gamma".to_string(),
+    }];
+    let overlay_images = vec![PdfImagePlacement {
+        id: "img-1".to_string(),
+        page_index: 0,
+        rect: PdfNormalizedRect {
+            left: 0.2,
+            top: 0.5,
+            width: 0.15,
+            height: 0.1,
+        },
+        image_data_url:
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+                .to_string(),
+    }];
+
+    let saved_overlay = core
+        .save_pdf_overlay(
+            &doc.doc_id,
+            PdfOverlayData {
+                overlay_mode: true,
+                bookmarks: overlay_bookmarks.clone(),
+                annotations: overlay_annotations.clone(),
+                page_specs: Some(overlay_page_specs.clone()),
+                text_edits: overlay_text_edits.clone(),
+                images: overlay_images.clone(),
+                form_fields: vec![],
+            },
+        )
+        .expect("save pdf overlay");
+
+    assert!(saved_overlay.overlay_mode);
+    assert!(!saved_overlay.hash_mismatch);
+    assert_eq!(saved_overlay.source_sha256, saved_overlay.saved_sha256);
+    assert_eq!(saved_overlay.source_sha256.len(), 64);
+
+    // Source PDF bytes on disk MUST remain completely untouched
+    let bytes_after_overlay = std::fs::read(&pdf_path).expect("read pdf bytes after overlay");
+    assert_eq!(
+        original_bytes, bytes_after_overlay,
+        "Saving a PDF Overlay must never mutate source .pdf bytes on disk"
+    );
+
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopen the PDF Document and verify the PDF Overlay auto-reloads everything
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen pdf with overlay")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let restored_overlay = reopened
+        .overlay
+        .as_ref()
+        .expect("overlay should be restored on reopen");
+    assert!(restored_overlay.overlay_mode);
+    assert!(!restored_overlay.hash_mismatch);
+    assert_eq!(reopened.bookmarks.len(), 1);
+    assert_eq!(reopened.bookmarks[0].title, "Key Clause");
+    assert_eq!(reopened.annotations.len(), 2);
+    assert_eq!(reopened.annotations[0].note, "Review with legal");
+    assert_eq!(reopened.annotations[1].note, "Standalone margin note");
+    assert_eq!(restored_overlay.images.len(), 1);
+    assert_eq!(restored_overlay.text_edits.len(), 1);
+    assert_eq!(reopened.pages[0].rotation_degrees, 90);
+
+    // Live PDFium document reflects the restored overlaid text edit
+    let matches = core
+        .search_pdf_document(&reopened.doc_id, "Revised Clause Gamma", true)
+        .expect("search overlaid text");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].page_index, 0);
+
+    core.close_pdf_document(&reopened.doc_id);
+}
+
+#[test]
+fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_original() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let clean_data_dir = TempDir::new().expect("clean data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let clean_core = AppCore::new(clean_data_dir.path().to_path_buf()).expect("init clean core");
+
+    let pdf_path = docs_dir.path().join("proposal.pdf");
+    let copy_path = docs_dir.path().join("proposal-copy.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[
+            PageSpec::letter(vec!["Draft Heading One".to_string()]),
+            PageSpec::letter(vec!["Second Page Body".to_string()]),
+        ],
+        None,
+    );
+    let original_bytes = std::fs::read(&pdf_path).expect("read original bytes");
+
+    let doc = match core.open_pdf_document(&pdf_path, None).expect("open pdf") {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let blocks = core
+        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .expect("get text blocks");
+    let target_block = blocks
+        .iter()
+        .find(|b| b.text.contains("Draft Heading One"))
+        .expect("find target text block");
+
+    let overlay_data = PdfOverlayData {
+        overlay_mode: true,
+        bookmarks: vec![PdfBookmarkItem {
+            id: "bm-1".to_string(),
+            title: "Approved Section".to_string(),
+            page_index: Some(0),
+            y_pt: Some(700.0),
+            children: vec![],
+        }],
+        annotations: vec![PdfAnnotation {
+            id: "ann-1".to_string(),
+            kind: PdfAnnotationKind::Highlight,
+            page_index: 0,
+            rects: vec![PdfNormalizedRect {
+                left: 0.1,
+                top: 0.1,
+                width: 0.3,
+                height: 0.04,
+            }],
+            color: "#F4D06F".to_string(),
+            quoted_text: "Draft Heading One".to_string(),
+            note: "Ready to embed".to_string(),
+            ink_strokes: vec![],
+            stroke_width: None,
+            font_size: None,
+        }],
+        page_specs: Some(vec![
+            PdfPageSpec {
+                source: PdfPageSource::Original { page_index: 0 },
+                rotation_delta: 90,
+            },
+            PdfPageSpec {
+                source: PdfPageSource::Original { page_index: 1 },
+                rotation_delta: 0,
+            },
+        ]),
+        text_edits: vec![PdfTextEdit {
+            page_index: 0,
+            object_index: target_block.object_index,
+            text: "Final Heading One".to_string(),
+        }],
+        images: vec![PdfImagePlacement {
+            id: "img-1".to_string(),
+            page_index: 0,
+            rect: PdfNormalizedRect {
+                left: 0.2,
+                top: 0.5,
+                width: 0.15,
+                height: 0.1,
+            },
+            image_data_url:
+                "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+                    .to_string(),
+        }],
+        form_fields: vec![],
+    };
+
+    core.save_pdf_overlay(&doc.doc_id, overlay_data.clone())
+        .expect("save overlay");
+
+    // 1. Save a Copy writes an embedded copy to a new path without altering the original
+    core.save_pdf_copy(&doc.doc_id, &copy_path, overlay_data.clone())
+        .expect("save pdf copy");
+    assert_eq!(
+        original_bytes,
+        std::fs::read(&pdf_path).expect("read original after copy"),
+        "Save a Copy must leave the original PDF untouched"
+    );
+
+    let opened_copy = match clean_core
+        .open_pdf_document(&copy_path, None)
+        .expect("open copy in clean core")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert!(opened_copy.overlay.is_none());
+    assert_eq!(opened_copy.bookmarks.len(), 1);
+    assert_eq!(opened_copy.bookmarks[0].title, "Approved Section");
+    assert_eq!(opened_copy.annotations.len(), 1);
+    assert_eq!(opened_copy.annotations[0].note, "Ready to embed");
+    assert_eq!(opened_copy.pages[0].rotation_degrees, 90);
+    let copy_matches = clean_core
+        .search_pdf_document(&opened_copy.doc_id, "Final Heading One", true)
+        .expect("search copy text");
+    assert_eq!(copy_matches.len(), 1);
+    clean_core.close_pdf_document(&opened_copy.doc_id);
+
+    // 2. Embed into PDF bakes the overlay into the source PDF and clears the stale overlay
+    let embedded_doc = core
+        .embed_pdf_overlay(&doc.doc_id, overlay_data)
+        .expect("embed pdf overlay");
+    assert!(embedded_doc.overlay.is_none());
+    assert_eq!(embedded_doc.bookmarks.len(), 1);
+    assert_eq!(embedded_doc.annotations.len(), 1);
+    assert_eq!(embedded_doc.pages[0].rotation_degrees, 90);
+    assert_ne!(
+        original_bytes,
+        std::fs::read(&pdf_path).expect("read embedded source bytes"),
+        "Embed into PDF must update the source .pdf on disk"
+    );
+    core.close_pdf_document(&doc.doc_id);
+
+    // Reopening in the SAME core must see no stale overlay and all embedded structures
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen embedded pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert!(
+        reopened.overlay.is_none(),
+        "Embed into PDF must clear the stale overlay"
+    );
+    assert_eq!(reopened.bookmarks.len(), 1);
+    assert_eq!(reopened.bookmarks[0].title, "Approved Section");
+    assert_eq!(reopened.annotations.len(), 1);
+    assert_eq!(reopened.annotations[0].note, "Ready to embed");
+    assert_eq!(reopened.pages[0].rotation_degrees, 90);
+    let source_matches = core
+        .search_pdf_document(&reopened.doc_id, "Final Heading One", true)
+        .expect("search embedded source text");
+    assert_eq!(source_matches.len(), 1);
+    core.close_pdf_document(&reopened.doc_id);
+}
+
+#[test]
+fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_resolutions() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let clean_data_dir = TempDir::new().expect("clean data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let clean_core = AppCore::new(clean_data_dir.path().to_path_buf()).expect("init clean core");
+
+    let pdf_path = docs_dir.path().join("report.pdf");
+    let conflict_copy_path = docs_dir.path().join("report-conflict-copy.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[PageSpec::letter(vec!["Version One Content".to_string()])],
+        None,
+    );
+
+    // Open and save a PDF Overlay
+    let doc = match core.open_pdf_document(&pdf_path, None).expect("open pdf") {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let overlay_data = PdfOverlayData {
+        overlay_mode: true,
+        bookmarks: vec![PdfBookmarkItem {
+            id: "bm-1".to_string(),
+            title: "My Overlay Bookmark".to_string(),
+            page_index: Some(0),
+            y_pt: Some(720.0),
+            children: vec![],
+        }],
+        annotations: vec![PdfAnnotation {
+            id: "ann-1".to_string(),
+            kind: PdfAnnotationKind::Note,
+            page_index: 0,
+            rects: vec![PdfNormalizedRect {
+                left: 0.3,
+                top: 0.3,
+                width: 0.04,
+                height: 0.04,
+            }],
+            color: "#F4D06F".to_string(),
+            quoted_text: String::new(),
+            note: "Important external-conflict note".to_string(),
+            ink_strokes: vec![],
+            stroke_width: None,
+            font_size: None,
+        }],
+        page_specs: None,
+        text_edits: vec![],
+        images: vec![],
+        form_fields: vec![],
+    };
+    let saved = core
+        .save_pdf_overlay(&doc.doc_id, overlay_data.clone())
+        .expect("save overlay");
+    assert!(!saved.hash_mismatch);
+    assert!(core.poll_external_pdf_changes().is_empty());
+
+    // Close PDF, modify the source .pdf externally, and reopen -> must detect SHA-256 mismatch
+    core.close_pdf_document(&doc.doc_id);
+    write_test_pdf(
+        &pdf_path,
+        &[PageSpec::letter(vec!["Version Two External Edit".to_string()])],
+        None,
+    );
+    let external_bytes = std::fs::read(&pdf_path).expect("read externally modified pdf");
+
+    let reopened = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen externally modified pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let conflict_overlay = reopened
+        .overlay
+        .as_ref()
+        .expect("overlay must NOT be silently dropped on hash mismatch");
+    assert!(
+        conflict_overlay.hash_mismatch,
+        "external modification must set hash_mismatch = true"
+    );
+    assert_ne!(
+        conflict_overlay.source_sha256,
+        conflict_overlay.saved_sha256
+    );
+    assert_eq!(reopened.annotations.len(), 1);
+    assert_eq!(
+        reopened.annotations[0].note,
+        "Important external-conflict note"
+    );
+    assert_eq!(reopened.bookmarks.len(), 1);
+
+    // Resolution A: Embed to Copy writes an embedded copy without modifying the externally-edited source
+    core.save_pdf_copy(&reopened.doc_id, &conflict_copy_path, overlay_data.clone())
+        .expect("embed to copy");
+    assert_eq!(
+        external_bytes,
+        std::fs::read(&pdf_path).expect("source unchanged after embed to copy")
+    );
+    let opened_copy = match clean_core
+        .open_pdf_document(&conflict_copy_path, None)
+        .expect("open conflict copy")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert_eq!(opened_copy.annotations.len(), 1);
+    assert_eq!(opened_copy.bookmarks.len(), 1);
+    clean_core.close_pdf_document(&opened_copy.doc_id);
+
+    // Resolution B: Keep Overlay rebinds the overlay to the new source SHA-256
+    let kept = core
+        .save_pdf_overlay(&reopened.doc_id, overlay_data.clone())
+        .expect("keep overlay");
+    assert!(!kept.hash_mismatch);
+    assert_eq!(kept.source_sha256, kept.saved_sha256);
+
+    // Live polling: modifying the file while open detects external change via poll_external_pdf_changes
+    write_test_pdf(
+        &pdf_path,
+        &[PageSpec::letter(vec!["Version Three Live External Edit".to_string()])],
+        None,
+    );
+    let external_changes = core.poll_external_pdf_changes();
+    assert_eq!(external_changes.len(), 1);
+    assert_ne!(
+        external_changes[0].source_sha256,
+        external_changes[0].saved_sha256
+    );
+    // Subsequent poll with no new file change does not re-emit
+    assert!(core.poll_external_pdf_changes().is_empty());
+
+    // Resolution C: Clear Overlay removes the local overlay and reloads clean source PDF from disk
+    let cleared_doc = core
+        .clear_pdf_overlay(&reopened.doc_id)
+        .expect("clear pdf overlay");
+    assert!(cleared_doc.overlay.is_none());
+    assert!(cleared_doc.annotations.is_empty());
+    assert!(cleared_doc.bookmarks.is_empty());
+    let matches = core
+        .search_pdf_document(&cleared_doc.doc_id, "Version Three Live External Edit", true)
+        .expect("search reloaded pdf");
+    assert_eq!(matches.len(), 1);
+    core.close_pdf_document(&reopened.doc_id);
+
+    // Reopening after Clear Overlay confirms no overlay remains
+    let reopened_clean = match core
+        .open_pdf_document(&pdf_path, None)
+        .expect("reopen after clear")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    assert!(reopened_clean.overlay.is_none());
+    assert!(reopened_clean.annotations.is_empty());
+    core.close_pdf_document(&reopened_clean.doc_id);
 }
