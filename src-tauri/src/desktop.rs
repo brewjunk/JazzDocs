@@ -27,6 +27,9 @@ mod win {
     const GMEM_MOVEABLE: u32 = 0x0002;
     const GMEM_ZEROINIT: u32 = 0x0040;
     const CF_HDROP: u32 = 15;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    const OPEN_CLIPBOARD_RETRIES: usize = 10;
+    const OPEN_CLIPBOARD_RETRY_MS: u64 = 15;
 
     const MAPI_LOGON_UI: u32 = 0x0000_0001;
     const MAPI_DIALOG: u32 = 0x0000_0008;
@@ -53,7 +56,11 @@ mod win {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+        fn LoadLibraryExW(
+            lp_lib_file_name: *const u16,
+            h_file: *mut c_void,
+            dw_flags: u32,
+        ) -> *mut c_void;
         fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
         fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
@@ -164,14 +171,19 @@ mod win {
         }
     }
 
-    pub fn print_document(path: &Path) -> Result<(), CoreError> {
+    fn ensure_file_exists(path: &Path, action: &str) -> Result<(), CoreError> {
         if !path.exists() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("Document not found for printing: {}", path.display()),
+                format!("Document not found for {action}: {}", path.display()),
             )
             .into());
         }
+        Ok(())
+    }
+
+    pub fn print_document(path: &Path) -> Result<(), CoreError> {
+        ensure_file_exists(path, "printing")?;
 
         let _com_guard = ComStaGuard::init();
         let verb = to_wide_null(OsStr::new("print"));
@@ -205,18 +217,13 @@ mod win {
     }
 
     pub fn share_via_default_mail(path: &Path, subject: &str) -> Result<(), CoreError> {
-        if !path.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("Document not found for sharing: {}", path.display()),
-            )
-            .into());
-        }
+        ensure_file_exists(path, "sharing")?;
 
         let _com_guard = ComStaGuard::init();
         let dll_name = to_wide_null(OsStr::new("mapi32.dll"));
-        // SAFETY: `dll_name` is a valid null-terminated UTF-16 string.
-        let h_mod = unsafe { LoadLibraryW(dll_name.as_ptr()) };
+        // SAFETY: `dll_name` is a valid null-terminated UTF-16 string; restricting search to System32 prevents DLL hijacking.
+        let h_mod =
+            unsafe { LoadLibraryExW(dll_name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if h_mod.is_null() {
             return Err(CoreError::Desktop(
                 "Windows MAPI (mapi32.dll) is unavailable. Configure Outlook or a default mail client."
@@ -289,13 +296,7 @@ mod win {
     }
 
     pub fn copy_file_to_clipboard(path: &Path) -> Result<(), CoreError> {
-        if !path.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("Document not found for clipboard copy: {}", path.display()),
-            )
-            .into());
-        }
+        ensure_file_exists(path, "clipboard copy")?;
 
         let normalized = normalize_windows_path(path);
         let mut wide_double_null: Vec<u16> = OsString::from(normalized.as_os_str())
@@ -347,8 +348,19 @@ mod win {
             GlobalUnlock(h_mem);
         }
 
-        // SAFETY: Opening clipboard with null owner window.
-        if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
+        // Retry briefly in case another Windows process (e.g. Clipboard History) transiently holds the clipboard.
+        let mut opened = false;
+        for attempt in 0..OPEN_CLIPBOARD_RETRIES {
+            // SAFETY: Opening clipboard with null owner window.
+            if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+                opened = true;
+                break;
+            }
+            if attempt + 1 < OPEN_CLIPBOARD_RETRIES {
+                std::thread::sleep(std::time::Duration::from_millis(OPEN_CLIPBOARD_RETRY_MS));
+            }
+        }
+        if !opened {
             unsafe { GlobalFree(h_mem) };
             return Err(CoreError::Desktop(
                 "Failed to open Windows clipboard.".to_string(),
@@ -376,6 +388,11 @@ mod win {
     }
 
     pub fn open_url_in_browser(url: &str) -> Result<(), CoreError> {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Err(CoreError::Desktop(format!(
+                "Refusing to open non-HTTP(S) URL in browser: {url}"
+            )));
+        }
         let _com_guard = ComStaGuard::init();
         let verb = to_wide_null(OsStr::new("open"));
         let target = to_wide_null(OsStr::new(url));

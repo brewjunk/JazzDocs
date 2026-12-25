@@ -159,6 +159,10 @@
     );
   }
 
+  function hasUnembeddedPdfOverlay(tab: PdfTab): boolean {
+    return tab.hasOverlay || (tab.overlayMode && isPdfTabDirty(tab));
+  }
+
   function isTabRecoveredUnsaved(tab: OpenDocumentTab): boolean {
     if (!tab.recovered) return false;
     if (tab.kind === "markdown") {
@@ -225,10 +229,7 @@
       (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
   );
 
-  const canShareActive = $derived(
-    activeMarkdownTab !== null ||
-      (activePdfTab !== null && !activePdfTab.locked && activePdfTab.docId !== null),
-  );
+  const canShareActive = $derived(canPrintActive);
 
   const activeShareBlockedPrompt = $derived.by(() => {
     if (
@@ -251,8 +252,7 @@
     } else {
       if (
         shareBlockedPrompt.reason === "unembeddedPdfOverlay" &&
-        !activeTab.hasOverlay &&
-        !(activeTab.overlayMode && isPdfTabDirty(activeTab))
+        !hasUnembeddedPdfOverlay(activeTab)
       ) {
         return null;
       }
@@ -1284,6 +1284,7 @@
 
     if (tab.kind === "pdf") {
       await pdfViewerRef?.commitPendingEdits();
+      if (!openTabs.some((t) => t.id === tab.id)) return;
     }
 
     const request =
@@ -1300,8 +1301,7 @@
             kind: "pdf" as const,
             path: tab.path,
             hasUnsavedChanges: isPdfTabDirty(tab),
-            hasUnembeddedOverlay:
-              tab.hasOverlay || (tab.overlayMode && isPdfTabDirty(tab)),
+            hasUnembeddedOverlay: hasUnembeddedPdfOverlay(tab),
           };
 
     try {
@@ -1309,6 +1309,9 @@
       const result = await ipc.shareDocument(request);
       if (!openTabs.some((t) => t.id === tab.id)) return;
       if (result.status === "blocked") {
+        if (tab.kind === "pdf" && result.reason === "unembeddedPdfOverlay") {
+          tab.hasOverlay = true;
+        }
         shareBlockedPrompt = {
           tabId: tab.id,
           reason: result.reason,
