@@ -44,15 +44,31 @@ _Avoid_: TOC entry, outline item, favorite
 A modification to a **PDF Document**'s page content or structure — including in-place text-block edits, inserted text or images, filled form fields, and page operations (rotate, reorder, delete, insert, merge, extract).
 _Avoid_: Reflow, annotation
 
-### Persistence & Appearance
+### Persistence, Sharing & Appearance
+
+**Start View**:
+The empty-state landing screen shown when no **Document** is open in a window, offering New Markdown, Open Document, and Recent Documents.
+_Avoid_: Home screen, welcome page, empty tab
+
+**Session**:
+The list of open **Document** paths and active tab persisted for the optional **Reopen Last Session** startup preference, distinct from **Recovery Cache**.
+_Avoid_: Workspace, crash state
 
 **Recovery Cache**:
-Local crash-protection storage that preserves unsaved **Document** changes and untitled drafts across unexpected exits, independent of **Auto-Save**.
+Local crash-protection storage that preserves unsaved **Document** changes and untitled drafts across unexpected exits, independent of **Auto-Save** and **Session**.
 _Avoid_: Backup, temp file, auto-save
 
 **Auto-Save**:
 An optional, toggleable mode (off by default) that persists **Markdown Document** edits directly to disk and **PDF Document** edits to a **PDF Overlay** without requiring an explicit save command.
 _Avoid_: Crash recovery, caching
+
+**Overlay Mode**:
+A per-**PDF Document** toggle that routes `Ctrl+S` saves to the **PDF Overlay** instead of embedding changes into the source `.pdf` file.
+_Avoid_: Shadow mode, non-destructive mode
+
+**Share**:
+Zero-auth local-first email sharing for a saved (and, for **PDF Documents**, embedded) **Document** via Outlook/default Windows mail or Gmail compose + clipboard paste.
+_Avoid_: Send, export to email
 
 **Theme**:
 The application's independent visual appearance (Light Mode or Dark Mode), decoupled from Windows OS settings; it styles the app interface and **Markdown Document** canvas without altering **PDF Document** page colors.

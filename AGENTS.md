@@ -11,3 +11,13 @@ Uses the default five triage labels (`needs-triage`, `needs-info`, `ready-for-ag
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Coding standards
+
+Review-time standards and cross-file invariants live in `CODING_STANDARDS.md`.
+
+### Build & test environment (Windows)
+
+- **Rust (`cargo check` / `cargo test` / `cargo clippy`)**: Plain PowerShell lacks MSVC `link.exe` on `PATH`. Load VS Build Tools (`vcvars64.bat`) before running `cargo` against `src-tauri/Cargo.toml`.
+- **PDFium**: `src-tauri/build.rs` expects `src-tauri/resources/pdfium.dll` (or `PDFIUM_DLL_PATH` / `PDFIUM_LIB_DIR`); when absent on Windows, it runs `scripts/fetch-pdfium.ps1` (requires network).
+- **Verification**: Frontend (`npm run check`, `npm test`) and Rust seam suites (`cargo test --manifest-path src-tauri/Cargo.toml`) are separate; run both before finishing a feature.
