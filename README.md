@@ -1,10 +1,7 @@
-```text
-       __                    ____                        /\_/\
-      / /___ _ ____  ____   / __ \____  __________      ( o.o )
- __  / / __ `/_  / /_  /   / / / / __ \/ ___/ ___/       > ^ <
-/ /_/ / /_/ / / /_  / /_  / /_/ / /_/ / /__(__  )       /     \
-\____/\__,_/ /___/ /___/ /_____/\____/\___/____/        (_/ \_)~
-```
+JazzDocs 
+Clean and simple
+PDF Viewer/Editor + MD Viewer/Editor
+Built in Rust & TypeScript.
 
 A minimalist Windows desktop app for viewing, annotating, and editing PDFs alongside writing Markdown. Built with Tauri, Rust, and Svelte.
 
