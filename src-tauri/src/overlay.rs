@@ -1,4 +1,5 @@
 use crate::core::CoreError;
+use crate::fs_util;
 use crate::pdf::{
     PdfAnnotation, PdfBookmarkItem, PdfFormFieldInfo, PdfImagePlacement, PdfPageSpec, PdfTextEdit,
 };
@@ -75,11 +76,7 @@ pub fn canonical_pdf_path(path: &Path) -> String {
     } else {
         raw.as_ref()
     };
-    if cfg!(windows) {
-        stripped.replace('/', "\\").to_ascii_lowercase()
-    } else {
-        stripped.to_string()
-    }
+    fs_util::normalize_path_key(stripped)
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, CoreError> {
@@ -151,17 +148,7 @@ pub fn write_overlay(
         data,
     };
     let json = serde_json::to_string_pretty(&record)?;
-
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path = overlay_path.with_extension(format!("json.tmp.{nonce}"));
-    fs::write(&tmp_path, json)?;
-    if let Err(err) = fs::rename(&tmp_path, &overlay_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CoreError::Io(err));
-    }
+    fs_util::write_atomic(&overlay_path, json.as_bytes())?;
 
     Ok(record)
 }

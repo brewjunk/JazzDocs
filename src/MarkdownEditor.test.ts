@@ -38,7 +38,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
 
     const inlineEditor = await screen.findByRole("textbox", {
       name: /Markdown Document editor/i,
@@ -100,7 +100,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const inlineEditor = await screen.findByRole("textbox", {
       name: /Markdown Document editor/i,
     });
@@ -159,7 +159,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const inlineEditor = await screen.findByRole("textbox", {
       name: /Markdown Document editor/i,
     });
@@ -244,7 +244,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const inlineEditor = await screen.findByRole("textbox", {
       name: /Markdown Document editor/i,
     });
@@ -300,7 +300,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const editorRegion = await screen.findByTestId("markdown-editor-viewport");
 
     // No zoom pill and no permanent status bar initially
@@ -346,7 +346,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }));
 

@@ -181,11 +181,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 fn dedup_key(path: &str) -> String {
-    if cfg!(windows) {
-        path.replace('/', "\\").to_ascii_lowercase()
-    } else {
-        path.to_string()
-    }
+    crate::fs_util::normalize_path_key(path)
 }
 
 fn append_unique_paths<I>(target: &mut Vec<String>, incoming: I)

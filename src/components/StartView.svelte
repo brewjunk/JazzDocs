@@ -32,7 +32,7 @@
       onclick={onOpenDocument}
       class="rounded-md border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
     >
-      Open File
+      Open Document
     </button>
   </div>
 

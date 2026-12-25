@@ -1,5 +1,6 @@
 pub mod core;
 pub mod desktop;
+pub mod fs_util;
 pub mod launch;
 pub mod markdown_pdf;
 pub mod overlay;
@@ -70,10 +71,11 @@ fn begin_recovery_session(
 
 #[tauri::command]
 fn save_recovery_snapshot(
+    window: tauri::Window,
     core: State<'_, Arc<AppCore>>,
     snapshot: RecoverySnapshot,
 ) -> Result<(), String> {
-    core.save_recovery_snapshot(snapshot)
+    core.save_recovery_snapshot_for_window(window.label(), snapshot)
         .map_err(|e| e.to_string())
 }
 
@@ -83,8 +85,17 @@ fn clear_recovery_cache(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn mark_clean_shutdown(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
-    core.mark_clean_shutdown().map_err(|e| e.to_string())
+fn mark_clean_shutdown(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    core: State<'_, Arc<AppCore>>,
+) -> Result<(), String> {
+    if app.webview_windows().len() <= 1 {
+        core.mark_clean_shutdown().map_err(|e| e.to_string())
+    } else {
+        core.clear_recovery_snapshot_for_window(window.label())
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]

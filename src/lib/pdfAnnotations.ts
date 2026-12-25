@@ -6,6 +6,11 @@ import type {
   PdfTextSpan,
 } from "./ipc";
 import type { PdfPageLayout } from "./pdfViewport";
+import {
+  clampNormalizedRect,
+  clampNormalizedResizeRect,
+  nextUniqueId,
+} from "./pdfGeometry";
 
 export interface AnnotationColorSwatch {
   id: string;
@@ -29,8 +34,8 @@ export const DEFAULT_TEXT_BOX_COLOR = "#18181B";
 export const DEFAULT_TEXT_BOX_FONT_SIZE = 12;
 export const DEFAULT_TEXT_BOX_WIDTH_NORM = 0.28;
 export const DEFAULT_TEXT_BOX_HEIGHT_NORM = 0.08;
-export const MIN_TEXT_BOX_WIDTH_NORM = 0.08;
-export const MIN_TEXT_BOX_HEIGHT_NORM = 0.04;
+const MIN_TEXT_BOX_WIDTH_NORM = 0.08;
+const MIN_TEXT_BOX_HEIGHT_NORM = 0.04;
 
 export const INK_PALETTE: readonly AnnotationColorSwatch[] = [
   { id: "charcoal", name: "Charcoal", hex: "#18181B" },
@@ -64,19 +69,10 @@ export function sameHexColor(a: string, b: string): boolean {
 }
 
 export function nextUniqueAnnotationId(existing: PdfAnnotation[]): string {
-  const used = new Set(existing.map((a) => a.id));
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    let candidate = `ann-${crypto.randomUUID()}`;
-    while (used.has(candidate)) {
-      candidate = `ann-${crypto.randomUUID()}`;
-    }
-    return candidate;
-  }
-  let seq = existing.length + 1;
-  while (used.has(`ann-${seq}`)) {
-    seq += 1;
-  }
-  return `ann-${seq}`;
+  return nextUniqueId(
+    "ann",
+    existing.map((a) => a.id),
+  );
 }
 
 export function cloneAnnotations(annotations: PdfAnnotation[]): PdfAnnotation[] {
@@ -170,11 +166,11 @@ export function isTextMarkupKind(kind: PdfAnnotationKind): boolean {
 }
 
 export function clampTextBoxRect(rect: PdfNormalizedRect): PdfNormalizedRect {
-  const width = Math.max(MIN_TEXT_BOX_WIDTH_NORM, Math.min(0.96, rect.width));
-  const height = Math.max(MIN_TEXT_BOX_HEIGHT_NORM, Math.min(0.96, rect.height));
-  const left = Math.max(0.01, Math.min(0.99 - width, rect.left));
-  const top = Math.max(0.01, Math.min(0.99 - height, rect.top));
-  return { left, top, width, height };
+  return clampNormalizedRect(
+    rect,
+    MIN_TEXT_BOX_WIDTH_NORM,
+    MIN_TEXT_BOX_HEIGHT_NORM,
+  );
 }
 
 export function clampTextBoxResizeRect(
@@ -182,14 +178,13 @@ export function clampTextBoxResizeRect(
   nextWidth: number,
   nextHeight: number,
 ): PdfNormalizedRect {
-  const maxWidth = Math.max(MIN_TEXT_BOX_WIDTH_NORM, 0.99 - origin.left);
-  const maxHeight = Math.max(MIN_TEXT_BOX_HEIGHT_NORM, 0.99 - origin.top);
-  return {
-    left: origin.left,
-    top: origin.top,
-    width: Math.max(MIN_TEXT_BOX_WIDTH_NORM, Math.min(maxWidth, nextWidth)),
-    height: Math.max(MIN_TEXT_BOX_HEIGHT_NORM, Math.min(maxHeight, nextHeight)),
-  };
+  return clampNormalizedResizeRect(
+    origin,
+    nextWidth,
+    nextHeight,
+    MIN_TEXT_BOX_WIDTH_NORM,
+    MIN_TEXT_BOX_HEIGHT_NORM,
+  );
 }
 
 export function computeInkBounds(

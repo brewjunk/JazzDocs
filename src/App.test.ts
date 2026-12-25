@@ -61,7 +61,7 @@ describe("JazzDocs Shell & Theme", () => {
 });
 
 describe("Start View & Markdown Document Authoring", () => {
-  it("shows New Markdown, Open File, and Recent Documents when no Document is open", async () => {
+  it("shows New Markdown, Open Document, and Recent Documents when no Document is open", async () => {
     const fake = createFakeIpc({
       initialRecent: [
         { path: "C:/Docs/notes.md", title: "notes.md", kind: "markdown" },
@@ -73,7 +73,7 @@ describe("Start View & Markdown Document Authoring", () => {
     render(App, { props: { ipc: fake.ipc } });
 
     expect(screen.getByRole("button", { name: "New Markdown" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Open File" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Document" })).toBeInTheDocument();
     const recentBtn = await screen.findByRole("button", { name: /notes\.md/i });
     expect(recentBtn).toBeInTheDocument();
 
@@ -185,7 +185,7 @@ describe("Inline Tabs", () => {
     const user = userEvent.setup();
 
     // Open first Document: no tablist, just clean filename
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await waitFor(() => {
       expect(editor.querySelector("h1")).toHaveTextContent("Alpha");
@@ -285,7 +285,7 @@ describe("New Windows & Session Startup Preference", () => {
 
     // Open a document and verify session is persisted
     firstRun.setNextOpenPath("C:/Docs/one.md");
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await waitFor(() => {
       expect(firstRun.sessionSaves.at(-1)).toEqual({
         openPaths: ["C:/Docs/one.md"],
@@ -331,7 +331,7 @@ describe("External Markdown Document Reload", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await waitFor(() => {
       expect(editor.querySelector("h1")).toHaveTextContent("Version 1");
@@ -356,7 +356,7 @@ describe("External Markdown Document Reload", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await editViaSplitPane(user, "# Original local");
     await waitFor(() => {
@@ -465,7 +465,7 @@ describe("Markdown Document PDF Export & Printing", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
 
     // Ctrl+P prints active Markdown Document
@@ -510,7 +510,7 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     const user = userEvent.setup();
 
     // 1. Open an existing Markdown Document and make unsaved edits
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await editViaSplitPane(user, "# Recovered Notes");
 
@@ -633,7 +633,7 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     const first = render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await editViaSplitPane(user, "# Unsaved before clean close");
 
@@ -691,7 +691,7 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     });
 
     // 1. Saved Markdown Document auto-saves directly to disk without Ctrl+S
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await editViaSplitPane(user, "# Auto-Saved to Disk");
 
@@ -779,7 +779,7 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
 
     await editViaSplitPane(user, "# First Edit");
@@ -834,7 +834,7 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     ).toBeDisabled();
 
     // Open saved Markdown Document
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
 
     // Share -> Email via Outlook / Default Mail
@@ -869,7 +869,7 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     expect(fake.sharedDocuments[1].request.path).toBe("C:/Docs/brief.md");
     const toast = await screen.findByTestId("share-toast");
     expect(toast).toHaveTextContent(
-      "File copied — press Ctrl+V in Gmail to attach",
+      "Document copied — press Ctrl+V in Gmail to attach",
     );
   });
 
@@ -940,7 +940,7 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByTestId("pdf-viewer-viewport");
 
     // Save a PDF Overlay (non-destructive)

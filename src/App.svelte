@@ -1009,9 +1009,16 @@
     }
   }
 
+  const PDF_HASH_MISMATCH_GUARD_MESSAGE =
+    "Source PDF changed externally. Choose Reload PDF or Keep Overlay in the banner before saving.";
+
   async function handleSaveToPdfOverlay() {
     openMenu = null;
     if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    if (activePdfTab.overlayHashMismatch) {
+      errorMessage = PDF_HASH_MISMATCH_GUARD_MESSAGE;
+      return;
+    }
     await pdfViewerRef?.commitPendingEdits();
     await savePdfTabToOverlay(activePdfTab);
   }
@@ -1022,7 +1029,12 @@
     activePdfTab.overlayMode = !activePdfTab.overlayMode;
     // Do not auto-rehash while an external hash-mismatch banner is awaiting user resolution.
     if (activePdfTab.overlayHashMismatch) return;
-    if (activePdfTab.overlayMode || activePdfTab.hasOverlay) {
+    // Only persist an overlay when one already exists or the Document has unsaved edits;
+    // toggling Overlay Mode on a clean Document should not create an empty overlay that blocks Share.
+    if (
+      activePdfTab.hasOverlay ||
+      (activePdfTab.overlayMode && isPdfTabDirty(activePdfTab))
+    ) {
       await pdfViewerRef?.commitPendingEdits();
       await savePdfTabToOverlay(activePdfTab);
     }
@@ -1031,6 +1043,10 @@
   async function handleEmbedPdfOverlay() {
     openMenu = null;
     if (!activePdfTab || activePdfTab.locked || !activePdfTab.docId) return;
+    if (activePdfTab.overlayHashMismatch) {
+      errorMessage = PDF_HASH_MISMATCH_GUARD_MESSAGE;
+      return;
+    }
     await pdfViewerRef?.commitPendingEdits();
     await embedPdfTabOverlay(activePdfTab);
   }
@@ -1094,6 +1110,10 @@
 
   async function savePdfTab(tab: PdfTab) {
     if (tab.locked || !tab.docId || tab.pageOperationBusy) return;
+    if (tab.overlayHashMismatch) {
+      errorMessage = PDF_HASH_MISMATCH_GUARD_MESSAGE;
+      return;
+    }
     if (tab.overlayMode) {
       await savePdfTabToOverlay(tab);
       return;
@@ -1423,10 +1443,6 @@
         void ipc.closePdfDocument(tab.docId);
       }
     }
-    if (ipc.isSecondaryWindow()) {
-      void ipc.closeWindow();
-      return;
-    }
     void ipc.markCleanShutdown().finally(() => {
       void ipc.closeWindow();
     });
@@ -1635,7 +1651,7 @@
   }
 
   $effect(() => {
-    if (!startupReady || closingCleanly || ipc.isSecondaryWindow()) return;
+    if (!startupReady || closingCleanly) return;
     const snapshot = buildRecoverySnapshot();
     const timer = window.setTimeout(() => {
       if (closingCleanly) return;

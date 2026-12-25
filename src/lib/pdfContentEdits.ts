@@ -4,11 +4,16 @@ import type {
   PdfNormalizedRect,
   PdfTextEdit,
 } from "./ipc";
+import {
+  clampNormalizedRect,
+  clampNormalizedResizeRect,
+  nextUniqueId,
+} from "./pdfGeometry";
 
 export const DEFAULT_IMAGE_WIDTH_NORM = 0.28;
 export const DEFAULT_IMAGE_HEIGHT_NORM = 0.14;
-export const MIN_IMAGE_WIDTH_NORM = 0.05;
-export const MIN_IMAGE_HEIGHT_NORM = 0.04;
+const MIN_IMAGE_WIDTH_NORM = 0.05;
+const MIN_IMAGE_HEIGHT_NORM = 0.04;
 
 const RECT_EPSILON = 1e-4;
 
@@ -79,27 +84,14 @@ export function imagePlacementsEqual(
 }
 
 export function nextUniqueImageId(existing: PdfImagePlacement[]): string {
-  const used = new Set(existing.map((i) => i.id));
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    let candidate = `img-${crypto.randomUUID()}`;
-    while (used.has(candidate)) {
-      candidate = `img-${crypto.randomUUID()}`;
-    }
-    return candidate;
-  }
-  let seq = existing.length + 1;
-  while (used.has(`img-${seq}`)) {
-    seq += 1;
-  }
-  return `img-${seq}`;
+  return nextUniqueId(
+    "img",
+    existing.map((i) => i.id),
+  );
 }
 
 export function clampImageRect(rect: PdfNormalizedRect): PdfNormalizedRect {
-  const width = Math.max(MIN_IMAGE_WIDTH_NORM, Math.min(0.96, rect.width));
-  const height = Math.max(MIN_IMAGE_HEIGHT_NORM, Math.min(0.96, rect.height));
-  const left = Math.max(0.01, Math.min(0.99 - width, rect.left));
-  const top = Math.max(0.01, Math.min(0.99 - height, rect.top));
-  return { left, top, width, height };
+  return clampNormalizedRect(rect, MIN_IMAGE_WIDTH_NORM, MIN_IMAGE_HEIGHT_NORM);
 }
 
 export function clampImageResizeRect(
@@ -107,14 +99,13 @@ export function clampImageResizeRect(
   nextWidth: number,
   nextHeight: number,
 ): PdfNormalizedRect {
-  const maxWidth = Math.max(MIN_IMAGE_WIDTH_NORM, 0.99 - origin.left);
-  const maxHeight = Math.max(MIN_IMAGE_HEIGHT_NORM, 0.99 - origin.top);
-  return {
-    left: origin.left,
-    top: origin.top,
-    width: Math.max(MIN_IMAGE_WIDTH_NORM, Math.min(maxWidth, nextWidth)),
-    height: Math.max(MIN_IMAGE_HEIGHT_NORM, Math.min(maxHeight, nextHeight)),
-  };
+  return clampNormalizedResizeRect(
+    origin,
+    nextWidth,
+    nextHeight,
+    MIN_IMAGE_WIDTH_NORM,
+    MIN_IMAGE_HEIGHT_NORM,
+  );
 }
 
 export function cloneFormFields(

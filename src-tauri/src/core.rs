@@ -1,4 +1,5 @@
 use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
+use crate::fs_util;
 use crate::markdown_pdf;
 use crate::overlay;
 use crate::pdf;
@@ -238,7 +239,7 @@ impl AppCore {
 
     fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), CoreError> {
         let json = serde_json::to_string_pretty(value)?;
-        fs::write(path, json)?;
+        fs_util::write_atomic(path, json.as_bytes())?;
         Ok(())
     }
 
@@ -282,6 +283,21 @@ impl AppCore {
 
     pub fn save_recovery_snapshot(&self, snapshot: RecoverySnapshot) -> Result<(), CoreError> {
         recovery::save_snapshot(&self.app_data_dir, snapshot)
+    }
+
+    pub fn save_recovery_snapshot_for_window(
+        &self,
+        window_label: &str,
+        snapshot: RecoverySnapshot,
+    ) -> Result<(), CoreError> {
+        recovery::save_snapshot_for_window(&self.app_data_dir, window_label, snapshot)
+    }
+
+    pub fn clear_recovery_snapshot_for_window(
+        &self,
+        window_label: &str,
+    ) -> Result<(), CoreError> {
+        recovery::clear_snapshot_for_window(&self.app_data_dir, window_label)
     }
 
     pub fn clear_recovery_cache(&self) -> Result<(), CoreError> {
@@ -363,27 +379,7 @@ impl AppCore {
             }
             if let Some(record) = overlay::read_overlay(&self.app_data_dir, path)? {
                 let mut snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
-                if let Some(ref specs) = record.data.page_specs {
-                    match pdf::apply_pdf_page_plan(&doc_id, specs) {
-                        Ok(updated_pages) => {
-                            document.page_count = updated_pages.len();
-                            document.pages = updated_pages;
-                        }
-                        Err(_) => {
-                            // External modification invalidated saved page indices; drop stale page_specs
-                            // while preserving annotations, bookmarks, and other overlay data.
-                            snapshot.data.page_specs = None;
-                        }
-                    }
-                }
-                if !record.data.text_edits.is_empty() {
-                    let _ = pdf::apply_pdf_text_edits(&doc_id, &record.data.text_edits);
-                }
-                document.bookmarks = record.data.bookmarks.clone();
-                document.annotations = record.data.annotations.clone();
-                if !record.data.form_fields.is_empty() {
-                    document.form_fields = record.data.form_fields.clone();
-                }
+                apply_overlay_to_opened_pdf(&doc_id, document, &mut snapshot.data);
                 document.overlay = Some(snapshot);
             }
             self.record_recent_document(path, DocumentKind::Pdf)?;
@@ -450,29 +446,10 @@ impl AppCore {
         let path = self.ensure_open_pdf(doc_id)?;
         let _guard = PdfPollGuard::new(self, doc_id);
         let mut reloaded = pdf::reload_pdf_from_disk(doc_id)?;
-        if let Some(ref specs) = data.page_specs {
-            match pdf::apply_pdf_page_plan(doc_id, specs) {
-                Ok(updated_pages) => {
-                    reloaded.page_count = updated_pages.len();
-                    reloaded.pages = updated_pages;
-                }
-                Err(_) => {
-                    data.page_specs = None;
-                }
-            }
-        }
-        if !data.text_edits.is_empty() {
-            let _ = pdf::apply_pdf_text_edits(doc_id, &data.text_edits);
-        }
+        apply_overlay_to_opened_pdf(doc_id, &mut reloaded, &mut data);
         let current_sha256 = overlay::sha256_file(&path)?;
         let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
-        let snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
-        reloaded.bookmarks = record.data.bookmarks.clone();
-        reloaded.annotations = record.data.annotations.clone();
-        if !record.data.form_fields.is_empty() {
-            reloaded.form_fields = record.data.form_fields.clone();
-        }
-        reloaded.overlay = Some(snapshot);
+        reloaded.overlay = Some(PdfOverlaySnapshot::from_record(&record, &current_sha256));
         Ok(reloaded)
     }
 
@@ -764,7 +741,7 @@ impl AppCore {
                     channel: ShareChannel::Gmail,
                     path: raw_path.to_string(),
                     file_name,
-                    hint: Some("File copied — press Ctrl+V in Gmail to attach".to_string()),
+                    hint: Some("Document copied — press Ctrl+V in Gmail to attach".to_string()),
                 })
             }
         }
@@ -972,20 +949,40 @@ fn percent_encode_query_component(input: &str) -> String {
     encoded
 }
 
-fn paths_equal(a: &str, b: &str) -> bool {
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
+fn apply_overlay_to_opened_pdf(
+    doc_id: &str,
+    document: &mut PdfDocumentInfo,
+    data: &mut PdfOverlayData,
+) {
+    if let Some(ref specs) = data.page_specs {
+        match pdf::apply_pdf_page_plan(doc_id, specs) {
+            Ok(updated_pages) => {
+                document.page_count = updated_pages.len();
+                document.pages = updated_pages;
+            }
+            Err(_) => {
+                // External modification invalidated saved page indices; drop stale page_specs
+                // while preserving annotations, bookmarks, and other overlay data.
+                data.page_specs = None;
+            }
+        }
+    }
+    if !data.text_edits.is_empty() {
+        let _ = pdf::apply_pdf_text_edits(doc_id, &data.text_edits);
+    }
+    document.bookmarks = data.bookmarks.clone();
+    document.annotations = data.annotations.clone();
+    if !data.form_fields.is_empty() {
+        document.form_fields = data.form_fields.clone();
     }
 }
 
+fn paths_equal(a: &str, b: &str) -> bool {
+    fs_util::paths_equal(a, b)
+}
+
 fn normalize_path_key(path: &str) -> String {
-    if cfg!(windows) {
-        path.to_ascii_lowercase()
-    } else {
-        path.to_string()
-    }
+    fs_util::normalize_path_key(path)
 }
 
 fn sanitize_print_stem(title: &str) -> String {

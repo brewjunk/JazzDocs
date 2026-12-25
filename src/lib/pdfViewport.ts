@@ -1,15 +1,15 @@
 import type { PdfPageDimension, RenderedPdfPage } from "./ipc";
 
-export const POINTS_TO_CSS_PX = 96 / 72;
-export const PDF_MIN_ZOOM = 25;
-export const PDF_MAX_ZOOM = 400;
-export const PAGE_GAP_PX = 16;
-export const VIEWPORT_PADDING_Y = 24;
-export const VIEWPORT_PADDING_X = 48;
-export const DEFAULT_VIEWPORT_HEIGHT = 800;
-export const MAX_RENDERED_PAGE_CACHE = 24;
-export const MIN_RENDER_WIDTH_PX = 64;
-export const MAX_RENDER_WIDTH_PX = 4096;
+const POINTS_TO_CSS_PX = 96 / 72;
+const PDF_MIN_ZOOM = 25;
+const PDF_MAX_ZOOM = 400;
+const PAGE_GAP_PX = 16;
+const VIEWPORT_PADDING_Y = 24;
+const VIEWPORT_PADDING_X = 48;
+const DEFAULT_VIEWPORT_HEIGHT = 800;
+const MAX_RENDERED_PAGE_CACHE = 24;
+const MIN_RENDER_WIDTH_PX = 64;
+const MAX_RENDER_WIDTH_PX = 4096;
 
 export interface PdfPageLayout {
   pageIndex: number;

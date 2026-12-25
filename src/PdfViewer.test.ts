@@ -31,7 +31,7 @@ describe("PDF Document Viewer — Lazy HiDPI Rendering & Dark Mode", () => {
       render(App, { props: { ipc: fake.ipc } });
       const user = userEvent.setup();
 
-      await user.click(screen.getByRole("button", { name: "Open File" }));
+      await user.click(screen.getByRole("button", { name: "Open Document" }));
 
       const viewport = await screen.findByTestId("pdf-viewer-viewport");
       expect(screen.getByText("manual.pdf")).toBeInTheDocument();
@@ -109,7 +109,7 @@ describe("PDF Document Viewer — Password Unlock", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
 
     const prompt = await screen.findByTestId("pdf-password-prompt");
     expect(prompt).toBeInTheDocument();
@@ -149,7 +149,7 @@ describe("PDF Document Viewer — Smooth Cursor-Centered Zoom", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const viewport = await screen.findByTestId("pdf-viewer-viewport");
     const scrollContainer = await screen.findByTestId("pdf-scroll-container");
 
@@ -226,7 +226,7 @@ describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () =
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 3/i });
 
     // Ctrl+F opens floating Find bar without Replace controls on PDFs
@@ -354,7 +354,7 @@ describe("PDF Document Viewer — Bookmarks & Notes Drawer and Editable Outline"
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 5/i });
 
     // Closed by default for clean reading mode
@@ -430,7 +430,7 @@ describe("PDF Document Viewer — Bookmarks & Notes Drawer and Editable Outline"
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 4/i });
 
     // Open drawer with Ctrl+B
@@ -504,7 +504,7 @@ function selectTextSpan(spanEl: HTMLElement) {
   selection?.addRange(range);
 }
 
-describe("PDF Document Viewer — Contextual Annotation Strip, Text Markup & Dual-Mode Notes", () => {
+describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations & Dual-Mode Notes", () => {
   it("hides the contextual PDF annotation strip during pure reading and Markdown editing, and shows it only when annotating a PDF", async () => {
     const fake = createFakeIpc({
       files: { "C:/Docs/notes.md": "# Notes\nBody text" },
@@ -574,7 +574,7 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Markup & Dua
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 2/i });
 
     // Wait for selectable text spans on page 1
@@ -737,7 +737,7 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Markup & Dua
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 2/i });
 
     // Open contextual PDF annotation strip
@@ -898,7 +898,7 @@ describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Inse
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 3/i });
 
     // Open minimal Page Management view via View -> Manage Pages
@@ -1037,7 +1037,7 @@ describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Inse
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 2/i });
 
     // Open Page Manager with Ctrl+Shift+M
@@ -1134,7 +1134,7 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
     });
 
     render(App, { props: { ipc: fake.ipc } });
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await waitFor(() => {
       expect(screen.getAllByTestId("pdf-page")).toHaveLength(1);
     });
@@ -1206,7 +1206,7 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
     });
 
     render(App, { props: { ipc: fake.ipc } });
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await waitFor(() => {
       expect(screen.getAllByTestId("pdf-page")).toHaveLength(1);
     });
@@ -1360,7 +1360,7 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
     });
 
     render(App, { props: { ipc: fake.ipc } });
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await waitFor(() => {
       expect(screen.getAllByTestId("pdf-form-field")).toHaveLength(5);
     });
@@ -1440,7 +1440,7 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByTestId("pdf-viewer-viewport");
 
     // Add a Bookmark in the Bookmarks & Notes drawer and rename it
@@ -1493,9 +1493,9 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
 
     // Close and reopen the PDF -> automatically restores overlaid bookmarks and Overlay Mode
     await user.keyboard("{Control>}w{/Control}");
-    await screen.findByRole("button", { name: "Open File" });
+    await screen.findByRole("button", { name: "Open Document" });
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByTestId("pdf-viewer-viewport");
     expect(screen.getByText("Overlay Bookmark")).toBeInTheDocument();
     expect(screen.getByText("Second Overlay Bookmark")).toBeInTheDocument();
@@ -1518,7 +1518,7 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByTestId("pdf-viewer-viewport");
 
     // Add a bookmark and save to PDF Overlay
@@ -1568,7 +1568,7 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByTestId("pdf-viewer-viewport");
 
     // Add a bookmark and save to PDF Overlay
@@ -1607,10 +1607,10 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
 
     // Close PDF, modify externally while closed, and reopen -> conflict banner appears on open
     await user.keyboard("{Control>}w{/Control}");
-    await screen.findByRole("button", { name: "Open File" });
+    await screen.findByRole("button", { name: "Open Document" });
     fake.triggerExternalPdfChange("C:/Docs/report.pdf");
 
-    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
     const reopenAlert = await screen.findByRole("alert");
     expect(reopenAlert).toHaveTextContent(/report\.pdf was modified outside JazzDocs/i);
     expect(screen.getByText("Preserved Note Marker")).toBeInTheDocument();
@@ -1622,5 +1622,48 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
     expect(screen.queryByText("Preserved Note Marker")).not.toBeInTheDocument();
+  });
+
+  it("does not persist an empty overlay when toggling Overlay Mode on a clean PDF and guards Ctrl+S during hash mismatch", async () => {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/clean.pdf": {
+          pages: [{ widthPt: 612, heightPt: 792, text: "Clean PDF Page 1" }],
+          bookmarks: [],
+          annotations: [],
+        },
+      },
+      nextOpenPath: "C:/Docs/clean.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    await screen.findByRole("button", { name: "Open Document" });
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    // Toggling Overlay Mode ON on a clean PDF should not write an empty overlay file
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Overlay Mode/i }));
+    expect(fake.savedPdfOverlays).toHaveLength(0);
+
+    // Save an actual bookmark to create an overlay, then trigger an external hash mismatch
+    await user.keyboard("{Control>}b{/Control}");
+    await user.click(screen.getAllByRole("button", { name: "Add Bookmark" })[0]);
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedPdfOverlays).toHaveLength(1);
+    });
+
+    fake.triggerExternalPdfChange("C:/Docs/clean.pdf");
+    await screen.findByText(/clean\.pdf was modified outside JazzDocs/i);
+
+    // Ctrl+S and Save to PDF Overlay must not bypass the conflict banner
+    await user.keyboard("{Control>}s{/Control}");
+    expect(fake.savedPdfOverlays).toHaveLength(1);
+    expect(fake.embeddedPdfOverlays).toHaveLength(0);
+    expect(
+      screen.getByText(/Choose Reload PDF or Keep Overlay in the banner before saving/i),
+    ).toBeInTheDocument();
   });
 });

@@ -537,7 +537,7 @@ fn shares_saved_markdown_document_directly_via_outlook_and_gmail() {
             channel: ShareChannel::Gmail,
             path: md_path.to_string_lossy().to_string(),
             file_name: "Q3 Review & Notes.md".to_string(),
-            hint: Some("File copied — press Ctrl+V in Gmail to attach".to_string()),
+            hint: Some("Document copied — press Ctrl+V in Gmail to attach".to_string()),
         }
     );
     assert_eq!(adapter.clipboard_files(), vec![md_path.clone()]);
@@ -686,7 +686,7 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
             channel: ShareChannel::Gmail,
             path: pdf_path.to_string_lossy().to_string(),
             file_name: "contract.pdf".to_string(),
-            hint: Some("File copied — press Ctrl+V in Gmail to attach".to_string()),
+            hint: Some("Document copied — press Ctrl+V in Gmail to attach".to_string()),
         }
     );
     assert_eq!(
@@ -700,4 +700,65 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
     );
 
     core.close_pdf_document(&doc.doc_id);
+}
+
+#[test]
+fn recovery_cache_merges_secondary_windows_and_preserves_marker_until_last_window_closes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let core = AppCore::new(dir.path().to_path_buf()).expect("create core");
+    assert!(core.begin_recovery_session().expect("begin").is_none());
+
+    // Main window saves a tab, secondary window saves an untitled draft
+    core.save_recovery_snapshot_for_window(
+        "main",
+        RecoverySnapshot {
+            version: 1,
+            active_tab_id: Some("tab-main".to_string()),
+            tabs: vec![RecoveryTab::Markdown {
+                tab_id: "tab-main".to_string(),
+                path: None,
+                title: "Main.md".to_string(),
+                content: "Main draft".to_string(),
+                disk_content: String::new(),
+                has_unsaved_changes: true,
+            }],
+        },
+    )
+    .expect("save main snapshot");
+
+    core.save_recovery_snapshot_for_window(
+        "window-2",
+        RecoverySnapshot {
+            version: 1,
+            active_tab_id: Some("tab-sec".to_string()),
+            tabs: vec![RecoveryTab::Markdown {
+                tab_id: "tab-sec".to_string(),
+                path: None,
+                title: "Secondary.md".to_string(),
+                content: "Secondary unsaved draft".to_string(),
+                disk_content: String::new(),
+                has_unsaved_changes: true,
+            }],
+        },
+    )
+    .expect("save secondary snapshot");
+
+    // Closing the main window while window-2 is still open clears only main's snapshot
+    core.clear_recovery_snapshot_for_window("main")
+        .expect("clear main snapshot");
+
+    // Simulate crash of remaining secondary window -> next launch recovers secondary draft
+    let core2 = AppCore::new(dir.path().to_path_buf()).expect("recreate core");
+    let recovered = core2
+        .begin_recovery_session()
+        .expect("begin after crash")
+        .expect("should recover secondary window draft");
+    assert_eq!(recovered.tabs.len(), 1);
+    match &recovered.tabs[0] {
+        RecoveryTab::Markdown { title, content, .. } => {
+            assert_eq!(title, "Secondary.md");
+            assert_eq!(content, "Secondary unsaved draft");
+        }
+        other => panic!("expected Markdown tab, got {other:?}"),
+    }
 }

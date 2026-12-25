@@ -20,7 +20,7 @@ const MAX_PDF_HISTORY_STEPS = 100;
 const DEFAULT_BLANK_WIDTH_PT = 612;
 const DEFAULT_BLANK_HEIGHT_PT = 792;
 
-export function normalizeRotationDegrees(degrees: number): number {
+function normalizeRotationDegrees(degrees: number): number {
   const mod = Math.round(degrees) % 360;
   return mod < 0 ? mod + 360 : mod;
 }

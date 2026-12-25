@@ -1358,16 +1358,7 @@ fn degrees_to_rotation(degrees: i32) -> PdfPageRenderRotation {
 }
 
 fn temp_atomic_pdf_path(path: &Path) -> PathBuf {
-    let parent_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("document.pdf");
-    parent_dir.join(format!(".{file_name}.jazzdocs-{nonce}.tmp"))
+    crate::fs_util::temp_sibling_path(path, "jazzdocs")
 }
 
 fn read_page_dimensions(doc: &PdfDocument<'_>) -> Result<Vec<PdfPageDimension>, CoreError> {
@@ -1449,6 +1440,37 @@ fn apply_page_plan_to_entry<'a>(
     Ok(dimensions)
 }
 
+fn rename_temp_pdf_and_reload<'a, T>(
+    open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
+    pdfium: &'a Pdfium,
+    doc_id: String,
+    path: PathBuf,
+    password: Option<String>,
+    tmp_path: &Path,
+    label: &str,
+    read_fn: impl FnOnce(&PdfDocument<'a>, &Path) -> Result<T, CoreError>,
+) -> Result<T, CoreError> {
+    if let Err(err) = std::fs::rename(tmp_path, &path) {
+        let _ = std::fs::remove_file(tmp_path);
+        if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
+            open_docs.insert(doc_id, OpenPdfEntry::new(reopened, path, password));
+        }
+        return Err(CoreError::Io(err));
+    }
+
+    let reloaded = pdfium
+        .load_pdf_from_file(&path, password.as_deref())
+        .map_err(|e| {
+            CoreError::Pdf(format!(
+                "{label}, but failed to reload PDF Document '{}': {e}",
+                path.display()
+            ))
+        })?;
+    let result = read_fn(&reloaded, &path)?;
+    open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
+    Ok(result)
+}
+
 fn save_pages_and_reload<'a>(
     open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
     pdfium: &'a Pdfium,
@@ -1464,25 +1486,13 @@ fn save_pages_and_reload<'a>(
     let entry = open_docs
         .remove(&doc_id)
         .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
-    let path = entry.path;
-    let password = entry.password;
+    let path = entry.path.clone();
+    let password = entry.password.clone();
     let tmp_path = temp_atomic_pdf_path(&path);
 
     if let Err(err) = entry.doc.save_to_file(&tmp_path) {
         let _ = std::fs::remove_file(&tmp_path);
-        // Restore entry so the open document stays usable
-        open_docs.insert(
-            doc_id,
-            OpenPdfEntry {
-                doc: entry.doc,
-                base_doc: entry.base_doc,
-                external_docs: entry.external_docs,
-                page_specs: entry.page_specs,
-                text_edits: entry.text_edits,
-                path: path.clone(),
-                password,
-            },
-        );
+        open_docs.insert(doc_id, entry);
         return Err(CoreError::Pdf(format!(
             "Failed to write updated PDF Document '{}': {err}",
             path.display()
@@ -1494,48 +1504,16 @@ fn save_pages_and_reload<'a>(
     drop(entry.base_doc);
     drop(entry.external_docs);
 
-    if let Err(err) = std::fs::rename(&tmp_path, &path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        // Attempt to reopen original file so the handle isn't lost
-        if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
-            open_docs.insert(
-                doc_id,
-                OpenPdfEntry {
-                    doc: reopened,
-                    base_doc: None,
-                    external_docs: HashMap::new(),
-                    page_specs: None,
-                    text_edits: Vec::new(),
-                    path,
-                    password,
-                },
-            );
-        }
-        return Err(CoreError::Io(err));
-    }
-
-    let reloaded = pdfium
-        .load_pdf_from_file(&path, password.as_deref())
-        .map_err(|e| {
-            CoreError::Pdf(format!(
-                "Saved PDF pages, but failed to reload PDF Document '{}': {e}",
-                path.display()
-            ))
-        })?;
-    let dimensions = read_page_dimensions(&reloaded)?;
-    open_docs.insert(
+    rename_temp_pdf_and_reload(
+        open_docs,
+        pdfium,
         doc_id,
-        OpenPdfEntry {
-            doc: reloaded,
-            base_doc: None,
-            external_docs: HashMap::new(),
-            page_specs: None,
-            text_edits: Vec::new(),
-            path,
-            password,
-        },
-    );
-    Ok(dimensions)
+        path,
+        password,
+        &tmp_path,
+        "Saved PDF pages",
+        |reloaded, _| read_page_dimensions(reloaded),
+    )
 }
 
 fn is_subset_font_name(name: &str) -> bool {
@@ -2568,18 +2546,7 @@ fn save_content_edits_and_reload<'a>(
         if let Err(err) = std::fs::rename(&tmp_path, &path) {
             let _ = std::fs::remove_file(&tmp_path);
             if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
-                open_docs.insert(
-                    doc_id,
-                    OpenPdfEntry {
-                        doc: reopened,
-                        base_doc: None,
-                        external_docs: HashMap::new(),
-                        page_specs: None,
-                        text_edits: Vec::new(),
-                        path,
-                        password,
-                    },
-                );
+                open_docs.insert(doc_id, OpenPdfEntry::new(reopened, path, password));
             }
             return Err(CoreError::Io(err));
         }
@@ -2598,18 +2565,7 @@ fn save_content_edits_and_reload<'a>(
     match pdfium.load_pdf_from_file(&path, password.as_deref()) {
         Ok(reloaded) => {
             let refreshed_fields = read_form_fields(&reloaded, &path);
-            open_docs.insert(
-                doc_id,
-                OpenPdfEntry {
-                    doc: reloaded,
-                    base_doc: None,
-                    external_docs: HashMap::new(),
-                    page_specs: None,
-                    text_edits: Vec::new(),
-                    path,
-                    password,
-                },
-            );
+            open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
             form_result.map(|()| refreshed_fields)
         }
         Err(reload_err) => match form_result {
@@ -3075,25 +3031,17 @@ fn embed_overlay_and_reload<'a>(
     drop(entry.base_doc);
     drop(entry.external_docs);
 
-    if let Err(err) = std::fs::rename(&tmp_path, &path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
-            open_docs.insert(doc_id, OpenPdfEntry::new(reopened, path, password));
-        }
-        return Err(CoreError::Io(err));
-    }
-
-    let reloaded = pdfium
-        .load_pdf_from_file(&path, password.as_deref())
-        .map_err(|e| {
-            CoreError::Pdf(format!(
-                "Embedded PDF Overlay, but failed to reload PDF Document '{}': {e}",
-                path.display()
-            ))
-        })?;
-    let info = read_document_info(doc_id.clone(), &path, &reloaded)?;
-    open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
-    Ok(info)
+    let doc_id_for_info = doc_id.clone();
+    rename_temp_pdf_and_reload(
+        open_docs,
+        pdfium,
+        doc_id,
+        path,
+        password,
+        &tmp_path,
+        "Embedded PDF Overlay",
+        |reloaded, reloaded_path| read_document_info(doc_id_for_info, reloaded_path, reloaded),
+    )
 }
 
 fn reload_open_pdf_from_disk<'a>(
@@ -3144,18 +3092,7 @@ fn embed_and_reload<'a, T>(
     match pdfium.load_pdf_from_file(&path, password.as_deref()) {
         Ok(reloaded) => {
             let refreshed = read_fn(&reloaded, &path);
-            open_docs.insert(
-                doc_id,
-                OpenPdfEntry {
-                    doc: reloaded,
-                    base_doc: None,
-                    external_docs: HashMap::new(),
-                    page_specs: None,
-                    text_edits: Vec::new(),
-                    path,
-                    password,
-                },
-            );
+            open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
             embed_result.map(|()| refreshed)
         }
         Err(reload_err) => match embed_result {

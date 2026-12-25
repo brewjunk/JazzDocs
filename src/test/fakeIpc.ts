@@ -513,6 +513,10 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       storedRecoverySnapshot = null;
     },
     async markCleanShutdown(): Promise<void> {
+      if (isSecondary) {
+        storedRecoverySnapshot = null;
+        return;
+      }
       controller.cleanShutdowns += 1;
       runningMarker = false;
       storedRecoverySnapshot = null;
@@ -1146,7 +1150,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
           fileName,
           hint:
             request.channel === "gmail"
-              ? "File copied — press Ctrl+V in Gmail to attach"
+              ? "Document copied — press Ctrl+V in Gmail to attach"
               : null,
         };
       }
