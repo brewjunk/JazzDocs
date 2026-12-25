@@ -752,4 +752,62 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
       screen.getByRole("menuitemcheckbox", { name: /Auto-Save/i }),
     ).toHaveAttribute("aria-checked", "true");
   });
+
+  it("preserves keystrokes typed during an in-flight Markdown Auto-Save and does not clear crash marker when closing a secondary window", async () => {
+    const fake = createFakeIpc({
+      initialAutoSave: true,
+      files: {
+        "C:/Docs/race.md": "# Start",
+      },
+      nextOpenPath: "C:/Docs/race.md",
+    });
+
+    // Gate the first saveMarkdownDocument IPC call to simulate an in-flight write
+    const originalSave = fake.ipc.saveMarkdownDocument;
+    let releaseFirstSave: (() => void) | null = null;
+    let saveCalls = 0;
+    fake.ipc.saveMarkdownDocument = async (path, content) => {
+      saveCalls += 1;
+      if (saveCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstSave = resolve;
+        });
+      }
+      return originalSave(path, content);
+    };
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open File" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    await editViaSplitPane(user, "# First Edit");
+    await waitFor(() => {
+      expect(releaseFirstSave).not.toBeNull();
+    });
+
+    // Type newer edits while the first Auto-Save is still in flight
+    await editViaSplitPane(user, "# First Edit Plus Newer Typing");
+
+    // Finish the first in-flight save; newer typing must NOT be wiped and must trigger a follow-up save
+    releaseFirstSave!();
+
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/race.md"]).toBe(
+        "# First Edit Plus Newer Typing",
+      );
+    });
+
+    // Closing a secondary window must NOT wipe the primary crash marker
+    const secondaryFake = createFakeIpc({ isSecondaryWindow: true });
+    const secondary = render(App, { props: { ipc: secondaryFake.ipc } });
+    const closeButtons = screen.getAllByRole("button", { name: "Close" });
+    await user.click(closeButtons[closeButtons.length - 1]);
+    await waitFor(() => {
+      expect(secondaryFake.windowActions).toContain("close");
+    });
+    expect(secondaryFake.cleanShutdowns).toBe(0);
+    secondary.unmount();
+  });
 });

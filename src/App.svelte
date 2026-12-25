@@ -104,6 +104,7 @@
     incorrectPassword: boolean;
     passwordAttemptSeq: number;
     recovered: boolean;
+    deferredRecoveryOverlay: PdfOverlayData | null;
   }
 
   type OpenDocumentTab = MarkdownTab | PdfTab;
@@ -126,6 +127,7 @@
   let reopenLastSession = $state(false);
   let autoSave = $state(false);
   let startupReady = $state(false);
+  let autoSaveRevision = $state(0);
   let closingCleanly = false;
   const autoSaveInFlight = new Set<string>();
   let recentDocuments = $state<RecentDocument[]>([]);
@@ -139,12 +141,33 @@
   let markdownEditorRef = $state<MarkdownEditor | null>(null);
   let pdfViewerRef = $state<PdfViewer | null>(null);
 
+  function isPdfTabDirty(tab: PdfTab): boolean {
+    return (
+      tab.bookmarksDirty ||
+      tab.annotationsDirty ||
+      tab.pagesDirty ||
+      tab.contentEditsDirty
+    );
+  }
+
+  function isTabRecoveredUnsaved(tab: OpenDocumentTab): boolean {
+    if (!tab.recovered) return false;
+    if (tab.kind === "markdown") {
+      return tab.content !== tab.diskContent;
+    }
+    return tab.deferredRecoveryOverlay !== null || isPdfTabDirty(tab);
+  }
+
   const activeTab = $derived(
     openTabs.find((t) => t.id === activeTabId) ?? null,
   );
 
   const recoveredUnsavedTabs = $derived(
-    openTabs.filter((t) => t.recovered),
+    openTabs.filter((t) => isTabRecoveredUnsaved(t)),
+  );
+
+  const activeRecoveredTab = $derived(
+    activeTab && isTabRecoveredUnsaved(activeTab) ? activeTab : null,
   );
 
   const activeMarkdownTab = $derived(
@@ -200,10 +223,7 @@
       isDirty:
         t.kind === "markdown"
           ? t.content !== t.diskContent
-          : t.bookmarksDirty ||
-            t.annotationsDirty ||
-            t.pagesDirty ||
-            t.contentEditsDirty,
+          : isPdfTabDirty(t),
     })),
   );
 
@@ -370,6 +390,7 @@
       incorrectPassword: false,
       passwordAttemptSeq: 0,
       recovered: false,
+      deferredRecoveryOverlay: null,
     });
     return id;
   }
@@ -418,6 +439,7 @@
       incorrectPassword,
       passwordAttemptSeq: 0,
       recovered: false,
+      deferredRecoveryOverlay: null,
     });
     return id;
   }
@@ -577,11 +599,16 @@
         return;
       }
       if (result.status === "opened") {
+        const deferredOverlay = tab.deferredRecoveryOverlay;
         resetPdfTabFromDocumentInfo(tab, result.document);
         tab.pageManagerOpen = false;
         tab.annotationStripOpen = false;
         tab.locked = false;
         tab.incorrectPassword = false;
+        tab.deferredRecoveryOverlay = null;
+        if (deferredOverlay) {
+          await applyRecoveredPdfOverlay(tab, deferredOverlay);
+        }
         await refreshRecent();
       } else {
         tab.incorrectPassword = result.incorrectPassword;
@@ -604,13 +631,16 @@
     try {
       errorMessage = null;
       const previousPath = tab.path;
-      const saved = await ipc.saveMarkdownDocument(targetPath, tab.content);
+      const contentAtSave = tab.content;
+      const saved = await ipc.saveMarkdownDocument(targetPath, contentAtSave);
       tab.path = saved.path;
       tab.title = saved.title;
-      tab.content = saved.content;
       tab.diskContent = saved.content;
-      tab.externalChangeContent = null;
-      tab.recovered = false;
+      if (tab.content === contentAtSave) {
+        tab.content = saved.content;
+        tab.externalChangeContent = null;
+        tab.recovered = false;
+      }
       if (previousPath && !pathsEqual(previousPath, targetPath)) {
         unwatchIfUnused(previousPath);
       }
@@ -899,12 +929,7 @@
         tab.savedFormFields = cloneFormFields(tab.formFields);
         tab.contentEditsDirty = false;
       }
-      if (
-        !tab.pagesDirty &&
-        !tab.bookmarksDirty &&
-        !tab.annotationsDirty &&
-        !tab.contentEditsDirty
-      ) {
+      if (!isPdfTabDirty(tab)) {
         tab.recovered = false;
       }
     } catch (err) {
@@ -1111,12 +1136,7 @@
           tab.annotationsDirty = false;
         }
       }
-      if (
-        !tab.pagesDirty &&
-        !tab.bookmarksDirty &&
-        !tab.annotationsDirty &&
-        !tab.contentEditsDirty
-      ) {
+      if (!isPdfTabDirty(tab)) {
         tab.recovered = false;
       }
     } catch (err) {
@@ -1275,9 +1295,68 @@
         void ipc.closePdfDocument(tab.docId);
       }
     }
+    if (ipc.isSecondaryWindow()) {
+      void ipc.closeWindow();
+      return;
+    }
     void ipc.markCleanShutdown().finally(() => {
       void ipc.closeWindow();
     });
+  }
+
+  async function applyRecoveredPdfOverlay(
+    pdfTab: PdfTab,
+    pending: PdfOverlayData,
+    isDisposed?: () => boolean,
+  ) {
+    if (!pdfTab.docId) return;
+    if (pending.pageSpecs && pending.pageSpecs.length > 0) {
+      try {
+        const updatedPages = await ipc.applyPdfPagePlan(
+          pdfTab.docId,
+          pending.pageSpecs,
+        );
+        if (isDisposed?.()) return;
+        pdfTab.pages = updatedPages;
+        pdfTab.pageSpecs = clonePageSpecs(pending.pageSpecs);
+        pdfTab.pagesDirty = !pageSpecsEqual(
+          pdfTab.pageSpecs,
+          pdfTab.savedPageSpecs,
+        );
+        pdfTab.pagesVersion += 1;
+      } catch {
+        // Skip stale page specs if source PDF changed externally
+      }
+    }
+    if (pending.textEdits.length > 0) {
+      try {
+        await ipc.applyPdfTextEdits(pdfTab.docId, pending.textEdits);
+      } catch {
+        // Keep remaining recovered edits even if text block indices shifted
+      }
+    }
+    if (isDisposed?.()) return;
+    pdfTab.bookmarks = cloneBookmarkTree(pending.bookmarks);
+    pdfTab.bookmarksDirty = !bookmarksEqual(
+      pdfTab.bookmarks,
+      pdfTab.savedBookmarks,
+    );
+    pdfTab.bookmarksVersion += 1;
+    pdfTab.annotations = cloneAnnotations(pending.annotations);
+    pdfTab.annotationsDirty = !annotationsEqual(
+      pdfTab.annotations,
+      pdfTab.savedAnnotations,
+    );
+    pdfTab.annotationsVersion += 1;
+    pdfTab.textEdits = cloneTextEdits(pending.textEdits);
+    pdfTab.images = cloneImagePlacements(pending.images);
+    if (pending.formFields.length > 0) {
+      pdfTab.formFields = cloneFormFields(pending.formFields);
+    }
+    pdfTab.contentEditsDirty = isPdfContentEditsDirty(pdfTab);
+    pdfTab.contentEditsVersion += 1;
+    pdfTab.overlayMode = pending.overlayMode;
+    pdfTab.recovered = isPdfTabDirty(pdfTab);
   }
 
   function buildRecoverySnapshot(): RecoverySnapshot {
@@ -1293,17 +1372,27 @@
           hasUnsavedChanges: tab.content !== tab.diskContent,
         };
       }
+      if (tab.locked && tab.deferredRecoveryOverlay) {
+        return {
+          kind: "pdf",
+          tabId: tab.id,
+          path: tab.path,
+          title: tab.title,
+          pendingOverlay: tab.deferredRecoveryOverlay,
+          hasUnsavedChanges: true,
+        };
+      }
+      const pendingOverlay = buildPdfOverlayData(tab);
+      if (tab.pagesDirty) {
+        pendingOverlay.pageSpecs = clonePageSpecs(tab.pageSpecs);
+      }
       return {
         kind: "pdf",
         tabId: tab.id,
         path: tab.path,
         title: tab.title,
-        pendingOverlay: buildPdfOverlayData(tab),
-        hasUnsavedChanges:
-          tab.bookmarksDirty ||
-          tab.annotationsDirty ||
-          tab.pagesDirty ||
-          tab.contentEditsDirty,
+        pendingOverlay,
+        hasUnsavedChanges: isPdfTabDirty(tab),
       };
     });
     return {
@@ -1311,6 +1400,26 @@
       activeTabId,
       tabs,
     };
+  }
+
+  function canAutoSaveMarkdown(tab: MarkdownTab): boolean {
+    return (
+      tab.path !== null &&
+      tab.content !== tab.diskContent &&
+      tab.externalChangeContent === null &&
+      !tab.recovered
+    );
+  }
+
+  function canAutoSavePdf(tab: PdfTab): boolean {
+    return (
+      !tab.locked &&
+      tab.docId !== null &&
+      !tab.pageOperationBusy &&
+      !tab.overlayHashMismatch &&
+      !tab.recovered &&
+      isPdfTabDirty(tab)
+    );
   }
 
   async function saveRecoveredTab(tab: OpenDocumentTab) {
@@ -1378,6 +1487,7 @@
     tab.contentEditsDirty = false;
     tab.contentEditsVersion += 1;
     tab.editHistory.clear();
+    tab.deferredRecoveryOverlay = null;
     tab.recovered = false;
   }
 
@@ -1410,26 +1520,13 @@
 
   $effect(() => {
     if (!startupReady || !autoSave || closingCleanly) return;
+    void autoSaveRevision;
     const dirtyMarkdownTabs = openTabs.filter(
       (tab): tab is MarkdownTab =>
-        tab.kind === "markdown" &&
-        tab.path !== null &&
-        tab.content !== tab.diskContent &&
-        tab.externalChangeContent === null &&
-        !tab.recovered,
+        tab.kind === "markdown" && canAutoSaveMarkdown(tab),
     );
     const dirtyPdfTabs = openTabs.filter(
-      (tab): tab is PdfTab =>
-        tab.kind === "pdf" &&
-        !tab.locked &&
-        tab.docId !== null &&
-        !tab.pageOperationBusy &&
-        !tab.overlayHashMismatch &&
-        !tab.recovered &&
-        (tab.bookmarksDirty ||
-          tab.annotationsDirty ||
-          tab.pagesDirty ||
-          tab.contentEditsDirty),
+      (tab): tab is PdfTab => tab.kind === "pdf" && canAutoSavePdf(tab),
     );
     // Read reactive versions/contents so Svelte tracks subsequent edits on already-dirty tabs.
     const _markdownTrack = dirtyMarkdownTabs.map((t) => t.content);
@@ -1445,34 +1542,23 @@
     const timer = window.setTimeout(() => {
       if (closingCleanly || !autoSave) return;
       for (const tab of dirtyMarkdownTabs) {
-        if (
-          !tab.path ||
-          tab.content === tab.diskContent ||
-          tab.externalChangeContent !== null ||
-          tab.recovered ||
-          autoSaveInFlight.has(tab.id)
-        ) {
+        if (!canAutoSaveMarkdown(tab) || !tab.path || autoSaveInFlight.has(tab.id)) {
           continue;
         }
         autoSaveInFlight.add(tab.id);
         void saveMarkdownTab(tab, tab.path).finally(() => {
           autoSaveInFlight.delete(tab.id);
+          autoSaveRevision += 1;
         });
       }
       for (const tab of dirtyPdfTabs) {
-        if (
-          tab.locked ||
-          !tab.docId ||
-          tab.pageOperationBusy ||
-          tab.overlayHashMismatch ||
-          tab.recovered ||
-          autoSaveInFlight.has(tab.id)
-        ) {
+        if (!canAutoSavePdf(tab) || autoSaveInFlight.has(tab.id)) {
           continue;
         }
         autoSaveInFlight.add(tab.id);
         void savePdfTabToOverlay(tab).finally(() => {
           autoSaveInFlight.delete(tab.id);
+          autoSaveRevision += 1;
         });
       }
     }, 450);
@@ -1819,63 +1905,21 @@
               if (recoverySnapshot.activeTabId === rTab.tabId) {
                 activeRestoredId = loaded.id;
               }
-              if (loaded.opened && rTab.hasUnsavedChanges) {
+              if (rTab.hasUnsavedChanges) {
                 const pdfTab = openTabs.find(
                   (t): t is PdfTab => t.kind === "pdf" && t.id === loaded.id,
                 );
-                if (pdfTab && pdfTab.docId) {
-                  const pending = rTab.pendingOverlay;
-                  if (pending.pageSpecs && pending.pageSpecs.length > 0) {
-                    try {
-                      const updatedPages = await ipc.applyPdfPagePlan(
-                        pdfTab.docId,
-                        pending.pageSpecs,
-                      );
-                      if (!disposed) {
-                        pdfTab.pages = updatedPages;
-                        pdfTab.pageSpecs = clonePageSpecs(pending.pageSpecs);
-                        pdfTab.pagesDirty = !pageSpecsEqual(
-                          pdfTab.pageSpecs,
-                          pdfTab.savedPageSpecs,
-                        );
-                        pdfTab.pagesVersion += 1;
-                      }
-                    } catch {
-                      // Skip stale page specs if source PDF changed externally
-                    }
+                if (pdfTab) {
+                  if (loaded.opened && pdfTab.docId) {
+                    await applyRecoveredPdfOverlay(
+                      pdfTab,
+                      rTab.pendingOverlay,
+                      () => disposed,
+                    );
+                  } else if (pdfTab.locked) {
+                    pdfTab.deferredRecoveryOverlay = rTab.pendingOverlay;
+                    pdfTab.recovered = true;
                   }
-                  if (pending.textEdits.length > 0) {
-                    try {
-                      await ipc.applyPdfTextEdits(pdfTab.docId, pending.textEdits);
-                    } catch {
-                      // Keep remaining recovered edits even if text block indices shifted
-                    }
-                  }
-                  pdfTab.bookmarks = cloneBookmarkTree(pending.bookmarks);
-                  pdfTab.bookmarksDirty = !bookmarksEqual(
-                    pdfTab.bookmarks,
-                    pdfTab.savedBookmarks,
-                  );
-                  pdfTab.bookmarksVersion += 1;
-                  pdfTab.annotations = cloneAnnotations(pending.annotations);
-                  pdfTab.annotationsDirty = !annotationsEqual(
-                    pdfTab.annotations,
-                    pdfTab.savedAnnotations,
-                  );
-                  pdfTab.annotationsVersion += 1;
-                  pdfTab.textEdits = cloneTextEdits(pending.textEdits);
-                  pdfTab.images = cloneImagePlacements(pending.images);
-                  if (pending.formFields.length > 0) {
-                    pdfTab.formFields = cloneFormFields(pending.formFields);
-                  }
-                  pdfTab.contentEditsDirty = isPdfContentEditsDirty(pdfTab);
-                  pdfTab.contentEditsVersion += 1;
-                  pdfTab.overlayMode = pending.overlayMode;
-                  pdfTab.recovered =
-                    pdfTab.pagesDirty ||
-                    pdfTab.bookmarksDirty ||
-                    pdfTab.annotationsDirty ||
-                    pdfTab.contentEditsDirty;
                 }
               }
             } catch {
@@ -2005,52 +2049,36 @@
     </div>
   {/if}
 
-  {#if activeTab?.recovered}
+  {#if activeRecoveredTab || recoveredUnsavedTabs.length > 0}
     <div
       data-testid="recovery-banner"
       role="status"
       class="flex items-center justify-between gap-4 border-b border-emerald-200 bg-emerald-50/80 px-4 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
     >
       <span>
-        Recovered unsaved changes for {activeTab.title} after an unexpected exit.
+        {#if activeRecoveredTab}
+          Recovered unsaved changes for {activeRecoveredTab.title} after an unexpected exit.
+        {:else}
+          Recovered unsaved changes in {recoveredUnsavedTabs.length} {recoveredUnsavedTabs.length === 1 ? "Document" : "Documents"} after an unexpected exit.
+        {/if}
       </span>
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          onclick={() => void saveRecoveredTab(activeTab)}
+          onclick={() =>
+            void (activeRecoveredTab
+              ? saveRecoveredTab(activeRecoveredTab)
+              : handleSaveAllRecovered())}
           class="rounded bg-emerald-900 px-2.5 py-1 font-medium text-white hover:bg-emerald-800 dark:bg-emerald-200 dark:text-emerald-950 dark:hover:bg-emerald-100"
         >
           Save
         </button>
         <button
           type="button"
-          onclick={() => void discardRecoveredTab(activeTab)}
-          class="rounded border border-emerald-300 bg-white px-2.5 py-1 font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-200 dark:hover:bg-emerald-950"
-        >
-          Discard
-        </button>
-      </div>
-    </div>
-  {:else if recoveredUnsavedTabs.length > 0}
-    <div
-      data-testid="recovery-banner"
-      role="status"
-      class="flex items-center justify-between gap-4 border-b border-emerald-200 bg-emerald-50/80 px-4 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
-    >
-      <span>
-        Recovered unsaved changes in {recoveredUnsavedTabs.length} {recoveredUnsavedTabs.length === 1 ? "Document" : "Documents"} after an unexpected exit.
-      </span>
-      <div class="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          onclick={() => void handleSaveAllRecovered()}
-          class="rounded bg-emerald-900 px-2.5 py-1 font-medium text-white hover:bg-emerald-800 dark:bg-emerald-200 dark:text-emerald-950 dark:hover:bg-emerald-100"
-        >
-          Save
-        </button>
-        <button
-          type="button"
-          onclick={() => void handleDiscardAllRecovered()}
+          onclick={() =>
+            void (activeRecoveredTab
+              ? discardRecoveredTab(activeRecoveredTab)
+              : handleDiscardAllRecovered())}
           class="rounded border border-emerald-300 bg-white px-2.5 py-1 font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-200 dark:hover:bg-emerald-950"
         >
           Discard
