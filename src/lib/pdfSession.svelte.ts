@@ -647,17 +647,19 @@ export class PdfDocumentSession {
     }
   }
 
-  async saveCopy(): Promise<void> {
-    if (this.locked || !this.docId) return;
+  async saveCopy(): Promise<string | null> {
+    if (this.locked || !this.docId) return null;
     const targetPath = await this.ipc.pickSavePdfPath(
       defaultCopyPdfFileName(this.title),
     );
-    if (!targetPath || this.disposed) return;
+    if (!targetPath || this.disposed) return null;
     try {
       this.clearError();
       await this.ipc.savePdfCopy(this.docId, targetPath, this.buildOverlayData());
+      return targetPath;
     } catch (err) {
       this.reportError(err);
+      return null;
     }
   }
 

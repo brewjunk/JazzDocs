@@ -214,6 +214,12 @@ export function createTauriIpc(): JazzDocsIpc {
     shareDocument(request: ShareDocumentRequest) {
       return invoke<ShareDocumentResponse>("share_document", { request });
     },
+    revealInExplorer(path: string) {
+      return invoke<void>("reveal_in_explorer", { path });
+    },
+    openExternalUrl(url: string) {
+      return invoke<void>("open_external_url", { url });
+    },
     async pickOpenDocumentPath() {
       const selected = await open({
         multiple: false,

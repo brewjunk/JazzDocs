@@ -334,6 +334,8 @@ export interface JazzDocsIpc {
     title: string,
   ): Promise<void>;
   shareDocument(request: ShareDocumentRequest): Promise<ShareDocumentResponse>;
+  revealInExplorer(path: string): Promise<void>;
+  openExternalUrl(url: string): Promise<void>;
   pickOpenDocumentPath(): Promise<string | null>;
   pickOpenPdfPath(): Promise<string | null>;
   pickOpenImagePath(): Promise<string | null>;

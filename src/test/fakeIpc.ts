@@ -147,6 +147,8 @@ export interface FakeIpcController {
   exportedMarkdownPdfs: FakeMarkdownPdfExportCall[];
   printedMarkdownDocuments: FakeMarkdownPrintCall[];
   sharedDocuments: FakeShareCall[];
+  revealedPaths: string[];
+  openedExternalUrls: string[];
   lastSavePdfDefaultName: string | null;
   newWindowCalls: number;
   triggerFileDrop(paths: string[]): void;
@@ -289,6 +291,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const exportedMarkdownPdfs: FakeMarkdownPdfExportCall[] = [];
   const printedMarkdownDocuments: FakeMarkdownPrintCall[] = [];
   const sharedDocuments: FakeShareCall[] = [];
+  const revealedPaths: string[] = [];
+  const openedExternalUrls: string[] = [];
   const windowActions: Array<"minimize" | "toggleMaximize" | "close"> = [];
 
   let nextPdfId = 1;
@@ -388,6 +392,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     exportedMarkdownPdfs,
     printedMarkdownDocuments,
     sharedDocuments,
+    revealedPaths,
+    openedExternalUrls,
     lastSavePdfDefaultName: null,
     newWindowCalls: 0,
     windowActions,
@@ -1043,6 +1049,12 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async pickOpenDocumentPath(): Promise<string | null> {
       return nextOpenPath;
+    },
+    async revealInExplorer(path: string): Promise<void> {
+      revealedPaths.push(path);
+    },
+    async openExternalUrl(url: string): Promise<void> {
+      openedExternalUrls.push(url);
     },
     async pickOpenPdfPath(): Promise<string | null> {
       return nextOpenPdfPath;

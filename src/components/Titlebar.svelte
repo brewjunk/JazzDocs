@@ -1,11 +1,15 @@
 <script lang="ts">
   import type { DocumentKind, Theme } from "../lib/ipc";
+  import jazzIcon from "../assets/jazz.png";
+  import jazzPdfIcon from "../assets/jazz-pdf.png";
+  import jazzMdIcon from "../assets/jazz-md.png";
 
-  export type MenuId = "file" | "edit" | "view" | "share" | null;
+  export type MenuId = "file" | "edit" | "view" | "help" | "share" | null;
 
   export interface TitlebarTab {
     id: string;
     title: string;
+    kind: DocumentKind;
     isDirty: boolean;
   }
 
@@ -44,6 +48,9 @@
     onPrint: () => void;
     onShareOutlook: () => void;
     onShareGmail: () => void;
+    onOpenHelp: () => void;
+    onCheckForUpdates: () => void;
+    onOpenAbout: () => void;
     onCloseDocument: () => void;
     onToggleAutoSave: () => void;
     onToggleReopenLastSession: () => void;
@@ -101,6 +108,9 @@
     onPrint,
     onShareOutlook,
     onShareGmail,
+    onOpenHelp,
+    onCheckForUpdates,
+    onOpenAbout,
     onCloseDocument,
     onToggleAutoSave,
     onToggleReopenLastSession,
@@ -125,6 +135,26 @@
 
   const activeTab = $derived(tabs.find((t) => t.id === activeTabId) ?? null);
   const isMarkdownActive = $derived(activeDocumentKind === "markdown");
+  const titlebarLogoSrc = $derived(
+    activeDocumentKind === "pdf"
+      ? jazzPdfIcon
+      : activeDocumentKind === "markdown"
+        ? jazzMdIcon
+        : jazzIcon,
+  );
+  const titlebarLogoAlt = $derived(
+    activeDocumentKind === "pdf"
+      ? "JazzDocs PDF"
+      : activeDocumentKind === "markdown"
+        ? "JazzDocs Markdown"
+        : "JazzDocs",
+  );
+
+  function handleMenuHover(menu: Exclude<MenuId, null>) {
+    if (openMenu !== null && openMenu !== menu) {
+      onToggleMenu(menu);
+    }
+  }
 </script>
 
 <header
@@ -137,13 +167,25 @@
     onclick={(e) => e.stopPropagation()}
     role="presentation"
   >
+    <img
+      src={titlebarLogoSrc}
+      alt={titlebarLogoAlt}
+      data-testid="titlebar-app-logo"
+      class="mr-1.5 h-6 w-6 shrink-0 object-contain"
+      draggable="false"
+    />
     <div class="relative">
       <button
         type="button"
         aria-expanded={openMenu === "file"}
         aria-haspopup="menu"
         onclick={() => onToggleMenu("file")}
-        class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        onmouseenter={() => handleMenuHover("file")}
+        class={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+          openMenu === "file"
+            ? "bg-zinc-200/90 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+            : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        }`}
       >
         File
       </button>
@@ -277,18 +319,6 @@
           <button
             type="button"
             role="menuitemcheckbox"
-            aria-checked={autoSave}
-            onclick={onToggleAutoSave}
-            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <span>Auto-Save</span>
-            <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
-              {autoSave ? "✓" : ""}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitemcheckbox"
             aria-checked={reopenLastSession}
             onclick={onToggleReopenLastSession}
             class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
@@ -308,7 +338,12 @@
         aria-expanded={openMenu === "edit"}
         aria-haspopup="menu"
         onclick={() => onToggleMenu("edit")}
-        class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        onmouseenter={() => handleMenuHover("edit")}
+        class={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+          openMenu === "edit"
+            ? "bg-zinc-200/90 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+            : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        }`}
       >
         Edit
       </button>
@@ -368,7 +403,12 @@
         aria-expanded={openMenu === "view"}
         aria-haspopup="menu"
         onclick={() => onToggleMenu("view")}
-        class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        onmouseenter={() => handleMenuHover("view")}
+        class={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+          openMenu === "view"
+            ? "bg-zinc-200/90 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+            : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        }`}
       >
         View
       </button>
@@ -488,10 +528,65 @@
     <div class="relative">
       <button
         type="button"
+        aria-expanded={openMenu === "help"}
+        aria-haspopup="menu"
+        onclick={() => onToggleMenu("help")}
+        onmouseenter={() => handleMenuHover("help")}
+        class={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+          openMenu === "help"
+            ? "bg-zinc-200/90 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+            : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        }`}
+      >
+        Help
+      </button>
+      {#if openMenu === "help"}
+        <div
+          role="menu"
+          class="absolute left-0 top-full mt-1 w-56 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onclick={onOpenHelp}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Quick Guide &amp; Shortcuts</span>
+            <span class="text-zinc-400">F1</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={onCheckForUpdates}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Check for Updates…</span>
+          </button>
+          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={onOpenAbout}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>About JazzDocs</span>
+          </button>
+        </div>
+      {/if}
+    </div>
+
+    <div class="relative">
+      <button
+        type="button"
         aria-expanded={openMenu === "share"}
         aria-haspopup="menu"
         onclick={() => onToggleMenu("share")}
-        class="rounded px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        onmouseenter={() => handleMenuHover("share")}
+        class={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+          openMenu === "share"
+            ? "bg-zinc-200/90 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+            : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        }`}
       >
         Share
       </button>
@@ -521,24 +616,51 @@
         </div>
       {/if}
     </div>
+
+    <div class="mx-1 h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
+
+    <button
+      type="button"
+      role="switch"
+      aria-checked={autoSave}
+      aria-label="Auto-Save"
+      title={autoSave ? "Auto-Save is on" : "Auto-Save is off"}
+      onclick={onToggleAutoSave}
+      class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+    >
+      <span>Auto-Save</span>
+      <span
+        class={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+          autoSave
+            ? "bg-emerald-500 dark:bg-emerald-500"
+            : "bg-zinc-300 dark:bg-zinc-700"
+        }`}
+      >
+        <span
+          class={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-transform ${
+            autoSave ? "translate-x-3" : "translate-x-0.5"
+          }`}
+        ></span>
+      </span>
+    </button>
   </nav>
 
   <div
     data-tauri-drag-region
-    class="flex min-w-0 flex-1 items-center justify-center px-3 text-xs text-zinc-600 dark:text-zinc-400"
+    class="flex h-full min-w-0 flex-1 items-end justify-center px-3 text-xs text-zinc-600 dark:text-zinc-400"
   >
-    {#if tabs.length >= 2}
+    {#if tabs.length >= 1}
       <div
         role="tablist"
         aria-label="Open Documents"
-        class="flex max-w-full items-center gap-1 overflow-x-auto"
+        class="flex h-full max-w-full items-end gap-1 overflow-x-auto pt-1.5"
       >
         {#each tabs as tab (tab.id)}
           <div
-            class={`flex max-w-44 shrink-0 items-center rounded px-1.5 py-0.5 transition-colors ${
+            class={`group relative flex h-8 max-w-52 shrink-0 items-center rounded-t-md border border-b-0 px-2 transition-colors ${
               tab.id === activeTabId
-                ? "bg-white text-zinc-900 shadow-xs ring-1 ring-zinc-200 dark:bg-zinc-800 dark:text-zinc-100 dark:ring-zinc-700"
-                : "text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800/60"
+                ? "-mb-px z-10 border-zinc-300 bg-white text-zinc-900 shadow-2xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                : "border-zinc-200/80 bg-zinc-200/55 text-zinc-600 hover:bg-zinc-200/90 dark:border-zinc-800 dark:bg-zinc-800/45 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
             }`}
           >
             <button
@@ -546,11 +668,18 @@
               role="tab"
               aria-selected={tab.id === activeTabId}
               onclick={() => onSelectTab(tab.id)}
-              class="flex min-w-0 items-center truncate px-1 py-0.5 text-left font-medium"
+              class="flex min-w-0 items-center gap-1.5 py-1 pr-1 text-left font-medium"
             >
+              <span
+                class={`inline-block rounded px-1 py-0.5 text-[9px] font-bold leading-none tracking-tight text-white ${
+                  tab.kind === "pdf" ? "bg-red-600" : "bg-blue-500"
+                }`}
+              >
+                {tab.kind === "pdf" ? "PDF" : "MD"}
+              </span>
               <span class="truncate">{tab.title}</span>
               {#if tab.isDirty}
-                <span aria-label="Unsaved changes" class="ml-1 shrink-0 text-amber-500">●</span>
+                <span aria-label="Unsaved changes" class="shrink-0 text-amber-500">●</span>
               {/if}
             </button>
             <button
@@ -560,22 +689,15 @@
                 e.stopPropagation();
                 onCloseTab(tab.id);
               }}
-              class="ml-0.5 rounded px-1 py-0.5 text-[10px] leading-none text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+              class="ml-0.5 rounded p-0.5 text-[10px] leading-none text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
             >
               &#x2715;
             </button>
           </div>
         {/each}
       </div>
-    {:else if activeTab}
-      <span class="pointer-events-none truncate font-medium text-zinc-800 dark:text-zinc-200">
-        {activeTab.title}
-      </span>
-      {#if activeTab.isDirty}
-        <span aria-label="Unsaved changes" class="pointer-events-none ml-1.5 text-amber-500">●</span>
-      {/if}
     {:else}
-      <span class="pointer-events-none font-medium tracking-tight text-zinc-500 dark:text-zinc-400">
+      <span class="pointer-events-none self-center font-medium tracking-tight text-zinc-500 dark:text-zinc-400">
         JazzDocs
       </span>
     {/if}

@@ -37,7 +37,9 @@
     "publisher": "JazzDocs",
     "shortDescription": "Minimalist Windows PDF & Markdown Viewer/Editor",
     "resources": {
-      "resources/pdfium.dll": "pdfium.dll"
+      "resources/pdfium.dll": "pdfium.dll",
+      "resources/jazz-pdf.ico": "jazz-pdf.ico",
+      "resources/jazz-md.ico": "jazz-md.ico"
     },
     "windows": {
       "nsis": {

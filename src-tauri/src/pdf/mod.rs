@@ -13,6 +13,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub use types::*;
+pub use worker::PrintedPdfPage;
+
+pub fn inspect_pdf_file_page_count(path: &Path) -> Result<usize, CoreError> {
+    worker::inspect_pdf_pages(path).map(|pages| pages.len())
+}
+
+pub fn render_pdf_file_for_print(
+    path: &Path,
+    from_page: usize,
+    to_page: usize,
+    max_width: u32,
+    max_height: u32,
+) -> Result<Vec<PrintedPdfPage>, CoreError> {
+    worker::render_pdf_file_for_print(path, from_page, to_page, max_width, max_height)
+}
 
 #[derive(Debug, Clone)]
 struct OpenPdfTrack {

@@ -467,6 +467,17 @@ impl InstanceWindowAdapter for TauriWindowAdapter<'_> {
 }
 
 #[tauri::command]
+fn reveal_in_explorer(core: State<'_, Arc<AppCore>>, path: String) -> Result<(), String> {
+    core.reveal_in_explorer(&PathBuf::from(path))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_external_url(core: State<'_, Arc<AppCore>>, url: String) -> Result<(), String> {
+    core.open_external_url(&url).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
@@ -566,6 +577,8 @@ pub fn run() {
             export_markdown_to_pdf,
             print_markdown_document,
             share_document,
+            reveal_in_explorer,
+            open_external_url,
             take_launch_paths,
             open_new_window,
         ])

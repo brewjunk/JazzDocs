@@ -373,13 +373,14 @@ impl AppCore {
         let file_name = document_title(&path);
         match request.channel {
             ShareChannel::Outlook => {
-                self.desktop_adapter
+                let hint = self
+                    .desktop_adapter
                     .share_via_default_mail(&path, &file_name)?;
                 Ok(ShareDocumentResponse::Shared {
                     channel: ShareChannel::Outlook,
                     path: raw_path.to_string(),
                     file_name,
-                    hint: None,
+                    hint,
                 })
             }
             ShareChannel::Gmail => {
@@ -397,6 +398,14 @@ impl AppCore {
                 })
             }
         }
+    }
+
+    pub fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
+        self.desktop_adapter.reveal_in_explorer(path)
+    }
+
+    pub fn open_external_url(&self, url: &str) -> Result<(), CoreError> {
+        self.desktop_adapter.open_url_in_browser(url)
     }
 
     pub fn export_markdown_to_pdf(

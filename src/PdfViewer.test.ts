@@ -303,10 +303,9 @@ describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () =
     });
 
     await waitFor(() => {
-      expect(screen.getByRole("tablist")).toBeInTheDocument();
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
     });
     const tabs = screen.getAllByRole("tab");
-    expect(tabs).toHaveLength(2);
     expect(tabs[0]).toHaveTextContent("spec.pdf");
     expect(tabs[1]).toHaveTextContent("notes.md");
 

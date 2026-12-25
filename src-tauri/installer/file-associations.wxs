@@ -12,7 +12,7 @@
           <RegistryValue Name="FriendlyTypeName" Type="string" Value="PDF Document" />
         </RegistryKey>
         <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.pdf\DefaultIcon">
-          <RegistryValue Type="string" Value="[!Path],0" />
+          <RegistryValue Type="string" Value="[INSTALLDIR]jazz-pdf.ico,0" />
         </RegistryKey>
         <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.pdf\shell\open">
           <RegistryValue Type="string" Value="Open with JazzDocs" />
@@ -32,7 +32,7 @@
           <RegistryValue Name="FriendlyTypeName" Type="string" Value="Markdown Document" />
         </RegistryKey>
         <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.md\DefaultIcon">
-          <RegistryValue Type="string" Value="[!Path],0" />
+          <RegistryValue Type="string" Value="[INSTALLDIR]jazz-md.ico,0" />
         </RegistryKey>
         <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.md\shell\open">
           <RegistryValue Type="string" Value="Open with JazzDocs" />

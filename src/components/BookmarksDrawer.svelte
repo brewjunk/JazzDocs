@@ -41,6 +41,36 @@
   let editingAnnotNote = $state("");
   let noteEditInputEl = $state<HTMLInputElement | null>(null);
   let lastDocId: string | null = null;
+  let drawerWidth = $state(260);
+  let isResizing = $state(false);
+  let resizeStartX = 0;
+  let resizeStartWidth = 260;
+
+  const MIN_DRAWER_WIDTH = 200;
+  const MAX_DRAWER_WIDTH = 520;
+
+  function startResize(event: PointerEvent) {
+    event.preventDefault();
+    isResizing = true;
+    resizeStartX = event.clientX;
+    resizeStartWidth = drawerWidth;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+
+  function handleResizeMove(event: PointerEvent) {
+    if (!isResizing) return;
+    const delta = event.clientX - resizeStartX;
+    drawerWidth = Math.max(
+      MIN_DRAWER_WIDTH,
+      Math.min(MAX_DRAWER_WIDTH, Math.round(resizeStartWidth + delta)),
+    );
+  }
+
+  function endResize(event: PointerEvent) {
+    if (!isResizing) return;
+    isResizing = false;
+    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+  }
 
   const sortedAnnotations = $derived(
     [...annotations].sort((a, b) => {
@@ -258,7 +288,8 @@
 <aside
   data-testid="pdf-bookmarks-drawer"
   aria-label="Bookmarks & Notes"
-  class="flex w-64 shrink-0 flex-col border-r border-zinc-200 bg-zinc-50/95 dark:border-zinc-800 dark:bg-zinc-950"
+  style={`width: ${drawerWidth}px;`}
+  class="relative flex shrink-0 flex-col border-r border-zinc-200 bg-zinc-50/95 dark:border-zinc-800 dark:bg-zinc-950"
 >
   <div class="flex items-center justify-between border-b border-zinc-200 px-3 py-2 dark:border-zinc-800">
     <h2 class="text-xs font-semibold tracking-tight text-zinc-700 dark:text-zinc-200">
@@ -398,4 +429,24 @@
       {/if}
     </div>
   </div>
+
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Resize Bookmarks & Notes panel"
+    aria-valuenow={drawerWidth}
+    aria-valuemin={MIN_DRAWER_WIDTH}
+    aria-valuemax={MAX_DRAWER_WIDTH}
+    data-testid="bookmarks-drawer-resize-handle"
+    onpointerdown={startResize}
+    onpointermove={handleResizeMove}
+    onpointerup={endResize}
+    onpointercancel={endResize}
+    class={`absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize transition-colors ${
+      isResizing
+        ? "bg-blue-500/40"
+        : "hover:bg-zinc-400/30 dark:hover:bg-zinc-600/40"
+    }`}
+  ></div>
 </aside>

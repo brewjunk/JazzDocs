@@ -243,8 +243,8 @@ impl DesktopAdapter for RecordingDesktopAdapter {
         Ok(())
     }
 
-    fn share_via_default_mail(&self, _path: &Path, _subject: &str) -> Result<(), CoreError> {
-        Ok(())
+    fn share_via_default_mail(&self, _path: &Path, _subject: &str) -> Result<Option<String>, CoreError> {
+        Ok(None)
     }
 
     fn copy_file_to_clipboard(&self, _path: &Path) -> Result<(), CoreError> {
@@ -252,6 +252,10 @@ impl DesktopAdapter for RecordingDesktopAdapter {
     }
 
     fn open_url_in_browser(&self, _url: &str) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn reveal_in_explorer(&self, _path: &Path) -> Result<(), CoreError> {
         Ok(())
     }
 }

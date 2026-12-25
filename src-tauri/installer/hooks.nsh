@@ -38,7 +38,7 @@ Var MdCheckbox
     ${NSD_GetState} $PdfCheckbox $0
     ${If} $0 == ${BST_CHECKED}
       WriteRegStr SHCTX "Software\Classes\JazzDocs.pdf" "" "PDF Document"
-      WriteRegStr SHCTX "Software\Classes\JazzDocs.pdf\DefaultIcon" "" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+      WriteRegStr SHCTX "Software\Classes\JazzDocs.pdf\DefaultIcon" "" "$INSTDIR\jazz-pdf.ico,0"
       WriteRegStr SHCTX "Software\Classes\JazzDocs.pdf\shell\open" "" "Open with ${PRODUCTNAME}"
       WriteRegStr SHCTX "Software\Classes\JazzDocs.pdf\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
       WriteRegStr SHCTX "Software\Classes\.pdf\OpenWithProgids" "JazzDocs.pdf" ""
@@ -50,7 +50,7 @@ Var MdCheckbox
     ${NSD_GetState} $MdCheckbox $0
     ${If} $0 == ${BST_CHECKED}
       WriteRegStr SHCTX "Software\Classes\JazzDocs.md" "" "Markdown Document"
-      WriteRegStr SHCTX "Software\Classes\JazzDocs.md\DefaultIcon" "" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+      WriteRegStr SHCTX "Software\Classes\JazzDocs.md\DefaultIcon" "" "$INSTDIR\jazz-md.ico,0"
       WriteRegStr SHCTX "Software\Classes\JazzDocs.md\shell\open" "" "Open with ${PRODUCTNAME}"
       WriteRegStr SHCTX "Software\Classes\JazzDocs.md\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
       WriteRegStr SHCTX "Software\Classes\.md\OpenWithProgids" "JazzDocs.md" ""

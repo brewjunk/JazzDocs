@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import AboutModal from "./components/AboutModal.svelte";
+  import HelpModal from "./components/HelpModal.svelte";
   import MarkdownEditor, { type FindBarMode } from "./components/MarkdownEditor.svelte";
   import PdfViewer from "./components/PdfViewer.svelte";
   import StartView from "./components/StartView.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
+  import UpdateModal from "./components/UpdateModal.svelte";
+  import jazzIcon from "./assets/jazz.png";
   import type {
     ExternalMarkdownChange,
     ExternalPdfChange,
@@ -51,6 +55,8 @@
 
   let { ipc }: Props = $props();
 
+  const APP_VERSION = "0.1.0";
+
   let nextTabSeq = 1;
   let theme = $state<Theme>("light");
   let reopenLastSession = $state(false);
@@ -63,13 +69,17 @@
   let openTabs = $state<OpenDocumentTab[]>([]);
   let activeTabId = $state<string | null>(null);
   let openMenu = $state<MenuId>(null);
+  let helpModalOpen = $state(false);
+  let aboutModalOpen = $state(false);
+  let updateModalOpen = $state(false);
+  let pdfEditChoiceByTab = $state<Record<string, "original" | "copy">>({});
   let errorMessage = $state<string | null>(null);
   let shareBlockedPrompt = $state<{
     tabId: string;
     reason: ShareBlockedReason;
     message: string;
   } | null>(null);
-  let shareToastMessage = $state<string | null>(null);
+  let shareToast = $state<{ message: string; path: string | null } | null>(null);
   let shareToastTimer: ReturnType<typeof setTimeout> | null = null;
   let splitPaneOpen = $state(false);
   let bookmarksDrawerOpen = $state(false);
@@ -200,10 +210,30 @@
     return shareBlockedPrompt;
   });
 
+  const activePdfCopyPrompt = $derived.by(() => {
+    const tab = activePdfTab;
+    if (!tab) return null;
+    const session = tab.session;
+    if (
+      session.locked ||
+      !session.docId ||
+      !session.isDirty ||
+      session.overlayMode ||
+      session.recovered
+    ) {
+      return null;
+    }
+    if (pdfEditChoiceByTab[tab.id]) {
+      return null;
+    }
+    return tab;
+  });
+
   const titlebarTabs = $derived<TitlebarTab[]>(
     openTabs.map((t) => ({
       id: t.id,
       title: tabTitle(t),
+      kind: t.kind,
       isDirty:
         t.kind === "markdown"
           ? t.content !== t.diskContent
@@ -509,6 +539,42 @@
     await activePdfSession.saveCopy();
   }
 
+  async function handleSaveAndEditPdfCopy() {
+    const tab = activePdfCopyPrompt;
+    if (!tab || tab.session.locked || !tab.session.docId) return;
+    await pdfViewerRef?.commitPendingEdits();
+    const copyPath = await tab.session.saveCopy();
+    if (!copyPath) return;
+    const originalTabId = tab.id;
+    await openDocumentByPath(copyPath);
+    const openedCopyTab = openTabs.find(
+      (t) => t.kind === "pdf" && pathsEqual(t.session.path, copyPath),
+    );
+    if (openedCopyTab) {
+      pdfEditChoiceByTab[openedCopyTab.id] = "copy";
+    }
+    if (openedCopyTab && openedCopyTab.id !== originalTabId) {
+      handleCloseTab(originalTabId);
+    } else {
+      pdfEditChoiceByTab[originalTabId] = "copy";
+    }
+  }
+
+  function handleChooseEditOriginalPdf() {
+    const tab = activePdfCopyPrompt;
+    if (!tab) return;
+    pdfEditChoiceByTab[tab.id] = "original";
+  }
+
+  async function handleChooseUsePdfOverlay() {
+    const tab = activePdfCopyPrompt;
+    if (!tab) return;
+    pdfEditChoiceByTab[tab.id] = "original";
+    if (!tab.session.overlayMode) {
+      await handleTogglePdfOverlayMode();
+    }
+  }
+
   async function handleKeepPdfOverlay() {
     if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
     await pdfViewerRef?.commitPendingEdits();
@@ -587,15 +653,31 @@
     }
   }
 
-  function showShareToast(message: string) {
+  function showShareToast(message: string, path: string | null = null) {
     if (shareToastTimer !== null) {
       clearTimeout(shareToastTimer);
     }
-    shareToastMessage = message;
+    shareToast = { message, path };
     shareToastTimer = setTimeout(() => {
-      shareToastMessage = null;
+      shareToast = null;
       shareToastTimer = null;
-    }, 5000);
+    }, 8000);
+  }
+
+  async function handleRevealInExplorer(path: string) {
+    try {
+      await ipc.revealInExplorer(path);
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
+  }
+
+  async function handleOpenExternalUrl(url: string) {
+    try {
+      await ipc.openExternalUrl(url);
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
   }
 
   async function handleShare(channel: ShareChannel) {
@@ -644,7 +726,7 @@
           shareBlockedPrompt = null;
         }
         if (result.hint) {
-          showShareToast(result.hint);
+          showShareToast(result.hint, result.path);
         }
       }
     } catch (err) {
@@ -679,6 +761,7 @@
     const idx = openTabs.findIndex((t) => t.id === id);
     if (idx < 0) return;
     const [closed] = openTabs.splice(idx, 1);
+    delete pdfEditChoiceByTab[id];
     if (closed.kind === "markdown") {
       unwatchIfUnused(closed.path);
     } else {
@@ -1012,7 +1095,25 @@
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
+    if (event.key === "F1") {
+      event.preventDefault();
+      openMenu = null;
+      helpModalOpen = !helpModalOpen;
+      return;
+    }
     if (event.key === "Escape") {
+      if (helpModalOpen) {
+        helpModalOpen = false;
+        return;
+      }
+      if (aboutModalOpen) {
+        aboutModalOpen = false;
+        return;
+      }
+      if (updateModalOpen) {
+        updateModalOpen = false;
+        return;
+      }
       if (openMenu !== null) {
         openMenu = null;
         return;
@@ -1358,6 +1459,18 @@
     onPrint={() => void handlePrint()}
     onShareOutlook={() => void handleShare("outlook")}
     onShareGmail={() => void handleShare("gmail")}
+    onOpenHelp={() => {
+      openMenu = null;
+      helpModalOpen = true;
+    }}
+    onCheckForUpdates={() => {
+      openMenu = null;
+      updateModalOpen = true;
+    }}
+    onOpenAbout={() => {
+      openMenu = null;
+      aboutModalOpen = true;
+    }}
     onCloseDocument={handleCloseDocument}
     onToggleAutoSave={() => void handleToggleAutoSave()}
     onToggleReopenLastSession={() => void handleToggleReopenLastSession()}
@@ -1564,7 +1677,43 @@
     </div>
   {/if}
 
-  <main class="flex flex-1 flex-col overflow-hidden">
+  {#if activePdfCopyPrompt}
+    <div
+      data-testid="pdf-edit-copy-banner"
+      role="region"
+      aria-label="Edit PDF copy prompt"
+      class="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+    >
+      <span>
+        Modifying <strong class="font-semibold">{activePdfCopyPrompt.session.title}</strong> — would you like to save and edit a copy first so Save won't overwrite the original?
+      </span>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onclick={() => void handleSaveAndEditPdfCopy()}
+          class="rounded bg-zinc-900 px-2.5 py-1 font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+        >
+          Save &amp; Edit Copy
+        </button>
+        <button
+          type="button"
+          onclick={handleChooseEditOriginalPdf}
+          class="rounded border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          Edit Original
+        </button>
+        <button
+          type="button"
+          onclick={() => void handleChooseUsePdfOverlay()}
+          class="rounded px-2 py-1 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+        >
+          Use Overlay
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  <main class="relative flex flex-1 flex-col overflow-hidden">
     {#if activeMarkdownTab}
       <MarkdownEditor
         bind:this={markdownEditorRef}
@@ -1602,14 +1751,60 @@
     {/if}
   </main>
 
-  {#if shareToastMessage}
+  <img
+    src={jazzIcon}
+    alt=""
+    aria-hidden="true"
+    data-testid="jazz-watermark"
+    draggable="false"
+    class="pointer-events-none fixed bottom-4 left-4 z-10 h-44 w-44 select-none object-contain grayscale opacity-[0.045] dark:opacity-[0.06]"
+  />
+
+  {#if shareToast}
     <div
       data-testid="share-toast"
       role="status"
       aria-live="polite"
-      class="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-full border border-zinc-200 bg-white/95 px-4 py-1.5 text-xs font-medium text-zinc-800 shadow-md backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
+      class="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-zinc-200 bg-white/95 px-4 py-1.5 text-xs font-medium text-zinc-800 shadow-lg backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
     >
-      {shareToastMessage}
+      <span>{shareToast.message}</span>
+      {#if shareToast.path}
+        <button
+          type="button"
+          onclick={() => shareToast?.path && void handleRevealInExplorer(shareToast.path)}
+          class="rounded-full bg-zinc-900 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+        >
+          Show in Folder
+        </button>
+      {/if}
+      <button
+        type="button"
+        aria-label="Dismiss notification"
+        onclick={() => (shareToast = null)}
+        class="rounded-full px-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+      >
+        &#x2715;
+      </button>
     </div>
+  {/if}
+
+  {#if helpModalOpen}
+    <HelpModal onClose={() => (helpModalOpen = false)} />
+  {/if}
+
+  {#if aboutModalOpen}
+    <AboutModal
+      version={APP_VERSION}
+      onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
+      onClose={() => (aboutModalOpen = false)}
+    />
+  {/if}
+
+  {#if updateModalOpen}
+    <UpdateModal
+      currentVersion={APP_VERSION}
+      onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
+      onClose={() => (updateModalOpen = false)}
+    />
   {/if}
 </div>

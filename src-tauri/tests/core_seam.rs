@@ -460,12 +460,12 @@ impl DesktopAdapter for RecordingDesktopAdapter {
         Ok(())
     }
 
-    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<(), CoreError> {
+    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError> {
         self.default_mail_shares
             .lock()
             .expect("lock")
             .push((path.to_path_buf(), subject.to_string()));
-        Ok(())
+        Ok(None)
     }
 
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError> {
@@ -481,6 +481,10 @@ impl DesktopAdapter for RecordingDesktopAdapter {
             .lock()
             .expect("lock")
             .push(url.to_string());
+        Ok(())
+    }
+
+    fn reveal_in_explorer(&self, _path: &Path) -> Result<(), CoreError> {
         Ok(())
     }
 }

@@ -3,9 +3,10 @@ use std::path::Path;
 
 pub trait DesktopAdapter: Send + Sync {
     fn print_document(&self, path: &Path) -> Result<(), CoreError>;
-    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<(), CoreError>;
+    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError>;
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
+    fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError>;
 }
 
 pub struct WindowsDesktopAdapter;
@@ -22,7 +23,19 @@ mod win {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const SW_SHOWNORMAL: i32 = 1;
-    const SE_ERR_NOASSOC: isize = 31;
+
+    const PD_PAGENUMS: u32 = 0x0000_0002;
+    const PD_NOSELECTION: u32 = 0x0000_0004;
+    const PD_RETURNDC: u32 = 0x0000_0100;
+    const PD_USEDEVMODECOPIESANDCOLLATE: u32 = 0x0004_0000;
+    const HORZRES: i32 = 8;
+    const VERTRES: i32 = 10;
+    const HALFTONE: i32 = 4;
+    const BI_RGB: u32 = 0;
+    const DIB_RGB_COLORS: u32 = 0;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const MAX_PRINT_RENDER_WIDTH: u32 = 2550;
+    const MAX_PRINT_RENDER_HEIGHT: u32 = 3300;
 
     const GMEM_MOVEABLE: u32 = 0x0002;
     const GMEM_ZEROINIT: u32 = 0x0040;
@@ -75,6 +88,112 @@ mod win {
         fn EmptyClipboard() -> i32;
         fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
         fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn PrintDlgW(lppd: *mut PrintDlgW) -> i32;
+        fn CommDlgExtendedError() -> u32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetDeviceCaps(hdc: *mut c_void, index: i32) -> i32;
+        fn StartDocW(hdc: *mut c_void, lpdi: *const DocInfoW) -> i32;
+        fn EndDoc(hdc: *mut c_void) -> i32;
+        fn AbortDoc(hdc: *mut c_void) -> i32;
+        fn StartPage(hdc: *mut c_void) -> i32;
+        fn EndPage(hdc: *mut c_void) -> i32;
+        fn SetStretchBltMode(hdc: *mut c_void, mode: i32) -> i32;
+        fn StretchDIBits(
+            hdc: *mut c_void,
+            x_dest: i32,
+            y_dest: i32,
+            dest_width: i32,
+            dest_height: i32,
+            x_src: i32,
+            y_src: i32,
+            src_width: i32,
+            src_height: i32,
+            lp_bits: *const c_void,
+            lpbmi: *const BitmapInfo,
+            i_usage: u32,
+            rop: u32,
+        ) -> i32;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+    }
+
+    #[repr(C)]
+    struct PrintDlgW {
+        l_struct_size: u32,
+        hwnd_owner: *mut c_void,
+        h_dev_mode: *mut c_void,
+        h_dev_names: *mut c_void,
+        h_dc: *mut c_void,
+        flags: u32,
+        n_from_page: u16,
+        n_to_page: u16,
+        n_min_page: u16,
+        n_max_page: u16,
+        n_copies: u16,
+        h_instance: *mut c_void,
+        l_cust_data: isize,
+        lpfn_print_hook: *mut c_void,
+        lpfn_setup_hook: *mut c_void,
+        lp_print_template_name: *const u16,
+        lp_setup_template_name: *const u16,
+        h_print_template: *mut c_void,
+        h_setup_template: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct DocInfoW {
+        cb_size: i32,
+        lpsz_doc_name: *const u16,
+        lpsz_output: *const u16,
+        lpsz_datatype: *const u16,
+        fw_type: u32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [u32; 1],
+    }
+
+    struct PrinterDcGuard(*mut c_void);
+    impl Drop for PrinterDcGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is a valid printer DC returned by `PrintDlgW`.
+                unsafe { DeleteDC(self.0) };
+            }
+        }
+    }
+
+    struct GlobalHandleGuard(*mut c_void);
+    impl Drop for GlobalHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is a Win32 HGLOBAL returned by `PrintDlgW`.
+                unsafe { GlobalFree(self.0) };
+            }
+        }
     }
 
     #[repr(C)]
@@ -185,38 +304,211 @@ mod win {
     pub fn print_document(path: &Path) -> Result<(), CoreError> {
         ensure_file_exists(path, "printing")?;
 
-        let _com_guard = ComStaGuard::init();
-        let verb = to_wide_null(OsStr::new("print"));
-        let file = to_wide_null(path.as_os_str());
+        let page_count = crate::pdf::inspect_pdf_file_page_count(path)?.max(1);
+        let max_page_u16 = page_count.min(u16::MAX as usize) as u16;
 
-        // SAFETY: `verb` and `file` are valid null-terminated UTF-16 buffers alive across the call.
+        let mut pd = PrintDlgW {
+            l_struct_size: size_of::<PrintDlgW>() as u32,
+            hwnd_owner: ptr::null_mut(),
+            h_dev_mode: ptr::null_mut(),
+            h_dev_names: ptr::null_mut(),
+            h_dc: ptr::null_mut(),
+            flags: PD_RETURNDC | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE,
+            n_from_page: 1,
+            n_to_page: max_page_u16,
+            n_min_page: 1,
+            n_max_page: max_page_u16,
+            n_copies: 1,
+            h_instance: ptr::null_mut(),
+            l_cust_data: 0,
+            lpfn_print_hook: ptr::null_mut(),
+            lpfn_setup_hook: ptr::null_mut(),
+            lp_print_template_name: ptr::null(),
+            lp_setup_template_name: ptr::null(),
+            h_print_template: ptr::null_mut(),
+            h_setup_template: ptr::null_mut(),
+        };
+
+        // SAFETY: `pd` is initialized with its exact byte size and valid null pointers.
+        let dlg_ok = unsafe { PrintDlgW(&mut pd) };
+        let _dev_mode_guard = GlobalHandleGuard(pd.h_dev_mode);
+        let _dev_names_guard = GlobalHandleGuard(pd.h_dev_names);
+
+        if dlg_ok == 0 {
+            let err_code = unsafe { CommDlgExtendedError() };
+            if err_code == 0 {
+                // User cancelled the print dialog.
+                return Ok(());
+            }
+            return Err(CoreError::Desktop(format!(
+                "Could not open Windows Print dialog (code 0x{err_code:04X}). Ensure a printer is configured."
+            )));
+        }
+
+        if pd.h_dc.is_null() {
+            return Err(CoreError::Desktop(
+                "Windows Print dialog did not return a valid printer device context.".to_string(),
+            ));
+        }
+        let _dc_guard = PrinterDcGuard(pd.h_dc);
+
+        let (from_page, to_page) = if (pd.flags & PD_PAGENUMS) != 0 {
+            let from = pd.n_from_page.saturating_sub(1) as usize;
+            let to = pd.n_to_page.saturating_sub(1) as usize;
+            (from.min(to), from.max(to))
+        } else {
+            (0, page_count - 1)
+        };
+
+        // SAFETY: `pd.h_dc` is a valid printer DC guarded by `_dc_guard`.
+        let printer_w = unsafe { GetDeviceCaps(pd.h_dc, HORZRES) }.max(1);
+        let printer_h = unsafe { GetDeviceCaps(pd.h_dc, VERTRES) }.max(1);
+
+        let render_max_w = (printer_w as u32).min(MAX_PRINT_RENDER_WIDTH);
+        let render_max_h = (printer_h as u32).min(MAX_PRINT_RENDER_HEIGHT);
+        let rendered_pages = crate::pdf::render_pdf_file_for_print(
+            path,
+            from_page,
+            to_page,
+            render_max_w,
+            render_max_h,
+        )?;
+        if rendered_pages.is_empty() {
+            return Ok(());
+        }
+
+        let doc_name_os = path.file_name().unwrap_or_else(|| OsStr::new("JazzDocs"));
+        let wide_doc_name = to_wide_null(doc_name_os);
+        let doc_info = DocInfoW {
+            cb_size: size_of::<DocInfoW>() as i32,
+            lpsz_doc_name: wide_doc_name.as_ptr(),
+            lpsz_output: ptr::null(),
+            lpsz_datatype: ptr::null(),
+            fw_type: 0,
+        };
+
+        // SAFETY: `pd.h_dc` is valid and `doc_info` points to a live UTF-16 string.
+        if unsafe { StartDocW(pd.h_dc, &doc_info) } <= 0 {
+            return Err(CoreError::Desktop(
+                "Windows printer could not start the print job.".to_string(),
+            ));
+        }
+
+        let copies = pd.n_copies.max(1);
+        for _ in 0..copies {
+            for page in &rendered_pages {
+                if unsafe { StartPage(pd.h_dc) } <= 0 {
+                    unsafe { AbortDoc(pd.h_dc) };
+                    return Err(CoreError::Desktop(
+                        "Windows printer failed while starting a page.".to_string(),
+                    ));
+                }
+
+                let scale = (printer_w as f64 / page.width as f64)
+                    .min(printer_h as f64 / page.height as f64);
+                let dest_w = ((page.width as f64 * scale).round() as i32).max(1);
+                let dest_h = ((page.height as f64 * scale).round() as i32).max(1);
+                let dest_x = (printer_w - dest_w) / 2;
+                let dest_y = (printer_h - dest_h) / 2;
+
+                let bmi = BitmapInfo {
+                    bmi_header: BitmapInfoHeader {
+                        bi_size: size_of::<BitmapInfoHeader>() as u32,
+                        bi_width: page.width as i32,
+                        bi_height: -(page.height as i32),
+                        bi_planes: 1,
+                        bi_bit_count: 32,
+                        bi_compression: BI_RGB,
+                        bi_size_image: 0,
+                        bi_x_pels_per_meter: 0,
+                        bi_y_pels_per_meter: 0,
+                        bi_clr_used: 0,
+                        bi_clr_important: 0,
+                    },
+                    bmi_colors: [0],
+                };
+
+                // SAFETY: `page.bgra_bytes` has `width * height * 4` bytes matching `bmi`.
+                unsafe {
+                    SetStretchBltMode(pd.h_dc, HALFTONE);
+                    StretchDIBits(
+                        pd.h_dc,
+                        dest_x,
+                        dest_y,
+                        dest_w,
+                        dest_h,
+                        0,
+                        0,
+                        page.width as i32,
+                        page.height as i32,
+                        page.bgra_bytes.as_ptr() as *const c_void,
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                }
+
+                if unsafe { EndPage(pd.h_dc) } <= 0 {
+                    unsafe { AbortDoc(pd.h_dc) };
+                    return Err(CoreError::Desktop(
+                        "Windows printer failed while finishing a page.".to_string(),
+                    ));
+                }
+            }
+        }
+
+        if unsafe { EndDoc(pd.h_dc) } <= 0 {
+            return Err(CoreError::Desktop(
+                "Windows printer failed while finalizing the print job.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn percent_encode_mailto_subject(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        for b in input.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+
+    fn share_via_mailto_fallback(path: &Path, subject: &str) -> Result<Option<String>, CoreError> {
+        copy_file_to_clipboard(path)?;
+        let mailto = format!(
+            "mailto:?subject={}",
+            percent_encode_mailto_subject(subject)
+        );
+        let _com_guard = ComStaGuard::init();
+        let verb = to_wide_null(OsStr::new("open"));
+        let target = to_wide_null(OsStr::new(&mailto));
+        // SAFETY: `verb` and `target` are valid null-terminated UTF-16 strings.
         let result = unsafe {
             ShellExecuteW(
                 ptr::null_mut(),
                 verb.as_ptr(),
-                file.as_ptr(),
+                target.as_ptr(),
                 ptr::null(),
                 ptr::null(),
                 SW_SHOWNORMAL,
             )
         };
-
-        // ShellExecuteW returns a value > 32 on success.
         if result <= 32 {
-            let detail = if result == SE_ERR_NOASSOC {
-                "No Windows print handler is registered for .pdf files"
-            } else {
-                "Windows ShellExecuteW print dispatch failed"
-            };
-            return Err(CoreError::Desktop(format!(
-                "{detail} for '{}' (code {result})",
-                path.display()
-            )));
+            return Ok(Some(
+                "Document copied to clipboard — open your mail app and press Ctrl+V to attach"
+                    .to_string(),
+            ));
         }
-        Ok(())
+        Ok(Some(
+            "Document copied — press Ctrl+V in your mail app to attach".to_string(),
+        ))
     }
 
-    pub fn share_via_default_mail(path: &Path, subject: &str) -> Result<(), CoreError> {
+    pub fn share_via_default_mail(path: &Path, subject: &str) -> Result<Option<String>, CoreError> {
         ensure_file_exists(path, "sharing")?;
 
         let _com_guard = ComStaGuard::init();
@@ -225,19 +517,14 @@ mod win {
         let h_mod =
             unsafe { LoadLibraryExW(dll_name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if h_mod.is_null() {
-            return Err(CoreError::Desktop(
-                "Windows MAPI (mapi32.dll) is unavailable. Configure Outlook or a default mail client."
-                    .to_string(),
-            ));
+            return share_via_mailto_fallback(path, subject);
         }
         let _module_guard = ModuleGuard(h_mod);
 
         // SAFETY: `h_mod` is a valid module handle and proc name is null-terminated ASCII.
         let proc = unsafe { GetProcAddress(h_mod, b"MAPISendMailW\0".as_ptr()) };
         if proc.is_null() {
-            return Err(CoreError::Desktop(
-                "Windows MAPI MAPISendMailW is unavailable on this system.".to_string(),
-            ));
+            return share_via_mailto_fallback(path, subject);
         }
         // SAFETY: `MAPISendMailW` matches the documented Win32 Simple MAPI signature.
         let send_mail_w: MapiSendMailWFn = unsafe { transmute(proc) };
@@ -287,12 +574,24 @@ mod win {
         };
 
         if status == SUCCESS_SUCCESS || status == MAPI_USER_ABORT {
-            Ok(())
+            Ok(None)
         } else {
-            Err(CoreError::Desktop(format!(
-                "Could not open default mail client via Windows MAPI (code {status}). Ensure Outlook or a default mail client is configured."
-            )))
+            // New Outlook / modern Windows Mail apps do not implement Simple MAPI (often returning code 2).
+            // Fall back cleanly to clipboard copy + mailto: compose so sharing still works smoothly.
+            share_via_mailto_fallback(path, subject)
         }
+    }
+
+    pub fn reveal_in_explorer(path: &Path) -> Result<(), CoreError> {
+        ensure_file_exists(path, "revealing in Explorer")?;
+        let normalized = normalize_windows_path(path);
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", normalized.display()))
+            .spawn()
+            .map_err(|e| {
+                CoreError::Desktop(format!("Failed to reveal file in Explorer: {e}"))
+            })?;
+        Ok(())
     }
 
     pub fn copy_file_to_clipboard(path: &Path) -> Result<(), CoreError> {
@@ -433,12 +732,12 @@ impl DesktopAdapter for WindowsDesktopAdapter {
     }
 
     #[cfg(windows)]
-    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<(), CoreError> {
+    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError> {
         win::share_via_default_mail(path, subject)
     }
 
     #[cfg(not(windows))]
-    fn share_via_default_mail(&self, path: &Path, _subject: &str) -> Result<(), CoreError> {
+    fn share_via_default_mail(&self, path: &Path, _subject: &str) -> Result<Option<String>, CoreError> {
         Err(CoreError::Desktop(format!(
             "Sharing '{}' via default mail is only supported on Windows",
             path.display()
@@ -467,6 +766,19 @@ impl DesktopAdapter for WindowsDesktopAdapter {
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError> {
         Err(CoreError::Desktop(format!(
             "Opening '{url}' in browser is only supported on Windows"
+        )))
+    }
+
+    #[cfg(windows)]
+    fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
+        win::reveal_in_explorer(path)
+    }
+
+    #[cfg(not(windows))]
+    fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
+        Err(CoreError::Desktop(format!(
+            "Revealing '{}' in Explorer is only supported on Windows",
+            path.display()
         )))
     }
 }

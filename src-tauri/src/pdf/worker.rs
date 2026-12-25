@@ -20,7 +20,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
+pub struct PrintedPdfPage {
+    pub width: u32,
+    pub height: u32,
+    pub bgra_bytes: Vec<u8>,
+}
+
 enum PdfRequest {
+    RenderFilePagesForPrint {
+        path: PathBuf,
+        from_page: usize,
+        to_page: usize,
+        max_width: u32,
+        max_height: u32,
+        reply: mpsc::SyncSender<Result<Vec<PrintedPdfPage>, CoreError>>,
+    },
     Open {
         doc_id: String,
         path: PathBuf,
@@ -562,6 +576,79 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
 
             while let Ok(request) = req_rx.recv() {
                 match request {
+                    PdfRequest::RenderFilePagesForPrint {
+                        path,
+                        from_page,
+                        to_page,
+                        max_width,
+                        max_height,
+                        reply,
+                    } => {
+                        let res = (|| -> Result<Vec<PrintedPdfPage>, CoreError> {
+                            let doc = pdfium
+                                .load_pdf_from_file(&path, None)
+                                .map_err(|e| {
+                                    CoreError::Pdf(format!(
+                                        "Failed to open PDF Document '{}' for printing: {e}",
+                                        path.display()
+                                    ))
+                                })?;
+                            let page_count = doc.pages().len() as usize;
+                            if page_count == 0 {
+                                return Ok(Vec::new());
+                            }
+                            let start = from_page.min(page_count - 1);
+                            let end = to_page.min(page_count - 1);
+                            let mut rendered = Vec::with_capacity(end.saturating_sub(start) + 1);
+                            for idx in start..=end {
+                                let page = doc.pages().get(idx as PdfPageIndex).map_err(|e| {
+                                    CoreError::Pdf(format!(
+                                        "Failed to load page {idx} for printing: {e}"
+                                    ))
+                                })?;
+                                let page_w = page.width().value.max(1.0);
+                                let page_h = page.height().value.max(1.0);
+                                let scale = ((max_width as f32) / page_w)
+                                    .min((max_height as f32) / page_h);
+                                let target_w = ((page_w * scale).round() as u32)
+                                    .clamp(MIN_RENDER_WIDTH_PX, max_width.max(MIN_RENDER_WIDTH_PX));
+                                let render_config = PdfRenderConfig::new()
+                                    .set_target_width(target_w as Pixels)
+                                    .set_maximum_height(max_height.max(MIN_RENDER_WIDTH_PX) as Pixels)
+                                    .set_clear_color(PdfColor::WHITE)
+                                    .clear_before_rendering(true)
+                                    .render_annotations(true)
+                                    .render_form_data(true);
+                                let bitmap =
+                                    page.render_with_config(&render_config).map_err(|e| {
+                                        CoreError::Pdf(format!(
+                                            "Failed to render page {idx} for printing: {e}"
+                                        ))
+                                    })?;
+                                let rgba = bitmap
+                                    .as_image()
+                                    .map_err(|e| {
+                                        CoreError::Pdf(format!(
+                                            "Failed to convert page {idx} print bitmap: {e}"
+                                        ))
+                                    })?
+                                    .to_rgba8();
+                                let width = rgba.width();
+                                let height = rgba.height();
+                                let mut bgra_bytes = rgba.into_raw();
+                                for px in bgra_bytes.chunks_exact_mut(4) {
+                                    px.swap(0, 2);
+                                }
+                                rendered.push(PrintedPdfPage {
+                                    width,
+                                    height,
+                                    bgra_bytes,
+                                });
+                            }
+                            Ok(rendered)
+                        })();
+                        let _ = reply.send(res);
+                    }
                     PdfRequest::Open {
                         doc_id,
                         path,
@@ -992,6 +1079,24 @@ pub(super) fn reload_pdf_from_disk(doc_id: &str) -> Result<PdfDocumentInfo, Core
     let doc_id_owned = doc_id.to_string();
     request_worker(|reply| PdfRequest::ReloadFromDisk {
         doc_id: doc_id_owned,
+        reply,
+    })?
+}
+
+pub(super) fn render_pdf_file_for_print(
+    path: &Path,
+    from_page: usize,
+    to_page: usize,
+    max_width: u32,
+    max_height: u32,
+) -> Result<Vec<PrintedPdfPage>, CoreError> {
+    let path_owned = path.to_path_buf();
+    request_worker(|reply| PdfRequest::RenderFilePagesForPrint {
+        path: path_owned,
+        from_page,
+        to_page,
+        max_width,
+        max_height,
         reply,
     })?
 }

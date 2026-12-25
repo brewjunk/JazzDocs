@@ -184,13 +184,14 @@ describe("Inline Tabs", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    // Open first Document: no tablist, just clean filename
+    // Open first Document: styled tablist appears with 1 tab
     await user.click(screen.getByRole("button", { name: "Open Document" }));
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await waitFor(() => {
       expect(editor.querySelector("h1")).toHaveTextContent("Alpha");
     });
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(screen.getByRole("tablist")).toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
     expect(screen.getByText("alpha.md")).toBeInTheDocument();
 
     // Make alpha.md dirty
@@ -228,13 +229,18 @@ describe("Inline Tabs", () => {
       ).toHaveTextContent("Alpha edited");
     });
 
-    // Closing beta.md hides the tablist and shows only alpha.md filename
+    // Closing beta.md keeps the styled tab bar visible for alpha.md; closing alpha.md hides it
     await user.click(screen.getByRole("button", { name: "Close beta.md" }));
+    await waitFor(() => {
+      expect(screen.getAllByRole("tab")).toHaveLength(1);
+    });
+    expect(screen.getByRole("tab")).toHaveTextContent("alpha.md");
+    expect(fake.unwatchedPaths).toContain("C:/Docs/beta.md");
+
+    await user.click(screen.getByRole("button", { name: "Close alpha.md" }));
     await waitFor(() => {
       expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     });
-    expect(screen.getByText("alpha.md")).toBeInTheDocument();
-    expect(fake.unwatchedPaths).toContain("C:/Docs/beta.md");
   });
 });
 
@@ -307,10 +313,11 @@ describe("New Windows & Session Startup Preference", () => {
     render(App, { props: { ipc: secondRun.ipc } });
 
     await waitFor(() => {
-      expect(screen.getByRole("tablist")).toBeInTheDocument();
+      const tabs = screen.getAllByRole("tab");
+      expect(tabs).toHaveLength(2);
+      expect(tabs[1]).toHaveAttribute("aria-selected", "true");
     });
     const tabs = screen.getAllByRole("tab");
-    expect(tabs).toHaveLength(2);
     expect(tabs[0]).toHaveTextContent("one.md");
     expect(tabs[1]).toHaveTextContent("two.md");
     expect(tabs[1]).toHaveAttribute("aria-selected", "true");
@@ -677,15 +684,12 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     const first = render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    // Verify Auto-Save defaults to OFF in File menu
-    await user.click(screen.getByRole("button", { name: "File" }));
-    const autoSaveItem = screen.getByRole("menuitemcheckbox", {
-      name: /Auto-Save/i,
-    });
-    expect(autoSaveItem).toHaveAttribute("aria-checked", "false");
+    // Verify Auto-Save defaults to OFF in the titlebar toggle (and not in File menu)
+    const autoSaveSwitch = screen.getByRole("switch", { name: /Auto-Save/i });
+    expect(autoSaveSwitch).toHaveAttribute("aria-checked", "false");
 
     // Enable Auto-Save
-    await user.click(autoSaveItem);
+    await user.click(autoSaveSwitch);
     await waitFor(() => {
       expect(fake.autoSaveChanges).toEqual([true]);
     });
@@ -746,10 +750,11 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     first.unmount();
 
     render(App, { props: { ipc: fake.ipc } });
-    await user.click(screen.getByRole("button", { name: "File" }));
-    expect(
-      screen.getByRole("menuitemcheckbox", { name: /Auto-Save/i }),
-    ).toHaveAttribute("aria-checked", "true");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", { name: /Auto-Save/i }),
+      ).toHaveAttribute("aria-checked", "true");
+    });
   });
 
   it("preserves keystrokes typed during an in-flight Markdown Auto-Save and does not clear crash marker when closing a secondary window", async () => {
@@ -1069,5 +1074,67 @@ describe("CLI Launch & Single-Instance Routing", () => {
     await waitFor(() => {
       expect(fake.newWindowCalls).toBe(1);
     });
+  });
+});
+
+describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
+  it("switches open menus on hover, opens Help & About modals, and renders Jazz logo and watermark", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/note.md": "# Hello" },
+      nextOpenPath: "C:/Docs/note.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    expect(screen.getByTestId("titlebar-app-logo")).toHaveAttribute("alt", "JazzDocs");
+    expect(screen.getByTestId("jazz-watermark")).toBeInTheDocument();
+
+    // Open File menu, then hover Edit -> Edit menu opens automatically
+    await user.click(screen.getByRole("button", { name: "File" }));
+    expect(screen.getByRole("menuitem", { name: /New Markdown/i })).toBeInTheDocument();
+    await user.hover(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("menuitem", { name: /Undo/i })).toBeInTheDocument();
+
+    // Hover Help -> open Quick Guide modal
+    await user.hover(screen.getByRole("button", { name: "Help" }));
+    await user.click(screen.getByRole("menuitem", { name: /Quick Guide/i }));
+    expect(screen.getByTestId("help-modal")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByTestId("help-modal")).not.toBeInTheDocument();
+
+    // Open About JazzDocs modal and click Report a Bug
+    await user.click(screen.getByRole("button", { name: "Help" }));
+    await user.click(screen.getByRole("menuitem", { name: /About JazzDocs/i }));
+    const aboutModal = screen.getByTestId("about-modal");
+    expect(aboutModal).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Report a Bug" }));
+    expect(fake.openedExternalUrls).toContain("https://github.com/brewjunk/JazzDocs/issues");
+    await user.click(within(aboutModal).getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("about-modal")).not.toBeInTheDocument();
+
+    // Opening a Markdown document updates the titlebar logo badge to MD
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    expect(screen.getByTestId("titlebar-app-logo")).toHaveAttribute("alt", "JazzDocs Markdown");
+  });
+
+  it("shows a Show in Folder action on the Gmail share toast", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/share.md": "# Share me" },
+      nextOpenPath: "C:/Docs/share.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await user.click(screen.getByRole("menuitem", { name: /Email via Gmail/i }));
+
+    const toast = await screen.findByTestId("share-toast");
+    expect(toast).toHaveTextContent(/Ctrl\+V/i);
+    await user.click(screen.getByRole("button", { name: "Show in Folder" }));
+    expect(fake.revealedPaths).toEqual(["C:/Docs/share.md"]);
   });
 });
