@@ -6,7 +6,7 @@ Judgement-call standards and cross-file invariants enforced during `/code-review
 
 - **Glossary vocabulary**: Use exact `GLOSSARY.md` terms in UI labels, error/toast copy, IPC types, and test names (e.g., **Document** instead of "File", **PDF Overlay** instead of "sidecar").
 - **ADR sync**: When an implementation introduces a new library, persistence path, or architectural constraint that alters an existing decision in `docs/adr/`, update the ADR in the same change.
-- **Keep pure logic out of shell components**: Place non-trivial state transitions, geometry, and serialization in focused modules (`src/lib/*`, `src-tauri/src/*`) rather than growing `src/App.svelte`, `src/components/PdfViewer.svelte`, or `src-tauri/src/pdf.rs`. Extract a dedicated submodule when a new feature adds a distinct responsibility.
+- **Keep pure logic out of shell components**: Place non-trivial state transitions, geometry, and serialization in focused modules (`src/lib/*`, `src-tauri/src/*`) rather than growing `src/App.svelte`, `src/components/PdfViewer.svelte`, or `src-tauri/src/pdf/`. Extract a dedicated submodule when a new feature adds a distinct responsibility.
 
 ## Persistence & Concurrency Invariants (Rust)
 

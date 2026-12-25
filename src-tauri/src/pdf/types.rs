@@ -1,4 +1,4 @@
-﻿use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 pub(super) const MIN_RENDER_WIDTH_PX: u32 = 64;
 pub(super) const MAX_RENDER_WIDTH_PX: u32 = 4096;
 pub(super) const MAX_RENDER_HEIGHT_PX: u32 = 4096;

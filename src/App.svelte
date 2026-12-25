@@ -439,14 +439,7 @@
         return;
       }
       if (result.status === "opened") {
-        const deferredOverlay = tab.session.deferredRecoveryOverlay;
-        tab.session.resetFromDocumentInfo(result.document);
-        tab.session.pageManagerOpen = false;
-        tab.session.annotationStripOpen = false;
-        tab.session.deferredRecoveryOverlay = null;
-        if (deferredOverlay) {
-          await tab.session.applyRecoveredOverlay(deferredOverlay);
-        }
+        await tab.session.unlockWithDocument(result.document);
         await refreshRecent();
       } else {
         tab.session.markIncorrectPassword();
@@ -724,8 +717,7 @@
     for (const tab of openTabs) {
       if (tab.kind !== "pdf") continue;
       if (!pathsEqual(tab.session.path, change.path)) continue;
-      tab.session.hasOverlay = true;
-      tab.session.overlayHashMismatch = true;
+      tab.session.markExternalChange();
     }
   }
 
@@ -784,19 +776,12 @@
           hasUnsavedChanges: true,
         };
       }
-      const pendingOverlay = s.buildOverlayData();
-      if (s.pagesDirty) {
-        pendingOverlay.pageSpecs = s.pageSpecs.map((spec) => ({
-          source: { ...spec.source },
-          rotationDelta: spec.rotationDelta,
-        }));
-      }
       return {
         kind: "pdf",
         tabId: tab.id,
         path: s.path,
         title: s.title,
-        pendingOverlay,
+        pendingOverlay: s.buildRecoveryOverlay(),
         hasUnsavedChanges: s.isDirty,
       };
     });

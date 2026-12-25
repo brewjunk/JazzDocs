@@ -1,4 +1,4 @@
-﻿mod common;
+mod common;
 
 use common::pdf_fixtures::{
     write_test_pdf, write_test_pdf_with_acroform, write_test_pdf_with_outlines,

@@ -112,4 +112,20 @@ describe("PdfDocumentSession (direct seam tests)", () => {
     expect(fake.embeddedPdfDocuments).toHaveLength(0);
     expect(errors.at(-1)).toBe(PDF_HASH_MISMATCH_GUARD_MESSAGE);
   });
+
+  it("emits pageSpecs and persists deletion when deleting the trailing page", async () => {
+    const { fake, session } = await openSampleSession();
+
+    // Delete the last page (index 2 of 3): remaining specs are [original(0), original(1)]
+    await session.deletePages([2]);
+    expect(session.pages).toHaveLength(2);
+    expect(session.buildOverlayData().pageSpecs).toHaveLength(2);
+
+    await session.save();
+    expect(fake.embeddedPdfDocuments).toHaveLength(1);
+    expect(fake.embeddedPdfDocuments[0].data.pageSpecs).toHaveLength(2);
+    expect(fake.embeddedPdfDocuments[0].pages).toHaveLength(2);
+    expect(session.pages).toHaveLength(2);
+    expect(session.isDirty).toBe(false);
+  });
 });

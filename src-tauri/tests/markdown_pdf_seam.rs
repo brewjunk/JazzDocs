@@ -1,4 +1,4 @@
-﻿use image::{ImageBuffer, Rgba, RgbaImage};
+use image::{ImageBuffer, Rgba, RgbaImage};
 use jazzdocs_lib::core::{AppCore, CoreError, OpenPdfResponse, PdfDocumentInfo, Theme};
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::fs;

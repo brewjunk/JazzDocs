@@ -853,6 +853,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       const cloned = cloneOverlayData(data);
       if (cloned.pageSpecs && cloned.pageSpecs.length > 0) {
         await controller.ipc.applyPdfPagePlan(docId, cloned.pageSpecs);
+      } else {
+        // Mirror Rust worker.rs: when pageSpecs is null, embed starts from the on-disk base pages.
+        entry.livePages = cloneFakePages(entry.basePages);
       }
       for (const edit of cloned.textEdits) {
         const page = entry.livePages[edit.pageIndex];

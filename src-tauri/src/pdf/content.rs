@@ -1,4 +1,4 @@
-﻿use super::annotations::{
+use super::annotations::{
     format_hex_color, normalize_pdf_rect, page_box_points, resolve_lopdf_array, resolve_lopdf_dict,
 };
 use super::bookmarks::{encode_pdf_string, save_lopdf_atomically};

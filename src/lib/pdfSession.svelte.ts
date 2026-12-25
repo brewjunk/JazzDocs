@@ -93,6 +93,8 @@ export class PdfDocumentSession {
   private readonly onError?: (message: string | null) => void;
   private readonly editHistory = new PdfEditHistory();
   private disposed = false;
+  /** On-disk page count of the source PDF (-1 when opened with an active page-plan overlay). */
+  private basePageCount = 0;
 
   docId = $state<string | null>(null);
   path = $state("");
@@ -220,6 +222,8 @@ export class PdfDocumentSession {
     this.docId = doc.docId;
     this.title = doc.title;
     this.pages = doc.pages;
+    this.basePageCount =
+      overlay?.pageSpecs && overlay.pageSpecs.length > 0 ? -1 : doc.pages.length;
     this.pageSpecs = pageSpecs;
     this.savedPageSpecs = clonePageSpecs(pageSpecs);
     this.pagesVersion += 1;
@@ -255,14 +259,32 @@ export class PdfDocumentSession {
     this.applyOpenedDocument(doc, true);
   }
 
+  markExternalChange(): void {
+    this.hasOverlay = true;
+    this.overlayHashMismatch = true;
+  }
+
+  async unlockWithDocument(doc: PdfDocumentInfo): Promise<void> {
+    const deferredOverlay = this.deferredRecoveryOverlay;
+    this.resetFromDocumentInfo(doc);
+    this.pageManagerOpen = false;
+    this.annotationStripOpen = false;
+    this.deferredRecoveryOverlay = null;
+    if (deferredOverlay) {
+      await this.applyRecoveredOverlay(deferredOverlay);
+    }
+  }
+
   markIncorrectPassword(): void {
     this.incorrectPassword = true;
     this.passwordAttemptSeq += 1;
   }
 
   buildOverlayData(): PdfOverlayData {
-    const identitySpecs = createInitialPageSpecs(this.pages.length);
-    const hasPageChanges = !pageSpecsEqual(this.pageSpecs, identitySpecs);
+    const hasPageChanges =
+      this.basePageCount < 0 ||
+      this.pageSpecs.length !== this.basePageCount ||
+      !pageSpecsEqual(this.pageSpecs, createInitialPageSpecs(this.basePageCount));
     return {
       overlayMode: this.overlayMode,
       bookmarks: cloneBookmarkTree(this.bookmarks),
@@ -272,6 +294,14 @@ export class PdfDocumentSession {
       images: cloneImagePlacements(this.images),
       formFields: cloneFormFields(this.formFields),
     };
+  }
+
+  buildRecoveryOverlay(): PdfOverlayData {
+    const pendingOverlay = this.buildOverlayData();
+    if (this.pagesDirty) {
+      pendingOverlay.pageSpecs = clonePageSpecs(this.pageSpecs);
+    }
+    return pendingOverlay;
   }
 
   setBookmarks(next: PdfBookmarkItem[]): void {

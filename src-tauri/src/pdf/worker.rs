@@ -1,4 +1,4 @@
-﻿use super::annotations::{
+use super::annotations::{
     embed_annotations_in_pdf, normalize_pdf_rect, page_box_points, read_annotations,
     read_page_text_spans,
 };
@@ -353,7 +353,7 @@ fn search_document_text(
 }
 
 
-fn write_embedded_overlay_to_temp_file(
+fn write_embedded_document_to_temp_file(
     source_path: &Path,
     password: Option<&str>,
     pdfium: &Pdfium,
@@ -424,7 +424,7 @@ fn save_embedded_copy(
 ) -> Result<(), CoreError> {
     let tmp_path = temp_atomic_pdf_path(output_path);
     if let Err(err) =
-        write_embedded_overlay_to_temp_file(source_path, password, pdfium, data, &tmp_path)
+        write_embedded_document_to_temp_file(source_path, password, pdfium, data, &tmp_path)
     {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
@@ -464,7 +464,7 @@ fn read_document_info(
     })
 }
 
-fn embed_overlay_and_reload<'a>(
+fn embed_document_and_reload<'a>(
     open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
     pdfium: &'a Pdfium,
     doc_id: String,
@@ -487,7 +487,7 @@ fn embed_overlay_and_reload<'a>(
     let tmp_path = temp_atomic_pdf_path(&path);
 
     if let Err(err) =
-        write_embedded_overlay_to_temp_file(&path, password.as_deref(), pdfium, data, &tmp_path)
+        write_embedded_document_to_temp_file(&path, password.as_deref(), pdfium, data, &tmp_path)
     {
         let _ = std::fs::remove_file(&tmp_path);
         open_docs.insert(doc_id, entry);
@@ -507,7 +507,7 @@ fn embed_overlay_and_reload<'a>(
         path,
         password,
         &tmp_path,
-        "Embedded PDF Overlay",
+        "Embedded PDF Document",
         |reloaded, reloaded_path| read_document_info(doc_id_for_info, reloaded_path, reloaded),
     )
 }
@@ -755,7 +755,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         data,
                         reply,
                     } => {
-                        let res = embed_overlay_and_reload(&mut open_docs, &pdfium, doc_id, &data);
+                        let res = embed_document_and_reload(&mut open_docs, &pdfium, doc_id, &data);
                         let _ = reply.send(res);
                     }
                     PdfRequest::SaveCopy {

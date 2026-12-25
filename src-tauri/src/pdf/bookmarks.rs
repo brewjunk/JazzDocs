@@ -1,4 +1,4 @@
-﻿use super::types::*;
+use super::types::*;
 use super::worker::temp_atomic_pdf_path;
 use crate::core::CoreError;
 use pdfium_render::prelude::*;

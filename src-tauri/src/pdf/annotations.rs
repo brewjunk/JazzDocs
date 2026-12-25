@@ -1,4 +1,4 @@
-﻿use super::bookmarks::{encode_pdf_string, save_lopdf_atomically};
+use super::bookmarks::{encode_pdf_string, save_lopdf_atomically};
 use super::types::*;
 use crate::core::CoreError;
 use pdfium_render::prelude::*;
