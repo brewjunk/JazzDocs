@@ -1,0 +1,82 @@
+function escapePdfText(text: string): string {
+  return text.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
+}
+
+/**
+ * Generates a real, standards-compliant multi-page PDF 1.4 document with
+ * selectable Helvetica text so real PDFium renders pages and extracts text spans.
+ */
+export function buildSamplePdfBytes(pages: string[][]): Buffer {
+  const objects: string[] = [];
+
+  // Object 1: Catalog
+  objects.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+  // Object 2: Pages (placeholder, filled once page object IDs are known)
+  objects.push("");
+
+  // Object 3: Helvetica font
+  objects.push(
+    "3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+  );
+
+  const pageObjectIds: number[] = [];
+  let nextObjId = 4;
+
+  for (const lines of pages) {
+    const pageObjId = nextObjId++;
+    const contentObjId = nextObjId++;
+    pageObjectIds.push(pageObjId);
+
+    const streamLines: string[] = ["BT", "/F1 18 Tf"];
+    let y = 720;
+    for (const line of lines) {
+      streamLines.push(`1 0 0 1 72 ${y} Tm (${escapePdfText(line)}) Tj`);
+      y -= 32;
+    }
+    streamLines.push("ET");
+    const stream = `${streamLines.join("\n")}\n`;
+    const streamByteLen = Buffer.byteLength(stream, "utf8");
+
+    objects.push(
+      `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj\n`,
+    );
+    objects.push(
+      `${contentObjId} 0 obj\n<< /Length ${streamByteLen} >>\nstream\n${stream}endstream\nendobj\n`,
+    );
+  }
+
+  const kids = pageObjectIds.map((id) => `${id} 0 R`).join(" ");
+  objects[1] = `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageObjectIds.length} >>\nendobj\n`;
+
+  const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n", "ascii")];
+  const offsets: number[] = [0];
+  let currentOffset = chunks[0].length;
+
+  for (const obj of objects) {
+    offsets.push(currentOffset);
+    const buf = Buffer.from(obj, "utf8");
+    chunks.push(buf);
+    currentOffset += buf.length;
+  }
+
+  const xrefOffset = currentOffset;
+  const xrefLines: string[] = [
+    "xref",
+    `0 ${objects.length + 1}`,
+    "0000000000 65535 f ",
+  ];
+  for (let i = 1; i < offsets.length; i++) {
+    xrefLines.push(`${String(offsets[i]).padStart(10, "0")} 00000 n `);
+  }
+  xrefLines.push(
+    "trailer",
+    `<< /Size ${objects.length + 1} /Root 1 0 R >>`,
+    "startxref",
+    String(xrefOffset),
+    "%%EOF\n",
+  );
+  chunks.push(Buffer.from(xrefLines.join("\n"), "ascii"));
+
+  return Buffer.concat(chunks);
+}

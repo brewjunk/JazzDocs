@@ -32,6 +32,25 @@ import type {
   Theme,
 } from "./ipc";
 
+interface E2eDialogQueue {
+  openDocument?: Array<string | null>;
+  saveMarkdown?: Array<string | null>;
+  savePdf?: Array<string | null>;
+}
+
+function takeE2eDialogResponse(
+  key: keyof E2eDialogQueue,
+): { handled: true; value: string | null } | { handled: false } {
+  const queue = (
+    globalThis as { __JAZZDOCS_E2E_DIALOG_QUEUE__?: E2eDialogQueue }
+  ).__JAZZDOCS_E2E_DIALOG_QUEUE__;
+  const entries = queue?.[key];
+  if (!entries || entries.length === 0) {
+    return { handled: false };
+  }
+  return { handled: true, value: entries.shift() ?? null };
+}
+
 export function createTauriIpc(): JazzDocsIpc {
   return {
     getPreferences() {
@@ -229,6 +248,8 @@ export function createTauriIpc(): JazzDocsIpc {
       return invoke<ShareDocumentResponse>("share_document", { request });
     },
     async pickOpenDocumentPath() {
+      const e2e = takeE2eDialogResponse("openDocument");
+      if (e2e.handled) return e2e.value;
       const selected = await open({
         multiple: false,
         directory: false,
@@ -259,6 +280,8 @@ export function createTauriIpc(): JazzDocsIpc {
       return typeof selected === "string" ? selected : null;
     },
     async pickSaveMarkdownPath(defaultFileName: string) {
+      const e2e = takeE2eDialogResponse("saveMarkdown");
+      if (e2e.handled) return e2e.value;
       const selected = await save({
         defaultPath: defaultFileName,
         filters: [{ name: "Markdown Document", extensions: ["md"] }],
@@ -266,6 +289,8 @@ export function createTauriIpc(): JazzDocsIpc {
       return typeof selected === "string" ? selected : null;
     },
     async pickSavePdfPath(defaultFileName: string) {
+      const e2e = takeE2eDialogResponse("savePdf");
+      if (e2e.handled) return e2e.value;
       const selected = await save({
         defaultPath: defaultFileName,
         filters: [{ name: "PDF Document", extensions: ["pdf"] }],

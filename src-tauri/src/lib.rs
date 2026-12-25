@@ -534,10 +534,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             app.manage(Arc::clone(&launch_router));
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let app_data_dir = match std::env::var_os("JAZZDOCS_APP_DATA_DIR") {
+                Some(override_dir) if !override_dir.is_empty() => PathBuf::from(override_dir),
+                _ => app
+                    .path()
+                    .app_data_dir()
+                    .map_err(|e| std::io::Error::other(e.to_string()))?,
+            };
             let core = Arc::new(AppCore::new(app_data_dir)?);
             app.manage(Arc::clone(&core));
 

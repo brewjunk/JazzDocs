@@ -1,0 +1,372 @@
+interface CdpTargetInfo {
+  id: string;
+  type: string;
+  title: string;
+  url: string;
+  webSocketDebuggerUrl?: string;
+}
+
+interface CdpResponse {
+  id?: number;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string };
+}
+
+interface PendingCommand {
+  resolve: (value: Record<string, unknown>) => void;
+  reject: (err: Error) => void;
+}
+
+export interface WaitOptions {
+  timeoutMs?: number;
+  intervalMs?: number;
+  description?: string;
+}
+
+export interface ShortcutOptions {
+  ctrl?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+}
+
+const SPECIAL_KEY_MAP: Record<string, { key: string; code: string; vk: number }> = {
+  Enter: { key: "Enter", code: "Enter", vk: 13 },
+  Escape: { key: "Escape", code: "Escape", vk: 27 },
+  Tab: { key: "Tab", code: "Tab", vk: 9 },
+  Backspace: { key: "Backspace", code: "Backspace", vk: 8 },
+  "\\": { key: "\\", code: "Backslash", vk: 220 },
+  "0": { key: "0", code: "Digit0", vk: 48 },
+};
+
+function resolveKeyDescriptor(rawKey: string): {
+  key: string;
+  code: string;
+  vk: number;
+} {
+  if (SPECIAL_KEY_MAP[rawKey]) {
+    return SPECIAL_KEY_MAP[rawKey];
+  }
+  if (rawKey.length === 1 && /^[a-zA-Z]$/.test(rawKey)) {
+    const upper = rawKey.toUpperCase();
+    return {
+      key: rawKey,
+      code: `Key${upper}`,
+      vk: upper.charCodeAt(0),
+    };
+  }
+  return {
+    key: rawKey,
+    code: rawKey,
+    vk: rawKey.charCodeAt(0),
+  };
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export class CdpClient {
+  private readonly ws: WebSocket;
+  private nextId = 1;
+  private readonly pending = new Map<number, PendingCommand>();
+  private closed = false;
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.addEventListener("message", (event) => {
+      const raw = typeof event.data === "string" ? event.data : String(event.data);
+      let msg: CdpResponse;
+      try {
+        msg = JSON.parse(raw) as CdpResponse;
+      } catch {
+        return;
+      }
+      if (typeof msg.id !== "number") return;
+      const entry = this.pending.get(msg.id);
+      if (!entry) return;
+      this.pending.delete(msg.id);
+      if (msg.error) {
+        entry.reject(new Error(`CDP error (${msg.error.code}): ${msg.error.message}`));
+      } else {
+        entry.resolve(msg.result ?? {});
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      this.closed = true;
+      for (const [, entry] of this.pending) {
+        entry.reject(new Error("CDP WebSocket closed before command completed"));
+      }
+      this.pending.clear();
+    });
+  }
+
+  static async connect(port: number, timeoutMs = 20_000): Promise<CdpClient> {
+    const deadline = Date.now() + timeoutMs;
+    let lastError = "no target found";
+
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/json`);
+        if (res.ok) {
+          const targets = (await res.json()) as CdpTargetInfo[];
+          const page = targets.find(
+            (t) =>
+              t.type === "page" &&
+              typeof t.webSocketDebuggerUrl === "string" &&
+              t.webSocketDebuggerUrl.length > 0 &&
+              !t.url.startsWith("devtools://"),
+          );
+          if (page?.webSocketDebuggerUrl) {
+            const ws = await new Promise<WebSocket>((resolve, reject) => {
+              const socket = new WebSocket(page.webSocketDebuggerUrl!);
+              const onOpen = () => {
+                socket.removeEventListener("error", onErr);
+                resolve(socket);
+              };
+              const onErr = () => {
+                socket.removeEventListener("open", onOpen);
+                reject(new Error("Failed to open CDP WebSocket"));
+              };
+              socket.addEventListener("open", onOpen, { once: true });
+              socket.addEventListener("error", onErr, { once: true });
+            });
+            const client = new CdpClient(ws);
+            await client.send("Runtime.enable");
+            await client.send("Page.enable");
+            return client;
+          }
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+      await sleep(150);
+    }
+
+    throw new Error(
+      `Timed out after ${timeoutMs}ms connecting to WebView2 CDP on port ${port}: ${lastError}`,
+    );
+  }
+
+  send(
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    if (this.closed) {
+      return Promise.reject(new Error(`CDP client is closed (calling ${method})`));
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate<T>(expression: string): Promise<T> {
+    const response = await this.send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    const exceptionDetails = response.exceptionDetails as
+      | { text?: string; exception?: { description?: string } }
+      | undefined;
+    if (exceptionDetails) {
+      const detail =
+        exceptionDetails.exception?.description ??
+        exceptionDetails.text ??
+        "Runtime evaluation failed";
+      throw new Error(`Page evaluation error: ${detail}`);
+    }
+    const result = response.result as { value?: T } | undefined;
+    return result?.value as T;
+  }
+
+  async waitFor<T>(
+    expression: string,
+    options: WaitOptions = {},
+  ): Promise<NonNullable<T>> {
+    const timeoutMs = options.timeoutMs ?? 15_000;
+    const intervalMs = options.intervalMs ?? 100;
+    const deadline = Date.now() + timeoutMs;
+    let lastErr: unknown = null;
+
+    while (Date.now() < deadline) {
+      try {
+        const value = await this.evaluate<T>(expression);
+        if (value !== null && value !== undefined && value !== false) {
+          return value as NonNullable<T>;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+      await sleep(intervalMs);
+    }
+
+    const desc = options.description ?? expression.slice(0, 120);
+    const errSuffix = lastErr ? ` (last error: ${String(lastErr)})` : "";
+    throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${desc}${errSuffix}`);
+  }
+
+  async clickPoint(x: number, y: number): Promise<void> {
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x,
+      y,
+      button: "none",
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button: "left",
+      clickCount: 1,
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button: "left",
+      clickCount: 1,
+    });
+  }
+
+  async clickSelector(selector: string, options: WaitOptions = {}): Promise<void> {
+    const rect = await this.waitFor<{ x: number; y: number } | null>(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return null;
+        el.scrollIntoView({ block: "center", inline: "center" });
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return null;
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`,
+      { ...options, description: options.description ?? `clickable ${selector}` },
+    );
+    await this.clickPoint(rect.x, rect.y);
+  }
+
+  async clickButton(
+    label: string,
+    options: WaitOptions & { role?: string; exact?: boolean } = {},
+  ): Promise<void> {
+    const role = options.role ?? null;
+    const exact = options.exact ?? false;
+    const rect = await this.waitFor<{ x: number; y: number } | null>(
+      `(() => {
+        const selector = ${JSON.stringify(
+          role ? `[role="${role}"]` : "button, [role='menuitem'], [role='menuitemcheckbox']",
+        )};
+        const target = ${JSON.stringify(label)};
+        const exact = ${JSON.stringify(exact)};
+        const nodes = Array.from(document.querySelectorAll(selector));
+        for (const el of nodes) {
+          if (el.hasAttribute("disabled")) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          const aria = (el.getAttribute("aria-label") ?? "").trim();
+          const text = (el.textContent ?? "").replace(/\\s+/g, " ").trim();
+          const matched = exact
+            ? aria === target || text === target
+            : aria === target || text === target || text.startsWith(target) || aria.includes(target);
+          if (matched) {
+            el.scrollIntoView({ block: "center", inline: "center" });
+            const r2 = el.getBoundingClientRect();
+            return { x: r2.left + r2.width / 2, y: r2.top + r2.height / 2 };
+          }
+        }
+        return null;
+      })()`,
+      { ...options, description: options.description ?? `button "${label}"` },
+    );
+    await this.clickPoint(rect.x, rect.y);
+  }
+
+  async typeText(text: string): Promise<void> {
+    await this.send("Input.insertText", { text });
+  }
+
+  async pressShortcut(rawKey: string, opts: ShortcutOptions = {}): Promise<void> {
+    const modifiers =
+      (opts.alt ? 1 : 0) | (opts.ctrl ? 2 : 0) | (opts.shift ? 8 : 0);
+    const desc = resolveKeyDescriptor(rawKey);
+    await this.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      modifiers,
+      key: desc.key,
+      code: desc.code,
+      windowsVirtualKeyCode: desc.vk,
+      nativeVirtualKeyCode: desc.vk,
+    });
+    await this.send("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      modifiers,
+      key: desc.key,
+      code: desc.code,
+      windowsVirtualKeyCode: desc.vk,
+      nativeVirtualKeyCode: desc.vk,
+    });
+  }
+
+  async ctrlWheel(x: number, y: number, deltaY: number): Promise<void> {
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x,
+      y,
+      modifiers: 2,
+      deltaX: 0,
+      deltaY,
+    });
+  }
+
+  async dragMouse(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    steps = 8,
+  ): Promise<void> {
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: fromX,
+      y: fromY,
+      button: "none",
+    });
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: fromX,
+      y: fromY,
+      button: "left",
+      clickCount: 1,
+    });
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      await this.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: fromX + (toX - fromX) * t,
+        y: fromY + (toY - fromY) * t,
+        button: "left",
+        buttons: 1,
+      });
+      await sleep(15);
+    }
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: toX,
+      y: toY,
+      button: "left",
+      clickCount: 1,
+    });
+  }
+
+  close(): void {
+    if (!this.closed) {
+      this.closed = true;
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore close errors during teardown.
+      }
+    }
+  }
+}
