@@ -646,6 +646,9 @@
         tab.formFields,
         mutation.oldToNewIndex,
       );
+      if (remappedTextEdits.length > 0) {
+        await ipc.applyPdfTextEdits(tab.docId, remappedTextEdits);
+      }
       if (
         !textEditsEqual(tab.textEdits, remappedTextEdits) ||
         !imagePlacementsEqual(tab.images, remappedImages) ||
@@ -805,9 +808,12 @@
       }
       if (shouldSaveContentEdits) {
         const hadObjectEdits = tab.textEdits.length > 0 || tab.images.length > 0;
+        // If savePdfPages already saved entry.doc (which includes applied textEdits),
+        // avoid double-applying textEdits on the newly saved file.
+        const textEditsToPersist = shouldSavePages ? [] : tab.textEdits;
         const savedFormFields = await ipc.savePdfContentEdits(
           tab.docId,
-          tab.textEdits,
+          textEditsToPersist,
           tab.images,
           tab.formFields,
         );
@@ -873,7 +879,7 @@
       return;
     }
     if (activePdfTab && !activePdfTab.locked && activePdfTab.docId) {
-      pdfViewerRef?.commitPendingEdits();
+      await pdfViewerRef?.commitPendingEdits();
       await savePdfTab(activePdfTab);
     }
   }
@@ -1062,7 +1068,7 @@
   async function applyPdfHistoryStep(direction: "undo" | "redo") {
     const tab = activePdfTab;
     if (!tab || tab.locked || !tab.docId || tab.pageOperationBusy) return;
-    pdfViewerRef?.commitPendingEdits();
+    await pdfViewerRef?.commitPendingEdits();
     const currentSnapshot = snapshotPdfTab(tab);
     const next =
       direction === "undo"
@@ -1466,6 +1472,9 @@
         onTextEditsChange={(next) => handlePdfTextEditsChange(activePdfTab, next)}
         onImagesChange={(next) => handlePdfImagesChange(activePdfTab, next)}
         onFormFieldsChange={(next) => handlePdfFormFieldsChange(activePdfTab, next)}
+        onError={(msg) => {
+          errorMessage = msg;
+        }}
         onRotatePages={(selected, delta) =>
           handleRotatePdfPages(activePdfTab, selected, delta)
         }

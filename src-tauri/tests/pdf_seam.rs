@@ -1205,6 +1205,16 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
     assert!(live_text.contains("Updated Standard Heading"));
     assert!(live_text.contains("Updated With Fallback Font"));
 
+    // Re-reading text blocks after subsetted replacement must preserve base object_index values
+    let blocks_after_edit = core
+        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .expect("re-read text blocks after edit");
+    let sub_after_edit = blocks_after_edit
+        .iter()
+        .find(|b| b.object_index == sub_block.object_index)
+        .expect("subset block keeps stable object_index");
+    assert_eq!(sub_after_edit.text, "Updated With Fallback Font");
+
     // Undo back to empty edits restores the original base text cleanly
     core.apply_pdf_text_edits(&doc.doc_id, &[])
         .expect("undo live text edits");

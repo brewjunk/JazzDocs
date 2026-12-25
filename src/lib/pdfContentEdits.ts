@@ -188,8 +188,10 @@ export function remapFormFieldsForPageChange(
   for (const field of fields) {
     const mapped = oldToNewIndex.get(field.pageIndex);
     if (mapped === undefined) continue;
+    const updatedId = field.id.replace(/^form-p\d+-/, `form-p${mapped}-`);
     result.push({
       ...field,
+      id: updatedId,
       pageIndex: mapped,
       rect: { ...field.rect },
       options: [...field.options],

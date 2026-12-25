@@ -1492,10 +1492,7 @@ fn apply_page_plan_to_entry<'a>(
     let dimensions = read_page_dimensions(&new_doc)?;
     entry.doc = new_doc;
     entry.page_specs = Some(specs.to_vec());
-    if !entry.text_edits.is_empty() {
-        let pending = entry.text_edits.clone();
-        apply_text_edits_to_doc(&mut entry.doc, &pending)?;
-    }
+    entry.text_edits.clear();
     Ok(dimensions)
 }
 
@@ -1668,9 +1665,28 @@ fn matching_builtin_font(font: &PdfFont<'_>) -> (PdfFontBuiltin, &'static str) {
     }
 }
 
+fn resolved_text_font_size(text_obj: &PdfPageTextObject<'_>) -> f32 {
+    let scaled_sz = text_obj.scaled_font_size().value;
+    if scaled_sz.is_finite() && scaled_sz > 0.5 {
+        scaled_sz
+    } else {
+        let unscaled = text_obj.unscaled_font_size().value;
+        if unscaled.is_finite() && unscaled > 0.5 {
+            unscaled
+        } else {
+            12.0
+        }
+    }
+}
+
+fn form_field_id(page_index: usize, annot_idx: usize) -> String {
+    format!("form-p{page_index}-{annot_idx}")
+}
+
 fn read_page_text_blocks(
     doc: &PdfDocument<'_>,
     page_index: usize,
+    active_edits: &[PdfTextEdit],
 ) -> Result<Vec<PdfTextBlock>, CoreError> {
     let page_count = doc.pages().len() as usize;
     if page_index >= page_count {
@@ -1687,6 +1703,12 @@ fn read_page_text_blocks(
         return Ok(Vec::new());
     }
 
+    let edit_map: HashMap<usize, &str> = active_edits
+        .iter()
+        .filter(|e| e.page_index == page_index)
+        .map(|e| (e.object_index, e.text.as_str()))
+        .collect();
+
     let mut blocks = Vec::new();
     for (object_index, obj) in page.objects().iter().enumerate() {
         let Some(text_obj) = obj.as_text_object() else {
@@ -1695,10 +1717,14 @@ fn read_page_text_blocks(
         if !text_obj.is_visible() {
             continue;
         }
-        let text = text_obj.text();
-        if text.trim().is_empty() {
+        let orig_text = text_obj.text();
+        if orig_text.trim().is_empty() {
             continue;
         }
+        let text = edit_map
+            .get(&object_index)
+            .map(|s| (*s).to_string())
+            .unwrap_or(orig_text);
         let Ok(quad) = text_obj.bounds() else {
             continue;
         };
@@ -1709,17 +1735,7 @@ fn read_page_text_blocks(
         let font_name = font.name();
         let is_subset = is_subset_or_non_builtin(&font);
         let (_, fallback_name) = matching_builtin_font(&font);
-        let scaled_sz = text_obj.scaled_font_size().value;
-        let font_size_pt = if scaled_sz.is_finite() && scaled_sz > 0.5 {
-            scaled_sz
-        } else {
-            let unscaled = text_obj.unscaled_font_size().value;
-            if unscaled.is_finite() && unscaled > 0.5 {
-                unscaled
-            } else {
-                12.0
-            }
-        };
+        let font_size_pt = resolved_text_font_size(text_obj);
         let color = text_obj
             .fill_color()
             .map(format_hex_color)
@@ -1805,12 +1821,7 @@ fn apply_text_edits_to_doc(
                 let font = text_obj.font();
                 let needs_fallback = is_subset_or_non_builtin(&font);
                 let (fallback_builtin, _) = matching_builtin_font(&font);
-                let scaled_sz = text_obj.scaled_font_size().value;
-                let font_size_val = if scaled_sz.is_finite() && scaled_sz > 0.5 {
-                    scaled_sz
-                } else {
-                    12.0
-                };
+                let font_size_val = resolved_text_font_size(text_obj);
                 let fill_color = text_obj.fill_color().unwrap_or(PdfColor::BLACK);
 
                 replacements.push(ResolvedTextReplacement {
@@ -2148,7 +2159,7 @@ fn read_form_fields(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfFormFieldInfo>
             let extra = widget_extras
                 .remove(&(page_index, annot_idx))
                 .unwrap_or_default();
-            let id = format!("form-p{page_index}-{annot_idx}");
+            let id = form_field_id(page_index, annot_idx);
             let name = form_field.name().unwrap_or_else(|| id.clone());
             let read_only = form_field.is_read_only();
 
@@ -2295,6 +2306,21 @@ fn embed_form_fields_in_pdf(
         .iter()
         .map(|f| (f.id.as_str(), f))
         .collect();
+    // Track which radio groups have any checked option so all-unchecked groups reset /V to /Off
+    let mut radio_group_selected: HashMap<&str, Option<&str>> = HashMap::new();
+    for f in form_fields {
+        if f.kind == PdfFormFieldKind::Radio {
+            let entry = radio_group_selected.entry(f.name.as_str()).or_insert(None);
+            if f.checked {
+                let on_name = if f.export_value.is_empty() {
+                    "Yes"
+                } else {
+                    f.export_value.as_str()
+                };
+                *entry = Some(on_name);
+            }
+        }
+    }
 
     // Ensure /AcroForm has /NeedAppearances true so viewers regenerate text/select appearances
     if let Ok(catalog_id) = doc
@@ -2347,8 +2373,32 @@ fn embed_form_fields_in_pdf(
         };
 
         for (annot_idx, widget_id) in annot_refs {
-            let id = format!("form-p{page_index}-{annot_idx}");
-            let Some(&field) = by_id.get(id.as_str()) else {
+            let id = form_field_id(page_index, annot_idx);
+            let matched_field = by_id.get(id.as_str()).copied().or_else(|| {
+                // Fallback match by (page_index, /T name, /AP /N export_value) in case annot_idx shifted
+                let dict = doc.get_object(widget_id).ok()?.as_dict().ok()?;
+                let field_name = resolve_lopdf_inherited(&doc, dict, b"T")
+                    .and_then(decode_lopdf_string)?;
+                let mut export_name = None;
+                if let Some(ap_dict) = dict.get(b"AP").ok().and_then(|o| resolve_lopdf_dict(&doc, o)) {
+                    if let Some(n_dict) = ap_dict.get(b"N").ok().and_then(|o| resolve_lopdf_dict(&doc, o)) {
+                        for (k, _) in n_dict.iter() {
+                            let s = String::from_utf8_lossy(k).to_string();
+                            if s != "Off" {
+                                export_name = Some(s);
+                                break;
+                            }
+                        }
+                    }
+                }
+                form_fields.iter().find(|f| {
+                    f.page_index == page_index
+                        && f.name == field_name
+                        && (f.kind != PdfFormFieldKind::Radio
+                            || export_name.as_deref() == Some(f.export_value.as_str()))
+                })
+            });
+            let Some(field) = matched_field else {
                 continue;
             };
 
@@ -2412,23 +2462,27 @@ fn embed_form_fields_in_pdf(
                     };
                     let state_name = if field.checked { on_name } else { "Off" };
                     let state_obj = lopdf::Object::Name(state_name.as_bytes().to_vec());
+                    let group_v = radio_group_selected
+                        .get(field.name.as_str())
+                        .copied()
+                        .flatten()
+                        .unwrap_or("Off");
+                    let group_v_obj = lopdf::Object::Name(group_v.as_bytes().to_vec());
                     if let Ok(widget_dict) = doc
                         .get_object_mut(widget_id)
                         .and_then(lopdf::Object::as_dict_mut)
                     {
-                        widget_dict.set("AS", state_obj.clone());
-                        if parent_id.is_none() && field.checked {
-                            widget_dict.set("V", state_obj.clone());
+                        widget_dict.set("AS", state_obj);
+                        if parent_id.is_none() {
+                            widget_dict.set("V", group_v_obj.clone());
                         }
                     }
-                    if field.checked {
-                        if let Some(pid) = parent_id {
-                            if let Ok(pdict) = doc
-                                .get_object_mut(pid)
-                                .and_then(lopdf::Object::as_dict_mut)
-                            {
-                                pdict.set("V", state_obj);
-                            }
+                    if let Some(pid) = parent_id {
+                        if let Ok(pdict) = doc
+                            .get_object_mut(pid)
+                            .and_then(lopdf::Object::as_dict_mut)
+                        {
+                            pdict.set("V", group_v_obj);
                         }
                     }
                 }
@@ -2469,9 +2523,22 @@ fn apply_text_edits_to_entry<'a>(
     text_edits: &[PdfTextEdit],
 ) -> Result<(), CoreError> {
     if let Some(specs) = entry.page_specs.clone() {
-        entry.text_edits = text_edits.to_vec();
         apply_page_plan_to_entry(entry, pdfium, &specs)?;
+        apply_text_edits_to_doc(&mut entry.doc, text_edits)?;
+        entry.text_edits = text_edits.to_vec();
         return Ok(());
+    }
+
+    if entry.base_doc.is_none() {
+        let base = pdfium
+            .load_pdf_from_file(&entry.path, entry.password.as_deref())
+            .map_err(|e| {
+                CoreError::Pdf(format!(
+                    "Failed to load base PDF Document '{}' for text edits: {e}",
+                    entry.path.display()
+                ))
+            })?;
+        entry.base_doc = Some(base);
     }
 
     let mut fresh = pdfium
@@ -2551,7 +2618,7 @@ fn save_content_edits_and_reload<'a>(
                 open_docs.insert(
                     doc_id,
                     OpenPdfEntry {
-                        doc: reloaded_or(reopened),
+                        doc: reopened,
                         base_doc: None,
                         external_docs: HashMap::new(),
                         page_specs: None,
@@ -2600,10 +2667,6 @@ fn save_content_edits_and_reload<'a>(
             ))),
         },
     }
-}
-
-fn reloaded_or<'a>(doc: PdfDocument<'a>) -> PdfDocument<'a> {
-    doc
 }
 
 fn extract_pages_to_file<'a>(
@@ -3043,7 +3106,16 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         reply,
                     } => {
                         let res = match open_docs.get(&doc_id) {
-                            Some(entry) => read_page_text_blocks(&entry.doc, page_index),
+                            Some(entry) => {
+                                // Read from base_doc when no page plan is active so object_index
+                                // never shifts after subsetted-font replacements.
+                                let source_doc = if entry.page_specs.is_none() {
+                                    entry.base_doc.as_ref().unwrap_or(&entry.doc)
+                                } else {
+                                    &entry.doc
+                                };
+                                read_page_text_blocks(source_doc, page_index, &entry.text_edits)
+                            }
                             None => Err(CoreError::Pdf(format!(
                                 "PDF Document '{doc_id}' is not open"
                             ))),

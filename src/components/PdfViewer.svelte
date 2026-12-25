@@ -112,6 +112,7 @@
     onTextEditsChange: (next: PdfTextEdit[]) => Promise<void>;
     onImagesChange: (next: PdfImagePlacement[]) => void;
     onFormFieldsChange: (next: PdfFormFieldInfo[]) => void;
+    onError: (message: string) => void;
     onRotatePages: (
       selectedIndices: number[],
       deltaDegrees: number,
@@ -159,6 +160,7 @@
     onTextEditsChange,
     onImagesChange,
     onFormFieldsChange,
+    onError,
     onRotatePages,
     onMovePages,
     onReorderPage,
@@ -423,12 +425,12 @@
     findBarRef?.focusFind();
   }
 
-  export function commitPendingEdits() {
+  export async function commitPendingEdits(): Promise<void> {
     bookmarksDrawerRef?.commitPendingRename();
     bookmarksDrawerRef?.commitPendingNoteEdit();
     commitAnnotationText();
-    commitTextBlockEdit();
     commitAllFormTextDrafts();
+    await commitTextBlockEdit();
   }
 
   function handleWheel(event: WheelEvent) {
@@ -624,7 +626,7 @@
     });
   }
 
-  function commitTextBlockEdit() {
+  async function commitTextBlockEdit(): Promise<void> {
     const current = editingTextBlock;
     if (!current) return;
     editingTextBlock = null;
@@ -634,7 +636,7 @@
       objectIndex: current.objectIndex,
       text: editingTextDraft,
     });
-    void onTextEditsChange(next);
+    await onTextEditsChange(next);
   }
 
   function cancelTextBlockEdit() {
@@ -644,30 +646,43 @@
 
   async function handleInsertImage() {
     if (locked || !docId) return;
+    const targetDocId = docId;
     commitAnnotationText();
-    commitTextBlockEdit();
-    const imagePath = await ipc.pickOpenImagePath();
-    if (!imagePath || !docId) return;
-    const dataUrl = await ipc.readImageAsDataUrl(imagePath);
-    const targetPageIndex = visibleLayouts[0]?.pageIndex ?? 0;
-    const rect = clampImageRect({
-      left: 0.36,
-      top: 0.38,
-      width: DEFAULT_IMAGE_WIDTH_NORM,
-      height: DEFAULT_IMAGE_HEIGHT_NORM,
-    });
-    const id = nextUniqueImageId(images);
-    const created: PdfImagePlacement = {
-      id,
-      pageIndex: targetPageIndex,
-      rect,
-      imageDataUrl: dataUrl,
-    };
-    onImagesChange([...images, created]);
-    activeTool = "select";
-    selectedAnnotationId = null;
-    selectedImageId = id;
-    onOpenAnnotationStrip();
+    await commitTextBlockEdit();
+    try {
+      const imagePath = await ipc.pickOpenImagePath();
+      if (!imagePath || docId !== targetDocId) return;
+      const dataUrl = await ipc.readImageAsDataUrl(imagePath);
+      if (docId !== targetDocId) return;
+      const currentTop = scrollContainer?.scrollTop ?? scrollTop;
+      const viewportLoc = scrollTopToBookmarkLocation(
+        docLayout.layouts,
+        pages,
+        currentTop,
+      );
+      const targetPageIndex =
+        viewportLoc?.pageIndex ?? visibleLayouts[0]?.pageIndex ?? 0;
+      const rect = clampImageRect({
+        left: 0.36,
+        top: 0.38,
+        width: DEFAULT_IMAGE_WIDTH_NORM,
+        height: DEFAULT_IMAGE_HEIGHT_NORM,
+      });
+      const id = nextUniqueImageId(images);
+      const created: PdfImagePlacement = {
+        id,
+        pageIndex: targetPageIndex,
+        rect,
+        imageDataUrl: dataUrl,
+      };
+      onImagesChange([...images, created]);
+      activeTool = "select";
+      selectedAnnotationId = null;
+      selectedImageId = id;
+      onOpenAnnotationStrip();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function effectiveImageRect(img: PdfImagePlacement): PdfNormalizedRect {
@@ -2208,7 +2223,7 @@
                       src={img.imageDataUrl}
                       alt="Inserted graphic"
                       draggable="false"
-                      class="block h-full w-full select-none object-contain"
+                      class="block h-full w-full select-none object-fill"
                     />
                     {#if selectedImageId === img.id}
                       <div class="absolute -top-6 left-0 flex items-center gap-1 rounded border border-zinc-200 bg-white px-1 py-0.5 text-[10px] text-zinc-700 shadow-xs">
@@ -2278,7 +2293,7 @@
                             };
                           }}
                           onblur={() => commitFormTextField(field)}
-                          class="h-full w-full resize-none rounded-[2px] border border-blue-400/70 bg-blue-50/40 px-1 py-0.5 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
+                          class="h-full w-full resize-none rounded-[2px] border border-blue-400/70 bg-white/95 px-1 py-0.5 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
                         ></textarea>
                       {:else}
                         <input
@@ -2303,7 +2318,7 @@
                               commitFormTextField(field);
                             }
                           }}
-                          class="h-full w-full rounded-[2px] border border-blue-400/70 bg-blue-50/40 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
+                          class="h-full w-full rounded-[2px] border border-blue-400/70 bg-white/95 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
                         />
                       {/if}
                     {:else if field.kind === "checkbox"}
@@ -2354,7 +2369,7 @@
                             (e.currentTarget as HTMLSelectElement).value,
                           )
                         }
-                        class="h-full w-full rounded-[2px] border border-blue-400/70 bg-blue-50/40 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
+                        class="h-full w-full rounded-[2px] border border-blue-400/70 bg-white/95 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
                       >
                         {#each field.options as option (option)}
                           <option value={option}>{option}</option>
