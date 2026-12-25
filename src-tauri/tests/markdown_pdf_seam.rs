@@ -1,4 +1,4 @@
-use image::{ImageBuffer, Rgba, RgbaImage};
+﻿use image::{ImageBuffer, Rgba, RgbaImage};
 use jazzdocs_lib::core::{AppCore, CoreError, OpenPdfResponse, PdfDocumentInfo, Theme};
 use jazzdocs_lib::desktop::DesktopAdapter;
 use std::fs;
@@ -23,7 +23,7 @@ fn open_pdf_doc(core: &AppCore, path: &Path) -> PdfDocumentInfo {
 
 fn render_page_rgba(core: &AppCore, doc_id: &str, page_index: usize) -> RgbaImage {
     let rendered = core
-        .render_pdf_page(doc_id, page_index, 612)
+        .pdf().render_pdf_page(doc_id, page_index, 612)
         .expect("render PDF page");
     image::load_from_memory(&rendered.png_bytes)
         .expect("decode rendered png")
@@ -100,7 +100,7 @@ fn main() {
         "Minimalist design",
     ] {
         let matches = core
-            .search_pdf_document(&doc.doc_id, expected, false)
+            .pdf().search_pdf_document(&doc.doc_id, expected, false)
             .expect("search exported PDF");
         assert!(
             !matches.is_empty(),
@@ -130,7 +130,7 @@ fn main() {
         "exported PDF must embed and render local PNG image"
     );
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 }
 
 #[test]
@@ -155,10 +155,10 @@ fn exported_pdf_always_uses_light_paper_styling_even_in_dark_mode() {
     let dark_doc = open_pdf_doc(&core, &dark_pdf);
 
     let light_page = core
-        .render_pdf_page(&light_doc.doc_id, 0, 612)
+        .pdf().render_pdf_page(&light_doc.doc_id, 0, 612)
         .expect("render light");
     let dark_page = core
-        .render_pdf_page(&dark_doc.doc_id, 0, 612)
+        .pdf().render_pdf_page(&dark_doc.doc_id, 0, 612)
         .expect("render dark");
 
     assert_eq!(
@@ -169,8 +169,8 @@ fn exported_pdf_always_uses_light_paper_styling_even_in_dark_mode() {
     let img = render_page_rgba(&core, &dark_doc.doc_id, 0);
     assert_eq!(img.get_pixel(4, 4).0, [255, 255, 255, 255]);
 
-    core.close_pdf_document(&light_doc.doc_id);
-    core.close_pdf_document(&dark_doc.doc_id);
+    core.pdf().close_pdf_document(&light_doc.doc_id);
+    core.pdf().close_pdf_document(&dark_doc.doc_id);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn paginates_long_markdown_cleanly_across_multiple_pages_and_rejects_non_pdf_out
     );
 
     let last_matches = core
-        .search_pdf_document(&doc.doc_id, "Paragraph 65", false)
+        .pdf().search_pdf_document(&doc.doc_id, "Paragraph 65", false)
         .expect("search last paragraph");
     assert!(!last_matches.is_empty());
     assert!(
@@ -207,7 +207,7 @@ fn paginates_long_markdown_cleanly_across_multiple_pages_and_rejects_non_pdf_out
         "final paragraph should appear on a subsequent page"
     );
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Rejects non-.pdf extension
     let bad_path = docs_dir.path().join("report.txt");
@@ -285,12 +285,13 @@ fn prints_active_markdown_document_as_light_paper_pdf_via_desktop_adapter() {
     // Confirm printed PDF is valid and contains the Markdown text on white paper
     let doc = open_pdf_doc(&core, printed_pdf);
     let matches = core
-        .search_pdf_document(&doc.doc_id, "Ready for printer", false)
+        .pdf().search_pdf_document(&doc.doc_id, "Ready for printer", false)
         .expect("search printed pdf");
     assert!(!matches.is_empty());
 
     let img = render_page_rgba(&core, &doc.doc_id, 0);
     assert_eq!(img.get_pixel(4, 4).0, [255, 255, 255, 255]);
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 }
+

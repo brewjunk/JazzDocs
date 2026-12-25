@@ -10,11 +10,7 @@ import type {
   JazzDocsIpc,
   MarkdownDocument,
   OpenPdfResponse,
-  PdfAnnotation,
-  PdfBookmarkItem,
   PdfDocumentInfo,
-  PdfFormFieldInfo,
-  PdfImagePlacement,
   PdfOverlayData,
   PdfOverlaySnapshot,
   PdfPageDimension,
@@ -135,22 +131,10 @@ export function createTauriIpc(): JazzDocsIpc {
         caseSensitive,
       });
     },
-    savePdfBookmarks(docId: string, bookmarks: PdfBookmarkItem[]) {
-      return invoke<PdfBookmarkItem[]>("save_pdf_bookmarks", {
-        docId,
-        bookmarks,
-      });
-    },
     getPdfPageText(docId: string, pageIndex: number) {
       return invoke<PdfTextSpan[]>("get_pdf_page_text", {
         docId,
         pageIndex,
-      });
-    },
-    savePdfAnnotations(docId: string, annotations: PdfAnnotation[]) {
-      return invoke<PdfAnnotation[]>("save_pdf_annotations", {
-        docId,
-        annotations,
       });
     },
     inspectPdfPages(path: string) {
@@ -161,9 +145,6 @@ export function createTauriIpc(): JazzDocsIpc {
         docId,
         specs,
       });
-    },
-    savePdfPages(docId: string) {
-      return invoke<PdfPageDimension[]>("save_pdf_pages", { docId });
     },
     extractPdfPages(docId: string, pageIndices: number[], outputPath: string) {
       return invoke<void>("extract_pdf_pages", {
@@ -184,24 +165,11 @@ export function createTauriIpc(): JazzDocsIpc {
         textEdits,
       });
     },
-    savePdfContentEdits(
-      docId: string,
-      textEdits: PdfTextEdit[],
-      images: PdfImagePlacement[],
-      formFields: PdfFormFieldInfo[],
-    ) {
-      return invoke<PdfFormFieldInfo[]>("save_pdf_content_edits", {
-        docId,
-        textEdits,
-        images,
-        formFields,
-      });
-    },
     savePdfOverlay(docId: string, data: PdfOverlayData) {
       return invoke<PdfOverlaySnapshot>("save_pdf_overlay", { docId, data });
     },
-    embedPdfOverlay(docId: string, data: PdfOverlayData) {
-      return invoke<PdfDocumentInfo>("embed_pdf_overlay", { docId, data });
+    embedPdfDocument(docId: string, data: PdfOverlayData) {
+      return invoke<PdfDocumentInfo>("embed_pdf_document", { docId, data });
     },
     keepPdfOverlay(docId: string, data: PdfOverlayData) {
       return invoke<PdfDocumentInfo>("keep_pdf_overlay", { docId, data });

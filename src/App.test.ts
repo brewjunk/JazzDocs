@@ -736,8 +736,7 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
       );
     });
     // Source PDF binary was NOT rewritten
-    expect(fake.savedPdfBookmarks).toHaveLength(0);
-    expect(fake.embeddedPdfOverlays).toHaveLength(0);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
 
     // Cleanly close and relaunch: Auto-Save preference persists as ON
     await user.click(screen.getByRole("button", { name: "Close" }));
@@ -967,7 +966,7 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
       within(promptBanner).getByRole("button", { name: /Embed into PDF/i }),
     );
     await waitFor(() => {
-      expect(fake.embeddedPdfOverlays).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
     expect(screen.queryByTestId("share-blocked-banner")).not.toBeInTheDocument();
 

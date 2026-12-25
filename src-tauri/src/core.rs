@@ -1,8 +1,7 @@
 use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
 use crate::fs_util;
 use crate::markdown_pdf;
-use crate::overlay;
-use crate::pdf;
+use crate::pdf::PdfStore;
 use crate::recovery;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -141,59 +140,11 @@ struct WatchedMarkdown {
     ref_count: usize,
 }
 
-#[derive(Debug, Clone)]
-struct OpenPdfTrack {
-    path: PathBuf,
-    last_known_sha256: String,
-    suppress_poll: bool,
-}
-
-struct PdfPollGuard<'a> {
-    core: &'a AppCore,
-    doc_id: String,
-}
-
-impl<'a> PdfPollGuard<'a> {
-    fn new(core: &'a AppCore, doc_id: &str) -> Self {
-        if let Ok(mut open_pdfs) = core.open_pdfs.lock() {
-            if let Some(track) = open_pdfs.get_mut(doc_id) {
-                track.suppress_poll = true;
-            }
-        }
-        Self {
-            core,
-            doc_id: doc_id.to_string(),
-        }
-    }
-}
-
-impl Drop for PdfPollGuard<'_> {
-    fn drop(&mut self) {
-        self.core.refresh_open_pdf_sha256(&self.doc_id);
-        if let Ok(mut open_pdfs) = self.core.open_pdfs.lock() {
-            if let Some(track) = open_pdfs.get_mut(&self.doc_id) {
-                track.suppress_poll = false;
-            }
-        }
-    }
-}
-
 pub struct AppCore {
     app_data_dir: PathBuf,
     desktop_adapter: Arc<dyn DesktopAdapter>,
     watched_markdown: Mutex<HashMap<String, WatchedMarkdown>>,
-    open_pdfs: Mutex<HashMap<String, OpenPdfTrack>>,
-}
-
-impl Drop for AppCore {
-    fn drop(&mut self) {
-        if let Ok(mut docs) = self.open_pdfs.lock() {
-            for doc_id in docs.keys() {
-                pdf::close_pdf(doc_id);
-            }
-            docs.clear();
-        }
-    }
+    pdf_store: PdfStore,
 }
 
 impl AppCore {
@@ -206,12 +157,17 @@ impl AppCore {
         desktop_adapter: Arc<dyn DesktopAdapter>,
     ) -> Result<Self, CoreError> {
         fs::create_dir_all(&app_data_dir)?;
+        let pdf_store = PdfStore::new(app_data_dir.clone());
         Ok(Self {
             app_data_dir,
             desktop_adapter,
             watched_markdown: Mutex::new(HashMap::new()),
-            open_pdfs: Mutex::new(HashMap::new()),
+            pdf_store,
         })
+    }
+
+    pub fn pdf(&self) -> &PdfStore {
+        &self.pdf_store
     }
 
     fn preferences_path(&self) -> PathBuf {
@@ -354,319 +310,15 @@ impl AppCore {
         path: &Path,
         password: Option<&str>,
     ) -> Result<OpenPdfResponse, CoreError> {
-        ensure_pdf_extension(path)?;
-        if !path.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("PDF Document not found: {}", path.display()),
-            )
-            .into());
-        }
-        let doc_id = pdf::next_doc_id();
-        let title = document_title(path);
-        let current_sha256 = overlay::sha256_file(path)?;
-        let mut response = pdf::open_pdf(doc_id.clone(), path, title, password)?;
-        if let OpenPdfResponse::Opened { ref mut document } = response {
-            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                open_pdfs.insert(
-                    doc_id.clone(),
-                    OpenPdfTrack {
-                        path: path.to_path_buf(),
-                        last_known_sha256: current_sha256.clone(),
-                        suppress_poll: false,
-                    },
-                );
-            }
-            if let Some(record) = overlay::read_overlay(&self.app_data_dir, path)? {
-                let mut snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
-                apply_overlay_to_opened_pdf(&doc_id, document, &mut snapshot.data);
-                document.overlay = Some(snapshot);
-            }
+        let response = self.pdf_store.open_pdf_document(path, password)?;
+        if matches!(response, OpenPdfResponse::Opened { .. }) {
             self.record_recent_document(path, DocumentKind::Pdf)?;
         }
         Ok(response)
     }
 
-    fn ensure_open_pdf(&self, doc_id: &str) -> Result<PathBuf, CoreError> {
-        self.open_pdfs
-            .lock()
-            .map_err(|_| CoreError::Pdf("Open PDF map lock poisoned".to_string()))?
-            .get(doc_id)
-            .map(|track| track.path.clone())
-            .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))
-    }
-
-    fn refresh_open_pdf_sha256(&self, doc_id: &str) {
-        let path = match self.ensure_open_pdf(doc_id) {
-            Ok(p) => p,
-            Err(_) => return,
-        };
-        if let Ok(sha) = overlay::sha256_file(&path) {
-            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                if let Some(track) = open_pdfs.get_mut(doc_id) {
-                    track.last_known_sha256 = sha;
-                }
-            }
-        }
-    }
-
-    pub fn save_pdf_overlay(
-        &self,
-        doc_id: &str,
-        data: PdfOverlayData,
-    ) -> Result<PdfOverlaySnapshot, CoreError> {
-        let path = self.ensure_open_pdf(doc_id)?;
-        let current_sha256 = overlay::sha256_file(&path)?;
-        let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
-        if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-            if let Some(track) = open_pdfs.get_mut(doc_id) {
-                track.last_known_sha256 = current_sha256.clone();
-            }
-        }
-        Ok(PdfOverlaySnapshot::from_record(&record, &current_sha256))
-    }
-
-    pub fn embed_pdf_overlay(
-        &self,
-        doc_id: &str,
-        data: PdfOverlayData,
-    ) -> Result<PdfDocumentInfo, CoreError> {
-        let path = self.ensure_open_pdf(doc_id)?;
-        let _guard = PdfPollGuard::new(self, doc_id);
-        let embedded = pdf::embed_pdf_overlay(doc_id, &data)?;
-        let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
-        Ok(embedded)
-    }
-
-    pub fn keep_pdf_overlay(
-        &self,
-        doc_id: &str,
-        mut data: PdfOverlayData,
-    ) -> Result<PdfDocumentInfo, CoreError> {
-        let path = self.ensure_open_pdf(doc_id)?;
-        let _guard = PdfPollGuard::new(self, doc_id);
-        let mut reloaded = pdf::reload_pdf_from_disk(doc_id)?;
-        apply_overlay_to_opened_pdf(doc_id, &mut reloaded, &mut data);
-        let current_sha256 = overlay::sha256_file(&path)?;
-        let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
-        reloaded.overlay = Some(PdfOverlaySnapshot::from_record(&record, &current_sha256));
-        Ok(reloaded)
-    }
-
-    pub fn save_pdf_copy(
-        &self,
-        doc_id: &str,
-        output_path: &Path,
-        data: PdfOverlayData,
-    ) -> Result<(), CoreError> {
-        let source_path = self.ensure_open_pdf(doc_id)?;
-        ensure_pdf_extension(output_path)?;
-        if overlay::canonical_pdf_path(&source_path) == overlay::canonical_pdf_path(output_path) {
-            return Err(CoreError::Pdf(
-                "Choose a different path for Save a Copy, or use Embed into PDF to update the original PDF Document."
-                    .to_string(),
-            ));
-        }
-        if let Some(parent) = output_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        pdf::save_pdf_copy(doc_id, output_path, &data)
-    }
-
-    pub fn clear_pdf_overlay(&self, doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
-        let path = self.ensure_open_pdf(doc_id)?;
-        let _guard = PdfPollGuard::new(self, doc_id);
-        let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
-        pdf::reload_pdf_from_disk(doc_id)
-    }
-
-    pub fn poll_external_pdf_changes(&self) -> Vec<ExternalPdfChange> {
-        let snapshot: Vec<(String, PathBuf, String)> = match self.open_pdfs.lock() {
-            Ok(open_pdfs) => open_pdfs
-                .iter()
-                .filter(|(_, track)| !track.suppress_poll)
-                .map(|(id, track)| {
-                    (
-                        id.clone(),
-                        track.path.clone(),
-                        track.last_known_sha256.clone(),
-                    )
-                })
-                .collect(),
-            Err(_) => return Vec::new(),
-        };
-
-        let mut changes = Vec::new();
-        for (doc_id, path, prev_sha256) in snapshot {
-            let Ok(current_sha256) = overlay::sha256_file(&path) else {
-                continue;
-            };
-            if current_sha256 == prev_sha256 {
-                continue;
-            }
-            let overlay_record = match overlay::read_overlay(&self.app_data_dir, &path) {
-                Ok(rec) => rec,
-                Err(_) => None,
-            };
-            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                if let Some(track) = open_pdfs.get_mut(&doc_id) {
-                    if !track.suppress_poll
-                        && track.last_known_sha256 == prev_sha256
-                        && track.last_known_sha256 != current_sha256
-                    {
-                        track.last_known_sha256 = current_sha256.clone();
-                        if let Some(record) = overlay_record {
-                            if record.source_sha256 != current_sha256 {
-                                changes.push(ExternalPdfChange {
-                                    path: path.to_string_lossy().to_string(),
-                                    source_sha256: current_sha256,
-                                    saved_sha256: record.source_sha256,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        changes
-    }
-
-    pub fn render_pdf_page(
-        &self,
-        doc_id: &str,
-        page_index: usize,
-        pixel_width: u32,
-    ) -> Result<RenderedPdfPage, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        pdf::render_pdf_page(doc_id, page_index, pixel_width)
-    }
-
-    pub fn search_pdf_document(
-        &self,
-        doc_id: &str,
-        query: &str,
-        case_sensitive: bool,
-    ) -> Result<Vec<PdfSearchMatch>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        pdf::search_pdf(doc_id, query, case_sensitive)
-    }
-
-    pub fn save_pdf_bookmarks(
-        &self,
-        doc_id: &str,
-        bookmarks: &[PdfBookmarkItem],
-    ) -> Result<Vec<PdfBookmarkItem>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        let _guard = PdfPollGuard::new(self, doc_id);
-        pdf::save_pdf_bookmarks(doc_id, bookmarks)
-    }
-
-    pub fn get_pdf_page_text(
-        &self,
-        doc_id: &str,
-        page_index: usize,
-    ) -> Result<Vec<PdfTextSpan>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        pdf::get_pdf_page_text(doc_id, page_index)
-    }
-
-    pub fn save_pdf_annotations(
-        &self,
-        doc_id: &str,
-        annotations: &[PdfAnnotation],
-    ) -> Result<Vec<PdfAnnotation>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        let _guard = PdfPollGuard::new(self, doc_id);
-        pdf::save_pdf_annotations(doc_id, annotations)
-    }
-
-    pub fn inspect_pdf_pages(&self, path: &Path) -> Result<Vec<PdfPageDimension>, CoreError> {
-        ensure_pdf_extension(path)?;
-        if !path.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("PDF Document not found: {}", path.display()),
-            )
-            .into());
-        }
-        pdf::inspect_pdf_pages(path)
-    }
-
-    pub fn apply_pdf_page_plan(
-        &self,
-        doc_id: &str,
-        specs: &[PdfPageSpec],
-    ) -> Result<Vec<PdfPageDimension>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        pdf::apply_pdf_page_plan(doc_id, specs)
-    }
-
-    pub fn save_pdf_pages(&self, doc_id: &str) -> Result<Vec<PdfPageDimension>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        let _guard = PdfPollGuard::new(self, doc_id);
-        pdf::save_pdf_pages(doc_id)
-    }
-
-    pub fn extract_pdf_pages(
-        &self,
-        doc_id: &str,
-        page_indices: &[usize],
-        output_path: &Path,
-    ) -> Result<(), CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        ensure_pdf_extension(output_path)?;
-        pdf::extract_pdf_pages(doc_id, page_indices, output_path)
-    }
-
-    pub fn get_pdf_page_text_blocks(
-        &self,
-        doc_id: &str,
-        page_index: usize,
-    ) -> Result<Vec<PdfTextBlock>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        pdf::get_pdf_page_text_blocks(doc_id, page_index)
-    }
-
-    pub fn apply_pdf_text_edits(
-        &self,
-        doc_id: &str,
-        text_edits: &[PdfTextEdit],
-    ) -> Result<(), CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        pdf::apply_pdf_text_edits(doc_id, text_edits)
-    }
-
-    pub fn save_pdf_content_edits(
-        &self,
-        doc_id: &str,
-        text_edits: &[PdfTextEdit],
-        images: &[PdfImagePlacement],
-        form_fields: &[PdfFormFieldInfo],
-    ) -> Result<Vec<PdfFormFieldInfo>, CoreError> {
-        self.ensure_open_pdf(doc_id)?;
-        let _guard = PdfPollGuard::new(self, doc_id);
-        pdf::save_pdf_content_edits(doc_id, text_edits, images, form_fields)
-    }
-
-    pub fn read_image_as_data_url(&self, path: &Path) -> Result<String, CoreError> {
-        pdf::read_image_as_data_url(path)
-    }
-
-    pub fn close_pdf_document(&self, doc_id: &str) {
-        let removed = self
-            .open_pdfs
-            .lock()
-            .map(|mut docs| docs.remove(doc_id).is_some())
-            .unwrap_or(false);
-        if removed {
-            pdf::close_pdf(doc_id);
-        }
-    }
-
     pub fn print_pdf_document(&self, doc_id: &str) -> Result<(), CoreError> {
-        let path = self.ensure_open_pdf(doc_id)?;
+        let path = self.pdf_store.open_pdf_path(doc_id)?;
         self.desktop_adapter.print_document(&path)
     }
 
@@ -693,7 +345,7 @@ impl AppCore {
         }
 
         if request.kind == DocumentKind::Pdf {
-            let has_disk_overlay = overlay::read_overlay(&self.app_data_dir, &path)?.is_some();
+            let has_disk_overlay = self.pdf_store.has_overlay(&path)?;
             if request.has_unembedded_overlay || has_disk_overlay {
                 return Ok(ShareDocumentResponse::Blocked {
                     reason: ShareBlockedReason::UnembeddedPdfOverlay,
@@ -947,34 +599,6 @@ fn percent_encode_query_component(input: &str) -> String {
         }
     }
     encoded
-}
-
-fn apply_overlay_to_opened_pdf(
-    doc_id: &str,
-    document: &mut PdfDocumentInfo,
-    data: &mut PdfOverlayData,
-) {
-    if let Some(ref specs) = data.page_specs {
-        match pdf::apply_pdf_page_plan(doc_id, specs) {
-            Ok(updated_pages) => {
-                document.page_count = updated_pages.len();
-                document.pages = updated_pages;
-            }
-            Err(_) => {
-                // External modification invalidated saved page indices; drop stale page_specs
-                // while preserving annotations, bookmarks, and other overlay data.
-                data.page_specs = None;
-            }
-        }
-    }
-    if !data.text_edits.is_empty() {
-        let _ = pdf::apply_pdf_text_edits(doc_id, &data.text_edits);
-    }
-    document.bookmarks = data.bookmarks.clone();
-    document.annotations = data.annotations.clone();
-    if !data.form_fields.is_empty() {
-        document.form_fields = data.form_fields.clone();
-    }
 }
 
 fn paths_equal(a: &str, b: &str) -> bool {

@@ -1,4 +1,4 @@
-mod common;
+﻿mod common;
 
 use common::pdf_fixtures::{
     write_test_pdf, write_test_pdf_with_acroform, write_test_pdf_with_outlines,
@@ -51,7 +51,7 @@ fn opens_large_pdf_lazily_renders_hidpi_pages_and_preserves_page_colors_in_dark_
 
     // Lazily render page 0 at HiDPI width (1224px = 2x scale of 612pt)
     let page0_light = core
-        .render_pdf_page(&doc.doc_id, 0, 1224)
+        .pdf().render_pdf_page(&doc.doc_id, 0, 1224)
         .expect("render page 0");
     assert_eq!(page0_light.page_index, 0);
     assert_eq!(page0_light.width, 1224);
@@ -71,7 +71,7 @@ fn opens_large_pdf_lazily_renders_hidpi_pages_and_preserves_page_colors_in_dark_
 
     // Lazily render the last page (page 519) on demand
     let page519 = core
-        .render_pdf_page(&doc.doc_id, 519, 800)
+        .pdf().render_pdf_page(&doc.doc_id, 519, 800)
         .expect("render page 519");
     assert_eq!(page519.page_index, 519);
     assert_eq!(page519.width, 800);
@@ -80,7 +80,7 @@ fn opens_large_pdf_lazily_renders_hidpi_pages_and_preserves_page_colors_in_dark_
     // Switching Theme to Dark Mode must NOT invert or alter PDF Document page colors
     core.set_theme(Theme::Dark).expect("set dark theme");
     let page0_dark = core
-        .render_pdf_page(&doc.doc_id, 0, 1224)
+        .pdf().render_pdf_page(&doc.doc_id, 0, 1224)
         .expect("render page 0 in dark mode");
     assert_eq!(
         page0_light.png_bytes, page0_dark.png_bytes,
@@ -96,8 +96,8 @@ fn opens_large_pdf_lazily_renders_hidpi_pages_and_preserves_page_colors_in_dark_
     assert!(matches!(err, CoreError::UnsupportedFormat(_)));
 
     // Closing the PDF frees the handle so further renders fail cleanly
-    core.close_pdf_document(&doc.doc_id);
-    assert!(core.render_pdf_page(&doc.doc_id, 0, 800).is_err());
+    core.pdf().close_pdf_document(&doc.doc_id);
+    assert!(core.pdf().render_pdf_page(&doc.doc_id, 0, 800).is_err());
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn password_protected_pdf_prompts_rejects_wrong_password_and_unlocks_on_valid_en
     assert_eq!(doc.page_count, 1);
 
     let rendered = core
-        .render_pdf_page(&doc.doc_id, 0, 612)
+        .pdf().render_pdf_page(&doc.doc_id, 0, 612)
         .expect("render unlocked page");
     assert!(rendered.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let recent = core.list_recent_documents().expect("recent after unlock");
@@ -193,7 +193,7 @@ fn searches_text_across_pdf_pages_with_normalized_bounding_boxes() {
 
     // Case-insensitive search finds all 3 occurrences across pages 0 and 2
     let insensitive = core
-        .search_pdf_document(&doc.doc_id, "jazz", false)
+        .pdf().search_pdf_document(&doc.doc_id, "jazz", false)
         .expect("case-insensitive search");
     assert_eq!(insensitive.len(), 3);
     assert_eq!(insensitive[0].page_index, 0);
@@ -214,14 +214,14 @@ fn searches_text_across_pdf_pages_with_normalized_bounding_boxes() {
 
     // Case-sensitive search finds only exact lowercase "jazz" (1 match on page 0)
     let sensitive = core
-        .search_pdf_document(&doc.doc_id, "jazz", true)
+        .pdf().search_pdf_document(&doc.doc_id, "jazz", true)
         .expect("case-sensitive search");
     assert_eq!(sensitive.len(), 1);
     assert_eq!(sensitive[0].page_index, 0);
 
     // Empty query returns empty results cleanly
     assert!(core
-        .search_pdf_document(&doc.doc_id, "", false)
+        .pdf().search_pdf_document(&doc.doc_id, "", false)
         .expect("empty search")
         .is_empty());
 }
@@ -288,7 +288,7 @@ fn prints_active_pdf_document_through_injectable_desktop_adapter() {
     assert_eq!(adapter.printed(), vec![pdf_path]);
 
     // Closing the document prevents further printing
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
     assert!(core.print_pdf_document(&doc.doc_id).is_err());
     assert_eq!(adapter.printed().len(), 1);
 }
@@ -435,7 +435,7 @@ fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
             y_pt: Some(720.0),
             children: vec![PdfBookmarkItem {
                 id: "u-3".to_string(),
-                title: "Résumé — §1.1".to_string(),
+                title: "RÃ©sumÃ© â€” Â§1.1".to_string(),
                 page_index: Some(1),
                 y_pt: Some(412.5),
                 children: vec![],
@@ -451,18 +451,26 @@ fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
     ];
 
     let saved = core
-        .save_pdf_bookmarks(&doc.doc_id, &updated)
-        .expect("save embedded bookmarks");
+        .pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                bookmarks: updated,
+                ..Default::default()
+            },
+        )
+        .expect("save embedded bookmarks")
+        .bookmarks;
     assert_eq!(saved.len(), 3);
     assert_eq!(saved[0].title, "Chapter 2 (Moved First)");
 
     // Active document remains usable for rendering after atomic save + reload
     let rendered = core
-        .render_pdf_page(&doc.doc_id, 0, 612)
+        .pdf().render_pdf_page(&doc.doc_id, 0, 612)
         .expect("render after save");
     assert!(rendered.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen fresh with real PDFium and verify standard PDF outline tree round-tripped
     let reopened = match core
@@ -481,7 +489,7 @@ fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
     assert_eq!(reopened.bookmarks[1].title, "Chapter 1");
     assert_eq!(reopened.bookmarks[1].page_index, Some(0));
     assert_eq!(reopened.bookmarks[1].children.len(), 1);
-    assert_eq!(reopened.bookmarks[1].children[0].title, "Résumé — §1.1");
+    assert_eq!(reopened.bookmarks[1].children[0].title, "RÃ©sumÃ© â€” Â§1.1");
     assert_eq!(reopened.bookmarks[1].children[0].page_index, Some(1));
     assert!((reopened.bookmarks[1].children[0].y_pt.expect("y_pt") - 412.5).abs() < 0.5);
 
@@ -491,10 +499,12 @@ fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
 
     // Clearing all bookmarks removes the outline tree cleanly
     let cleared = core
-        .save_pdf_bookmarks(&reopened.doc_id, &[])
-        .expect("clear bookmarks");
+        .pdf()
+        .embed_pdf_document(&reopened.doc_id, PdfOverlayData::default())
+        .expect("clear bookmarks")
+        .bookmarks;
     assert!(cleared.is_empty());
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 
     let reopened_empty = match core
         .open_pdf_document(&pdf_path, None)
@@ -531,7 +541,7 @@ fn extracts_selectable_text_spans_with_normalized_bounds_for_pdf_pages() {
     };
 
     let spans = core
-        .get_pdf_page_text(&doc.doc_id, 0)
+        .pdf().get_pdf_page_text(&doc.doc_id, 0)
         .expect("get page 0 text spans");
     assert!(!spans.is_empty(), "page text spans should be extracted");
 
@@ -546,7 +556,7 @@ fn extracts_selectable_text_spans_with_normalized_bounds_for_pdf_pages() {
         assert!(span.rect.height > 0.0 && span.rect.top + span.rect.height <= 1.001);
     }
 
-    assert!(core.get_pdf_page_text(&doc.doc_id, 99).is_err());
+    assert!(core.pdf().get_pdf_page_text(&doc.doc_id, 99).is_err());
 }
 
 #[test]
@@ -580,13 +590,13 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
 
     // Locate real text coordinates on page 0 via search so quad points sit on real text
     let highlight_match = core
-        .search_pdf_document(&doc.doc_id, "Important passage", false)
+        .pdf().search_pdf_document(&doc.doc_id, "Important passage", false)
         .expect("search highlight");
     let underline_match = core
-        .search_pdf_document(&doc.doc_id, "underline cleanly", false)
+        .pdf().search_pdf_document(&doc.doc_id, "underline cleanly", false)
         .expect("search underline");
     let strike_match = core
-        .search_pdf_document(&doc.doc_id, "Outdated line", false)
+        .pdf().search_pdf_document(&doc.doc_id, "Outdated line", false)
         .expect("search strikeout");
 
     let annotations = vec![
@@ -597,7 +607,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             rects: highlight_match[0].rects.clone(),
             color: "#A8D5BA".to_string(),
             quoted_text: "Important passage".to_string(),
-            note: "Key thesis — verify citation.".to_string(),
+            note: "Key thesis â€” verify citation.".to_string(),
             ink_strokes: Vec::new(),
             stroke_width: None,
             font_size: None,
@@ -638,7 +648,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             }],
             color: "#F4D06F".to_string(),
             quoted_text: String::new(),
-            note: "Standalone margin note — check figure 2.".to_string(),
+            note: "Standalone margin note â€” check figure 2.".to_string(),
             ink_strokes: Vec::new(),
             stroke_width: None,
             font_size: None,
@@ -646,17 +656,25 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
     ];
 
     let saved = core
-        .save_pdf_annotations(&doc.doc_id, &annotations)
-        .expect("embed annotations into pdf");
+        .pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                annotations,
+                ..Default::default()
+            },
+        )
+        .expect("embed annotations into pdf")
+        .annotations;
     assert_eq!(saved.len(), 4);
 
     // Active handle remains renderable after atomic save + reload
     let rendered = core
-        .render_pdf_page(&doc.doc_id, 0, 612)
+        .pdf().render_pdf_page(&doc.doc_id, 0, 612)
         .expect("render after annotation save");
     assert!(rendered.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen fresh with real PDFium and verify all 4 standard PDF annotations round-tripped
     let reopened = match core
@@ -676,7 +694,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
         .expect("highlight annotation");
     assert_eq!(hl.page_index, 0);
     assert_eq!(hl.color, "#A8D5BA");
-    assert_eq!(hl.note, "Key thesis — verify citation.");
+    assert_eq!(hl.note, "Key thesis â€” verify citation.");
     assert!(!hl.rects.is_empty());
     assert!(
         hl.quoted_text.contains("Important"),
@@ -709,17 +727,25 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
         .expect("standalone note annotation");
     assert_eq!(note.page_index, 1);
     assert_eq!(note.color, "#F4D06F");
-    assert_eq!(note.note, "Standalone margin note — check figure 2.");
+    assert_eq!(note.note, "Standalone margin note â€” check figure 2.");
     assert!((note.rects[0].left - 0.42).abs() < 0.02);
     assert!((note.rects[0].top - 0.35).abs() < 0.02);
 
     // Deleting annotations and re-saving removes them from the PDF
     let remaining = vec![note.clone()];
     let after_delete = core
-        .save_pdf_annotations(&reopened.doc_id, &remaining)
-        .expect("save after deleting annotations");
+        .pdf()
+        .embed_pdf_document(
+            &reopened.doc_id,
+            PdfOverlayData {
+                annotations: remaining,
+                ..Default::default()
+            },
+        )
+        .expect("save after deleting annotations")
+        .annotations;
     assert_eq!(after_delete.len(), 1);
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 
     let reopened_after_delete = match core
         .open_pdf_document(&pdf_path, None)
@@ -770,7 +796,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
             }],
             color: "#1D4ED8".to_string(),
             quoted_text: String::new(),
-            note: "Callout — check latency budget".to_string(),
+            note: "Callout â€” check latency budget".to_string(),
             ink_strokes: Vec::new(),
             stroke_width: None,
             font_size: Some(14.0),
@@ -799,11 +825,19 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
     ];
 
     let saved = core
-        .save_pdf_annotations(&doc.doc_id, &annotations)
-        .expect("embed text box and ink annotations");
+        .pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                annotations,
+                ..Default::default()
+            },
+        )
+        .expect("embed text box and ink annotations")
+        .annotations;
     assert_eq!(saved.len(), 2);
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen fresh with real PDFium and verify standard FreeText and Ink annotations round-tripped
     let reopened = match core
@@ -823,7 +857,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
         .expect("text box annotation");
     assert_eq!(tb.page_index, 0);
     assert_eq!(tb.color, "#1D4ED8");
-    assert_eq!(tb.note, "Callout — check latency budget");
+    assert_eq!(tb.note, "Callout â€” check latency budget");
     assert_eq!(tb.rects.len(), 1);
     assert!((tb.rects[0].left - 0.15).abs() < 0.01);
     assert!((tb.rects[0].top - 0.20).abs() < 0.01);
@@ -857,10 +891,18 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
     moved_tb.note = "Moved & resized callout".to_string();
 
     let after_edit = core
-        .save_pdf_annotations(&reopened.doc_id, &[moved_tb])
-        .expect("save updated text box and deleted ink");
+        .pdf()
+        .embed_pdf_document(
+            &reopened.doc_id,
+            PdfOverlayData {
+                annotations: vec![moved_tb],
+                ..Default::default()
+            },
+        )
+        .expect("save updated text box and deleted ink")
+        .annotations;
     assert_eq!(after_edit.len(), 1);
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 
     let reopened_after = match core
         .open_pdf_document(&pdf_path, None)
@@ -907,7 +949,7 @@ fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_tr
     assert_eq!(doc.pages[0].rotation_degrees, 0);
 
     // Reject empty page plan (cannot delete all pages)
-    assert!(core.apply_pdf_page_plan(&doc.doc_id, &[]).is_err());
+    assert!(core.pdf().apply_pdf_page_plan(&doc.doc_id, &[]).is_err());
 
     let original_plan = vec![
         PdfPageSpec {
@@ -924,7 +966,7 @@ fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_tr
         },
     ];
 
-    // Reorder Gamma first (rotated 90° CW), insert blank Letter page, keep Alpha (rotated 180°), delete Beta
+    // Reorder Gamma first (rotated 90Â° CW), insert blank Letter page, keep Alpha (rotated 180Â°), delete Beta
     let edited_plan = vec![
         PdfPageSpec {
             source: PdfPageSource::Original { page_index: 2 },
@@ -944,7 +986,7 @@ fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_tr
     ];
 
     let live_pages = core
-        .apply_pdf_page_plan(&doc.doc_id, &edited_plan)
+        .pdf().apply_pdf_page_plan(&doc.doc_id, &edited_plan)
         .expect("apply edited page plan");
     assert_eq!(live_pages.len(), 3);
     assert_eq!(live_pages[0].rotation_degrees, 90);
@@ -957,18 +999,18 @@ fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_tr
 
     // Live rendering reflects rotated landscape aspect ratio on page 0
     let rendered0 = core
-        .render_pdf_page(&doc.doc_id, 0, 792)
+        .pdf().render_pdf_page(&doc.doc_id, 0, 792)
         .expect("render rotated page 0");
     assert!(rendered0.width > rendered0.height);
 
     // Undo back to original plan restores deleted Beta page intact
     let undone_pages = core
-        .apply_pdf_page_plan(&doc.doc_id, &original_plan)
+        .pdf().apply_pdf_page_plan(&doc.doc_id, &original_plan)
         .expect("undo page plan");
     assert_eq!(undone_pages.len(), 3);
     assert_eq!(undone_pages[0].rotation_degrees, 0);
     let beta_spans = core
-        .get_pdf_page_text(&doc.doc_id, 1)
+        .pdf().get_pdf_page_text(&doc.doc_id, 1)
         .expect("read restored beta page");
     assert!(
         beta_spans.iter().any(|s| s.text.contains("Beta Page")),
@@ -976,16 +1018,24 @@ fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_tr
     );
 
     // Redo edited plan and save to disk via PDFium
-    core.apply_pdf_page_plan(&doc.doc_id, &edited_plan)
+    core.pdf().apply_pdf_page_plan(&doc.doc_id, &edited_plan)
         .expect("redo edited page plan");
     let saved_pages = core
-        .save_pdf_pages(&doc.doc_id)
-        .expect("save updated page structure");
+        .pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                page_specs: Some(edited_plan.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("save updated page structure")
+        .pages;
     assert_eq!(saved_pages.len(), 3);
     assert_eq!(saved_pages[0].rotation_degrees, 90);
     assert_eq!(saved_pages[2].rotation_degrees, 180);
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen fresh with real PDFium and verify round-trip page counts, rotations, and content
     let reopened = match core
@@ -1002,21 +1052,21 @@ fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_tr
     assert_eq!(reopened.pages[2].rotation_degrees, 180);
 
     let p0_text = core
-        .get_pdf_page_text(&reopened.doc_id, 0)
+        .pdf().get_pdf_page_text(&reopened.doc_id, 0)
         .expect("page 0 text");
     assert!(p0_text.iter().any(|s| s.text.contains("Gamma Page")));
 
     let p1_text = core
-        .get_pdf_page_text(&reopened.doc_id, 1)
+        .pdf().get_pdf_page_text(&reopened.doc_id, 1)
         .expect("blank page 1 text");
     assert!(p1_text.is_empty(), "inserted blank page should have no text");
 
     let p2_text = core
-        .get_pdf_page_text(&reopened.doc_id, 2)
+        .pdf().get_pdf_page_text(&reopened.doc_id, 2)
         .expect("page 2 text");
     assert!(p2_text.iter().any(|s| s.text.contains("Alpha Page")));
 
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 }
 
 #[test]
@@ -1046,7 +1096,7 @@ fn merges_external_pdf_and_extracts_selected_pages_to_new_pdf_via_pdfium() {
     );
 
     let inspected = core
-        .inspect_pdf_pages(&appendix_path)
+        .pdf().inspect_pdf_pages(&appendix_path)
         .expect("inspect appendix pages");
     assert_eq!(inspected.len(), 2);
 
@@ -1085,20 +1135,27 @@ fn merges_external_pdf_and_extracts_selected_pages_to_new_pdf_via_pdfium() {
     ];
 
     let merged_pages = core
-        .apply_pdf_page_plan(&doc.doc_id, &merged_plan)
+        .pdf().apply_pdf_page_plan(&doc.doc_id, &merged_plan)
         .expect("apply merged plan");
     assert_eq!(merged_pages.len(), 4);
     assert_eq!(merged_pages[1].rotation_degrees, 270);
 
     // Extract selected pages [0, 1, 3] (Main One, rotated Appendix Alpha, Main Two) into a new PDF
     let extracted_path = docs_dir.path().join("excerpt.pdf");
-    core.extract_pdf_pages(&doc.doc_id, &[0, 1, 3], &extracted_path)
+    core.pdf().extract_pdf_pages(&doc.doc_id, &[0, 1, 3], &extracted_path)
         .expect("extract selected pages");
 
     // Persist the merged active document too
-    core.save_pdf_pages(&doc.doc_id)
+    core.pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                page_specs: Some(merged_plan.clone()),
+                ..Default::default()
+            },
+        )
         .expect("save merged document");
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Verify merged document on reopen via PDFium
     let reopened_main = match core
@@ -1111,16 +1168,16 @@ fn merges_external_pdf_and_extracts_selected_pages_to_new_pdf_via_pdfium() {
     assert_eq!(reopened_main.page_count, 4);
     assert_eq!(reopened_main.pages[1].rotation_degrees, 270);
     assert!(core
-        .get_pdf_page_text(&reopened_main.doc_id, 1)
+        .pdf().get_pdf_page_text(&reopened_main.doc_id, 1)
         .expect("page 1 text")
         .iter()
         .any(|s| s.text.contains("Appendix Alpha")));
     assert!(core
-        .get_pdf_page_text(&reopened_main.doc_id, 2)
+        .pdf().get_pdf_page_text(&reopened_main.doc_id, 2)
         .expect("page 2 text")
         .iter()
         .any(|s| s.text.contains("Appendix Beta")));
-    core.close_pdf_document(&reopened_main.doc_id);
+    core.pdf().close_pdf_document(&reopened_main.doc_id);
 
     // Verify extracted PDF on open via PDFium
     let reopened_excerpt = match core
@@ -1135,21 +1192,21 @@ fn merges_external_pdf_and_extracts_selected_pages_to_new_pdf_via_pdfium() {
     assert_eq!(reopened_excerpt.pages[1].rotation_degrees, 270);
     assert_eq!(reopened_excerpt.pages[2].rotation_degrees, 0);
     assert!(core
-        .get_pdf_page_text(&reopened_excerpt.doc_id, 0)
+        .pdf().get_pdf_page_text(&reopened_excerpt.doc_id, 0)
         .expect("excerpt page 0")
         .iter()
         .any(|s| s.text.contains("Main Page One")));
     assert!(core
-        .get_pdf_page_text(&reopened_excerpt.doc_id, 1)
+        .pdf().get_pdf_page_text(&reopened_excerpt.doc_id, 1)
         .expect("excerpt page 1")
         .iter()
         .any(|s| s.text.contains("Appendix Alpha")));
     assert!(core
-        .get_pdf_page_text(&reopened_excerpt.doc_id, 2)
+        .pdf().get_pdf_page_text(&reopened_excerpt.doc_id, 2)
         .expect("excerpt page 2")
         .iter()
         .any(|s| s.text.contains("Main Page Two")));
-    core.close_pdf_document(&reopened_excerpt.doc_id);
+    core.pdf().close_pdf_document(&reopened_excerpt.doc_id);
 }
 
 #[test]
@@ -1174,7 +1231,7 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
     };
 
     let blocks = core
-        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .pdf().get_pdf_page_text_blocks(&doc.doc_id, 0)
         .expect("read page text blocks");
     assert_eq!(blocks.len(), 2);
 
@@ -1204,11 +1261,11 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
             text: "Updated With Fallback Font".to_string(),
         },
     ];
-    core.apply_pdf_text_edits(&doc.doc_id, &edits)
+    core.pdf().apply_pdf_text_edits(&doc.doc_id, &edits)
         .expect("apply live text edits");
 
     let live_text: String = core
-        .get_pdf_page_text(&doc.doc_id, 0)
+        .pdf().get_pdf_page_text(&doc.doc_id, 0)
         .expect("live text")
         .into_iter()
         .map(|s| s.text)
@@ -1219,7 +1276,7 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
 
     // Re-reading text blocks after subsetted replacement must preserve base object_index values
     let blocks_after_edit = core
-        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .pdf().get_pdf_page_text_blocks(&doc.doc_id, 0)
         .expect("re-read text blocks after edit");
     let sub_after_edit = blocks_after_edit
         .iter()
@@ -1228,10 +1285,10 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
     assert_eq!(sub_after_edit.text, "Updated With Fallback Font");
 
     // Undo back to empty edits restores the original base text cleanly
-    core.apply_pdf_text_edits(&doc.doc_id, &[])
+    core.pdf().apply_pdf_text_edits(&doc.doc_id, &[])
         .expect("undo live text edits");
     let restored_text: String = core
-        .get_pdf_page_text(&doc.doc_id, 0)
+        .pdf().get_pdf_page_text(&doc.doc_id, 0)
         .expect("restored text")
         .into_iter()
         .map(|s| s.text)
@@ -1241,9 +1298,16 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
     assert!(restored_text.contains("Original Subsetted Paragraph"));
 
     // Re-apply and save into the .pdf
-    core.save_pdf_content_edits(&doc.doc_id, &edits, &[], &[])
+    core.pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                text_edits: edits.clone(),
+                ..Default::default()
+            },
+        )
         .expect("save text edits");
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen via real PDFium and verify persisted text
     let reopened = match core
@@ -1254,7 +1318,7 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
         other => panic!("expected Opened, got {other:?}"),
     };
     let persisted_text: String = core
-        .get_pdf_page_text(&reopened.doc_id, 0)
+        .pdf().get_pdf_page_text(&reopened.doc_id, 0)
         .expect("persisted text")
         .into_iter()
         .map(|s| s.text)
@@ -1264,7 +1328,7 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
     assert!(persisted_text.contains("Updated With Fallback Font"));
     assert!(!persisted_text.contains("Original Standard Heading"));
     assert!(!persisted_text.contains("Original Subsetted Paragraph"));
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 }
 
 #[test]
@@ -1286,7 +1350,7 @@ fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
     img.save(&img_path).expect("save signature png");
 
     let data_url = core
-        .read_image_as_data_url(&img_path)
+        .pdf().read_image_as_data_url(&img_path)
         .expect("read image as data url");
     assert!(data_url.starts_with("data:image/png;base64,"));
 
@@ -1310,9 +1374,16 @@ fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
         image_data_url: data_url,
     };
 
-    core.save_pdf_content_edits(&doc.doc_id, &[], &[placement], &[])
+    core.pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                images: vec![placement],
+                ..Default::default()
+            },
+        )
         .expect("save image placement");
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen via real PDFium and verify rendered pixels inside the placed image rect are red
     let reopened = match core
@@ -1323,7 +1394,7 @@ fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
         other => panic!("expected Opened, got {other:?}"),
     };
     let rendered = core
-        .render_pdf_page(&reopened.doc_id, 0, 612)
+        .pdf().render_pdf_page(&reopened.doc_id, 0, 612)
         .expect("render page 0 with image");
     let rgba = image::load_from_memory(&rendered.png_bytes)
         .expect("decode rendered page")
@@ -1336,7 +1407,7 @@ fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
         pixel[0] > 180 && pixel[1] < 60 && pixel[2] < 60,
         "expected red signature pixel at ({cx},{cy}), got {pixel:?}"
     );
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 }
 
 #[test]
@@ -1407,10 +1478,18 @@ fn reads_and_persists_acroform_text_checkbox_radio_and_select_fields_via_pdfium_
     }
 
     let saved_fields = core
-        .save_pdf_content_edits(&doc.doc_id, &[], &[], &updated)
-        .expect("save acroform edits");
+        .pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                form_fields: updated,
+                ..Default::default()
+            },
+        )
+        .expect("save acroform edits")
+        .form_fields;
     assert_eq!(saved_fields.len(), 5);
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen via real PDFium and verify all persisted AcroForm values
     let reopened = match core
@@ -1455,7 +1534,7 @@ fn reads_and_persists_acroform_text_checkbox_radio_and_select_fields_via_pdfium_
         .expect("reopened select");
     assert_eq!(select_after.value, "Japan");
 
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 }
 
 #[test]
@@ -1486,7 +1565,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
 
     // Locate text block for in-place text edit
     let blocks = core
-        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .pdf().get_pdf_page_text_blocks(&doc.doc_id, 0)
         .expect("read page 0 text blocks");
     let target_block = blocks
         .iter()
@@ -1566,7 +1645,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
     }];
 
     let saved_overlay = core
-        .save_pdf_overlay(
+        .pdf().save_pdf_overlay(
             &doc.doc_id,
             PdfOverlayData {
                 overlay_mode: true,
@@ -1592,7 +1671,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
         "Saving a PDF Overlay must never mutate source .pdf bytes on disk"
     );
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen the PDF Document and verify the PDF Overlay auto-reloads everything
     let reopened = match core
@@ -1620,12 +1699,12 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
 
     // Live PDFium document reflects the restored overlaid text edit
     let matches = core
-        .search_pdf_document(&reopened.doc_id, "Revised Clause Gamma", true)
+        .pdf().search_pdf_document(&reopened.doc_id, "Revised Clause Gamma", true)
         .expect("search overlaid text");
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].page_index, 0);
 
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 }
 
 #[test]
@@ -1653,7 +1732,7 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
         other => panic!("expected Opened, got {other:?}"),
     };
     let blocks = core
-        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .pdf().get_pdf_page_text_blocks(&doc.doc_id, 0)
         .expect("get text blocks");
     let target_block = blocks
         .iter()
@@ -1717,17 +1796,17 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
         form_fields: vec![],
     };
 
-    core.save_pdf_overlay(&doc.doc_id, overlay_data.clone())
+    core.pdf().save_pdf_overlay(&doc.doc_id, overlay_data.clone())
         .expect("save overlay");
 
     // Save a Copy rejects overwriting the currently open source PDF
     let overwrite_err = core
-        .save_pdf_copy(&doc.doc_id, &pdf_path, overlay_data.clone())
+        .pdf().save_pdf_copy(&doc.doc_id, &pdf_path, overlay_data.clone())
         .expect_err("save_pdf_copy must reject overwriting the original source PDF");
     assert!(matches!(overwrite_err, CoreError::Pdf(_)));
 
     // 1. Save a Copy writes an embedded copy to a new path without altering the original
-    core.save_pdf_copy(&doc.doc_id, &copy_path, overlay_data.clone())
+    core.pdf().save_pdf_copy(&doc.doc_id, &copy_path, overlay_data.clone())
         .expect("save pdf copy");
     assert_eq!(
         original_bytes,
@@ -1749,14 +1828,15 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
     assert_eq!(opened_copy.annotations[0].note, "Ready to embed");
     assert_eq!(opened_copy.pages[0].rotation_degrees, 90);
     let copy_matches = clean_core
-        .search_pdf_document(&opened_copy.doc_id, "Final Heading One", true)
+        .pdf().search_pdf_document(&opened_copy.doc_id, "Final Heading One", true)
         .expect("search copy text");
     assert_eq!(copy_matches.len(), 1);
-    clean_core.close_pdf_document(&opened_copy.doc_id);
+    clean_core.pdf().close_pdf_document(&opened_copy.doc_id);
 
     // 2. Embed into PDF bakes the overlay into the source PDF and clears the stale overlay
     let embedded_doc = core
-        .embed_pdf_overlay(&doc.doc_id, overlay_data)
+        .pdf()
+        .embed_pdf_document(&doc.doc_id, overlay_data)
         .expect("embed pdf overlay");
     assert!(embedded_doc.overlay.is_none());
     assert_eq!(embedded_doc.bookmarks.len(), 1);
@@ -1767,7 +1847,7 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
         std::fs::read(&pdf_path).expect("read embedded source bytes"),
         "Embed into PDF must update the source .pdf on disk"
     );
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopening in the SAME core must see no stale overlay and all embedded structures
     let reopened = match core
@@ -1787,10 +1867,10 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
     assert_eq!(reopened.annotations[0].note, "Ready to embed");
     assert_eq!(reopened.pages[0].rotation_degrees, 90);
     let source_matches = core
-        .search_pdf_document(&reopened.doc_id, "Final Heading One", true)
+        .pdf().search_pdf_document(&reopened.doc_id, "Final Heading One", true)
         .expect("search embedded source text");
     assert_eq!(source_matches.len(), 1);
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 }
 
 #[test]
@@ -1846,13 +1926,13 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
         form_fields: vec![],
     };
     let saved = core
-        .save_pdf_overlay(&doc.doc_id, overlay_data.clone())
+        .pdf().save_pdf_overlay(&doc.doc_id, overlay_data.clone())
         .expect("save overlay");
     assert!(!saved.hash_mismatch);
-    assert!(core.poll_external_pdf_changes().is_empty());
+    assert!(core.pdf().poll_external_pdf_changes().is_empty());
 
     // Close PDF, modify the source .pdf externally, and reopen -> must detect SHA-256 mismatch
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
     write_test_pdf(
         &pdf_path,
         &[PageSpec::letter(vec!["Version Two External Edit".to_string()])],
@@ -1887,7 +1967,7 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
     assert_eq!(reopened.bookmarks.len(), 1);
 
     // Resolution A: Embed to Copy writes an embedded copy without modifying the externally-edited source
-    core.save_pdf_copy(&reopened.doc_id, &conflict_copy_path, overlay_data.clone())
+    core.pdf().save_pdf_copy(&reopened.doc_id, &conflict_copy_path, overlay_data.clone())
         .expect("embed to copy");
     assert_eq!(
         external_bytes,
@@ -1902,11 +1982,11 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
     };
     assert_eq!(opened_copy.annotations.len(), 1);
     assert_eq!(opened_copy.bookmarks.len(), 1);
-    clean_core.close_pdf_document(&opened_copy.doc_id);
+    clean_core.pdf().close_pdf_document(&opened_copy.doc_id);
 
     // Resolution B: Keep Overlay reloads the externally modified PDF and rebinds the overlay SHA-256
     let kept_doc = core
-        .keep_pdf_overlay(&reopened.doc_id, overlay_data.clone())
+        .pdf().keep_pdf_overlay(&reopened.doc_id, overlay_data.clone())
         .expect("keep overlay");
     let kept_overlay = kept_doc.overlay.as_ref().expect("kept overlay snapshot");
     assert!(!kept_overlay.hash_mismatch);
@@ -1918,37 +1998,37 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
         &[PageSpec::letter(vec!["Version Three Live External Edit".to_string()])],
         None,
     );
-    let external_changes = core.poll_external_pdf_changes();
+    let external_changes = core.pdf().poll_external_pdf_changes();
     assert_eq!(external_changes.len(), 1);
     assert_ne!(
         external_changes[0].source_sha256,
         external_changes[0].saved_sha256
     );
     // Subsequent poll with no new file change does not re-emit
-    assert!(core.poll_external_pdf_changes().is_empty());
+    assert!(core.pdf().poll_external_pdf_changes().is_empty());
 
     // Keep Overlay after live external edit reloads PDFium so the live document reflects Version Three
     let kept_live = core
-        .keep_pdf_overlay(&reopened.doc_id, overlay_data.clone())
+        .pdf().keep_pdf_overlay(&reopened.doc_id, overlay_data.clone())
         .expect("keep overlay after live edit");
     assert!(!kept_live.overlay.as_ref().expect("overlay").hash_mismatch);
     let live_matches = core
-        .search_pdf_document(&reopened.doc_id, "Version Three Live External Edit", true)
+        .pdf().search_pdf_document(&reopened.doc_id, "Version Three Live External Edit", true)
         .expect("search live reloaded text");
     assert_eq!(live_matches.len(), 1);
 
     // Resolution C: Clear Overlay removes the local overlay and reloads clean source PDF from disk
     let cleared_doc = core
-        .clear_pdf_overlay(&reopened.doc_id)
+        .pdf().clear_pdf_overlay(&reopened.doc_id)
         .expect("clear pdf overlay");
     assert!(cleared_doc.overlay.is_none());
     assert!(cleared_doc.annotations.is_empty());
     assert!(cleared_doc.bookmarks.is_empty());
     let matches = core
-        .search_pdf_document(&cleared_doc.doc_id, "Version Three Live External Edit", true)
+        .pdf().search_pdf_document(&cleared_doc.doc_id, "Version Three Live External Edit", true)
         .expect("search reloaded pdf");
     assert_eq!(matches.len(), 1);
-    core.close_pdf_document(&reopened.doc_id);
+    core.pdf().close_pdf_document(&reopened.doc_id);
 
     // Reopening after Clear Overlay confirms no overlay remains
     let reopened_clean = match core
@@ -1960,5 +2040,6 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
     };
     assert!(reopened_clean.overlay.is_none());
     assert!(reopened_clean.annotations.is_empty());
-    core.close_pdf_document(&reopened_clean.doc_id);
+    core.pdf().close_pdf_document(&reopened_clean.doc_id);
 }
+

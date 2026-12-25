@@ -8,7 +8,6 @@
     PdfImagePlacement,
     PdfNormalizedPoint,
     PdfNormalizedRect,
-    PdfPageDimension,
     PdfSearchMatch,
     PdfTextBlock,
     PdfTextEdit,
@@ -68,6 +67,7 @@
     scrollTopToBookmarkLocation,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
+  import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
   import BookmarksDrawer from "./BookmarksDrawer.svelte";
   import FindReplaceBar from "./FindReplaceBar.svelte";
   import PdfAnnotationStrip, {
@@ -82,93 +82,90 @@
 
   interface Props {
     ipc: JazzDocsIpc;
-    docId: string | null;
-    path: string;
-    title: string;
-    pages: PdfPageDimension[];
-    pagesVersion: number;
-    bookmarks: PdfBookmarkItem[];
-    annotations: PdfAnnotation[];
-    textEdits: PdfTextEdit[];
-    images: PdfImagePlacement[];
-    formFields: PdfFormFieldInfo[];
-    locked: boolean;
-    incorrectPassword: boolean;
-    passwordAttemptSeq: number;
+    session: PdfDocumentSession;
     findBarOpen: boolean;
     bookmarksDrawerOpen: boolean;
-    annotationStripOpen: boolean;
-    pageManagerOpen: boolean;
-    pageOperationBusy: boolean;
     onUnlock: (password: string) => Promise<void>;
     onCancelUnlock: () => void;
     onCloseFindBar: () => void;
     onCloseBookmarksDrawer: () => void;
-    onOpenAnnotationStrip: () => void;
-    onCloseAnnotationStrip: () => void;
-    onClosePageManager: () => void;
-    onBookmarksChange: (next: PdfBookmarkItem[]) => void;
-    onAnnotationsChange: (next: PdfAnnotation[]) => void;
-    onTextEditsChange: (next: PdfTextEdit[]) => Promise<void>;
-    onImagesChange: (next: PdfImagePlacement[]) => void;
-    onFormFieldsChange: (next: PdfFormFieldInfo[]) => void;
     onError: (message: string) => void;
-    onRotatePages: (
-      selectedIndices: number[],
-      deltaDegrees: number,
-    ) => Promise<number[] | null>;
-    onMovePages: (
-      selectedIndices: number[],
-      direction: "up" | "down",
-    ) => Promise<number[] | null>;
-    onReorderPage: (fromIndex: number, toIndex: number) => Promise<number[] | null>;
-    onDeletePages: (selectedIndices: number[]) => Promise<number[] | null>;
-    onInsertBlankPage: (afterIndex: number | null) => Promise<number[] | null>;
-    onMergePdf: (afterIndex: number | null) => Promise<number[] | null>;
-    onExtractPages: (selectedIndices: number[]) => Promise<void>;
   }
 
   let {
     ipc,
-    docId,
-    path,
-    title,
-    pages,
-    pagesVersion,
-    bookmarks,
-    annotations,
-    textEdits,
-    images,
-    formFields,
-    locked,
-    incorrectPassword,
-    passwordAttemptSeq,
+    session,
     findBarOpen,
     bookmarksDrawerOpen,
-    annotationStripOpen,
-    pageManagerOpen,
-    pageOperationBusy,
     onUnlock,
     onCancelUnlock,
     onCloseFindBar,
     onCloseBookmarksDrawer,
-    onOpenAnnotationStrip,
-    onCloseAnnotationStrip,
-    onClosePageManager,
-    onBookmarksChange,
-    onAnnotationsChange,
-    onTextEditsChange,
-    onImagesChange,
-    onFormFieldsChange,
     onError,
-    onRotatePages,
-    onMovePages,
-    onReorderPage,
-    onDeletePages,
-    onInsertBlankPage,
-    onMergePdf,
-    onExtractPages,
   }: Props = $props();
+
+  const docId = $derived(session.docId);
+  const path = $derived(session.path);
+  const title = $derived(session.title);
+  const pages = $derived(session.pages);
+  const pagesVersion = $derived(session.pagesVersion);
+  const bookmarks = $derived(session.bookmarks);
+  const annotations = $derived(session.annotations);
+  const textEdits = $derived(session.textEdits);
+  const images = $derived(session.images);
+  const formFields = $derived(session.formFields);
+  const locked = $derived(session.locked);
+  const incorrectPassword = $derived(session.incorrectPassword);
+  const passwordAttemptSeq = $derived(session.passwordAttemptSeq);
+  const annotationStripOpen = $derived(session.annotationStripOpen);
+  const pageManagerOpen = $derived(session.pageManagerOpen);
+  const pageOperationBusy = $derived(session.pageOperationBusy);
+
+  function onOpenAnnotationStrip() {
+    session.annotationStripOpen = true;
+  }
+  function onCloseAnnotationStrip() {
+    session.annotationStripOpen = false;
+  }
+  function onClosePageManager() {
+    session.pageManagerOpen = false;
+  }
+  function onBookmarksChange(next: PdfBookmarkItem[]) {
+    session.setBookmarks(next);
+  }
+  function onAnnotationsChange(next: PdfAnnotation[]) {
+    session.setAnnotations(next);
+  }
+  function onTextEditsChange(next: PdfTextEdit[]) {
+    return session.setTextEdits(next);
+  }
+  function onImagesChange(next: PdfImagePlacement[]) {
+    session.setImages(next);
+  }
+  function onFormFieldsChange(next: PdfFormFieldInfo[]) {
+    session.setFormFields(next);
+  }
+  function onRotatePages(selectedIndices: number[], deltaDegrees: number) {
+    return session.rotatePages(selectedIndices, deltaDegrees);
+  }
+  function onMovePages(selectedIndices: number[], direction: "up" | "down") {
+    return session.movePages(selectedIndices, direction);
+  }
+  function onReorderPage(fromIndex: number, toIndex: number) {
+    return session.reorderPage(fromIndex, toIndex);
+  }
+  function onDeletePages(selectedIndices: number[]) {
+    return session.deletePages(selectedIndices);
+  }
+  function onInsertBlankPage(afterIndex: number | null) {
+    return session.insertBlankPage(afterIndex);
+  }
+  function onMergePdf(afterIndex: number | null) {
+    return session.mergePdf(afterIndex);
+  }
+  function onExtractPages(selectedIndices: number[]) {
+    return session.extractPages(selectedIndices);
+  }
 
   let scrollContainer = $state<HTMLDivElement | null>(null);
   let findBarRef = $state<FindReplaceBar | null>(null);

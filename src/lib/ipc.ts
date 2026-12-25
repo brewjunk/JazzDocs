@@ -286,21 +286,12 @@ export interface JazzDocsIpc {
     query: string,
     caseSensitive: boolean,
   ): Promise<PdfSearchMatch[]>;
-  savePdfBookmarks(
-    docId: string,
-    bookmarks: PdfBookmarkItem[],
-  ): Promise<PdfBookmarkItem[]>;
   getPdfPageText(docId: string, pageIndex: number): Promise<PdfTextSpan[]>;
-  savePdfAnnotations(
-    docId: string,
-    annotations: PdfAnnotation[],
-  ): Promise<PdfAnnotation[]>;
   inspectPdfPages(path: string): Promise<PdfPageDimension[]>;
   applyPdfPagePlan(
     docId: string,
     specs: PdfPageSpec[],
   ): Promise<PdfPageDimension[]>;
-  savePdfPages(docId: string): Promise<PdfPageDimension[]>;
   extractPdfPages(
     docId: string,
     pageIndices: number[],
@@ -311,17 +302,11 @@ export interface JazzDocsIpc {
     pageIndex: number,
   ): Promise<PdfTextBlock[]>;
   applyPdfTextEdits(docId: string, textEdits: PdfTextEdit[]): Promise<void>;
-  savePdfContentEdits(
-    docId: string,
-    textEdits: PdfTextEdit[],
-    images: PdfImagePlacement[],
-    formFields: PdfFormFieldInfo[],
-  ): Promise<PdfFormFieldInfo[]>;
   savePdfOverlay(
     docId: string,
     data: PdfOverlayData,
   ): Promise<PdfOverlaySnapshot>;
-  embedPdfOverlay(
+  embedPdfDocument(
     docId: string,
     data: PdfOverlayData,
   ): Promise<PdfDocumentInfo>;

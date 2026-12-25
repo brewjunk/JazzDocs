@@ -617,7 +617,8 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
         images: vec![],
         form_fields: vec![],
     };
-    core.save_pdf_overlay(&doc.doc_id, overlay_data.clone())
+    core.pdf()
+        .save_pdf_overlay(&doc.doc_id, overlay_data.clone())
         .expect("save pdf overlay");
 
     // Even when caller passes has_unembedded_overlay: false, AppCore checks the overlay store on disk
@@ -649,7 +650,8 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
     assert_eq!(dir_entries.len(), 2, "no hidden temp files should be created");
 
     // 4. After embedding the PDF Overlay, sharing the PDF succeeds via Outlook and Gmail
-    core.embed_pdf_overlay(&doc.doc_id, overlay_data)
+    core.pdf()
+        .embed_pdf_document(&doc.doc_id, overlay_data)
         .expect("embed pdf overlay");
 
     let shared_outlook = core
@@ -699,7 +701,7 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
         vec!["https://mail.google.com/mail/?view=cm&fs=1&su=contract.pdf".to_string()]
     );
 
-    core.close_pdf_document(&doc.doc_id);
+    core.pdf().close_pdf_document(&doc.doc_id);
 }
 
 #[test]

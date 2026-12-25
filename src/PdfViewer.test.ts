@@ -466,11 +466,11 @@ describe("PDF Document Viewer — Bookmarks & Notes Drawer and Editable Outline"
     // Save with Ctrl+S embeds updated Bookmarks and clears dirty indicator
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfBookmarks).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
 
-    const saved = fake.savedPdfBookmarks[0].bookmarks;
+    const saved = fake.embeddedPdfDocuments[0].data.bookmarks;
     expect(saved.map((b) => b.title)).toEqual(["Introduction", "Key Diagram"]);
     expect(saved[1].pageIndex).toBe(2);
     expect(saved[1].yPt).not.toBeNull();
@@ -489,9 +489,9 @@ describe("PDF Document Viewer — Bookmarks & Notes Drawer and Editable Outline"
     await user.type(activeRename, "Overview");
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfBookmarks).toHaveLength(2);
+      expect(fake.embeddedPdfDocuments).toHaveLength(2);
     });
-    expect(fake.savedPdfBookmarks[1].bookmarks[0].title).toBe("Overview");
+    expect(fake.embeddedPdfDocuments[1].data.bookmarks[0].title).toBe("Overview");
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
   });
 });
@@ -701,11 +701,11 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfAnnotations).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
 
-    const persisted = fake.savedPdfAnnotations[0].annotations;
+    const persisted = fake.embeddedPdfDocuments[0].data.annotations;
     expect(persisted).toHaveLength(3);
     expect(persisted.find((a) => a.kind === "highlight")).toMatchObject({
       color: "#A8D5BA",
@@ -854,11 +854,11 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfAnnotations).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
 
-    const persisted = fake.savedPdfAnnotations[0].annotations;
+    const persisted = fake.embeddedPdfDocuments[0].data.annotations;
     expect(persisted).toHaveLength(2);
 
     const savedTextBox = persisted.find((a) => a.kind === "textBox");
@@ -982,11 +982,11 @@ describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Inse
     expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfPages).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
 
-    const persistedPages = fake.savedPdfPages[0].pages;
+    const persistedPages = fake.embeddedPdfDocuments[0].pages;
     expect(persistedPages).toHaveLength(4);
     expect(persistedPages[0]).toMatchObject({
       text: "Alpha Slide",
@@ -1082,9 +1082,9 @@ describe("PDF Document Viewer — Page Operations (Rotate, Reorder, Delete, Inse
     // Ctrl+S saves the merged 4-page active document
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfPages).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
-    expect(fake.savedPdfPages[0].pages.map((p) => p.text)).toEqual([
+    expect(fake.embeddedPdfDocuments[0].pages.map((p) => p.text)).toEqual([
       "Report Cover",
       "Appendix Table",
       "Appendix Notes",
@@ -1182,9 +1182,9 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
     // Ctrl+S persists the modified text object
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfContentEdits).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
-    expect(fake.savedPdfContentEdits[0].textEdits).toEqual([
+    expect(fake.embeddedPdfDocuments[0].data.textEdits).toEqual([
       { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text" },
     ]);
   });
@@ -1273,10 +1273,10 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
     // Ctrl+S persists the placed image
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfContentEdits).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
-    expect(fake.savedPdfContentEdits[0].images).toHaveLength(1);
-    expect(fake.savedPdfContentEdits[0].images[0].rect.width).toBeGreaterThan(
+    expect(fake.embeddedPdfDocuments[0].data.images).toHaveLength(1);
+    expect(fake.embeddedPdfDocuments[0].data.images[0].rect.width).toBeGreaterThan(
       0.35,
     );
   });
@@ -1403,9 +1403,9 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
     // Ctrl+S persists all filled AcroForm values
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => {
-      expect(fake.savedPdfContentEdits).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
-    const persisted = fake.savedPdfContentEdits[0].formFields;
+    const persisted = fake.embeddedPdfDocuments[0].data.formFields;
     expect(persisted.find((f) => f.name === "full_name")?.value).toBe(
       "Miles Davis",
     );
@@ -1452,14 +1452,14 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     await user.type(titleInput, "Overlay Bookmark{Enter}");
     expect(screen.getByText("Overlay Bookmark")).toBeInTheDocument();
 
-    // Save via File -> Save to PDF Overlay (must NOT mutate source via savePdfBookmarks)
+    // Save via File -> Save to PDF Overlay (must NOT mutate source via embedPdfDocument)
     await user.click(screen.getByRole("button", { name: "File" }));
     await user.click(screen.getByRole("menuitem", { name: "Save to PDF Overlay" }));
 
     await waitFor(() => {
       expect(fake.savedPdfOverlays).toHaveLength(1);
     });
-    expect(fake.savedPdfBookmarks).toHaveLength(0);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
     expect(fake.savedPdfOverlays[0].data.bookmarks).toHaveLength(1);
     expect(fake.savedPdfOverlays[0].data.bookmarks[0].title).toBe("Overlay Bookmark");
     expect(screen.getByText(/PDF Overlay active/i)).toBeInTheDocument();
@@ -1488,7 +1488,7 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     await waitFor(() => {
       expect(fake.savedPdfOverlays).toHaveLength(3);
     });
-    expect(fake.savedPdfBookmarks).toHaveLength(0);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
     expect(fake.savedPdfOverlays[2].data.bookmarks).toHaveLength(2);
 
     // Close and reopen the PDF -> automatically restores overlaid bookmarks and Overlay Mode
@@ -1540,14 +1540,14 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     });
     expect(fake.savedPdfCopies[0].outputPath).toBe("C:/Docs/proposal-copy.pdf");
     expect(fake.savedPdfCopies[0].data.bookmarks[0].title).toBe("Baked Bookmark");
-    expect(fake.embeddedPdfOverlays).toHaveLength(0);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
 
     // 2. One-click Embed into PDF bakes the overlay into the source PDF and clears the overlay banner
     await user.click(screen.getByRole("button", { name: "Embed into PDF" }));
     await waitFor(() => {
-      expect(fake.embeddedPdfOverlays).toHaveLength(1);
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
-    expect(fake.embeddedPdfOverlays[0].path).toBe("C:/Docs/proposal.pdf");
+    expect(fake.embeddedPdfDocuments[0].path).toBe("C:/Docs/proposal.pdf");
     expect(screen.queryByText(/PDF Overlay active/i)).not.toBeInTheDocument();
     expect(screen.getByText("Baked Bookmark")).toBeInTheDocument();
   });
@@ -1661,7 +1661,7 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     // Ctrl+S and Save to PDF Overlay must not bypass the conflict banner
     await user.keyboard("{Control>}s{/Control}");
     expect(fake.savedPdfOverlays).toHaveLength(1);
-    expect(fake.embeddedPdfOverlays).toHaveLength(0);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
     expect(
       screen.getByText(/Choose Reload PDF or Keep Overlay in the banner before saving/i),
     ).toBeInTheDocument();

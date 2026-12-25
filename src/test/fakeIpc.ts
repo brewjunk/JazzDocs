@@ -10,7 +10,6 @@ import type {
   PdfBookmarkItem,
   PdfDocumentInfo,
   PdfFormFieldInfo,
-  PdfImagePlacement,
   PdfOverlayData,
   PdfOverlaySnapshot,
   PdfPageDimension,
@@ -45,20 +44,6 @@ export interface FakePdfPage {
   textBlocks?: PdfTextBlock[];
 }
 
-export interface FakePdfContentEditsSaveCall {
-  docId: string;
-  path: string;
-  textEdits: PdfTextEdit[];
-  images: PdfImagePlacement[];
-  formFields: PdfFormFieldInfo[];
-}
-
-export interface FakePdfPagesSaveCall {
-  docId: string;
-  path: string;
-  pages: FakePdfPage[];
-}
-
 export interface FakePdfExtractCall {
   docId: string;
   pageIndices: number[];
@@ -81,10 +66,11 @@ export interface FakePdfOverlaySaveCall {
   data: PdfOverlayData;
 }
 
-export interface FakePdfOverlayEmbedCall {
+export interface FakePdfEmbedCall {
   docId: string;
   path: string;
   data: PdfOverlayData;
+  pages: FakePdfPage[];
 }
 
 export interface FakePdfCopySaveCall {
@@ -92,18 +78,6 @@ export interface FakePdfCopySaveCall {
   sourcePath: string;
   outputPath: string;
   data: PdfOverlayData;
-}
-
-export interface FakePdfBookmarksSaveCall {
-  docId: string;
-  path: string;
-  bookmarks: PdfBookmarkItem[];
-}
-
-export interface FakePdfAnnotationsSaveCall {
-  docId: string;
-  path: string;
-  annotations: PdfAnnotation[];
 }
 
 export interface FakeIpcOptions {
@@ -161,12 +135,8 @@ export interface FakeIpcController {
   sessionSaves: SessionState[];
   unwatchedPaths: string[];
   renderedPdfPages: FakePdfRenderCall[];
-  savedPdfBookmarks: FakePdfBookmarksSaveCall[];
-  savedPdfAnnotations: FakePdfAnnotationsSaveCall[];
-  savedPdfPages: FakePdfPagesSaveCall[];
-  savedPdfContentEdits: FakePdfContentEditsSaveCall[];
   savedPdfOverlays: FakePdfOverlaySaveCall[];
-  embeddedPdfOverlays: FakePdfOverlayEmbedCall[];
+  embeddedPdfDocuments: FakePdfEmbedCall[];
   keptPdfOverlays: FakePdfOverlaySaveCall[];
   savedPdfCopies: FakePdfCopySaveCall[];
   clearedPdfOverlays: string[];
@@ -277,12 +247,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const sessionSaves: SessionState[] = [];
   const unwatchedPaths: string[] = [];
   const renderedPdfPages: FakePdfRenderCall[] = [];
-  const savedPdfBookmarks: FakePdfBookmarksSaveCall[] = [];
-  const savedPdfAnnotations: FakePdfAnnotationsSaveCall[] = [];
-  const savedPdfPages: FakePdfPagesSaveCall[] = [];
-  const savedPdfContentEdits: FakePdfContentEditsSaveCall[] = [];
   const savedPdfOverlays: FakePdfOverlaySaveCall[] = [];
-  const embeddedPdfOverlays: FakePdfOverlayEmbedCall[] = [];
+  const embeddedPdfDocuments: FakePdfEmbedCall[] = [];
   const keptPdfOverlays: FakePdfOverlaySaveCall[] = [];
   const savedPdfCopies: FakePdfCopySaveCall[] = [];
   const clearedPdfOverlays: string[] = [];
@@ -410,12 +376,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     sessionSaves,
     unwatchedPaths,
     renderedPdfPages,
-    savedPdfBookmarks,
-    savedPdfAnnotations,
-    savedPdfPages,
-    savedPdfContentEdits,
     savedPdfOverlays,
-    embeddedPdfOverlays,
+    embeddedPdfDocuments,
     keptPdfOverlays,
     savedPdfCopies,
     clearedPdfOverlays,
@@ -728,23 +690,6 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       });
       return matches;
     },
-    async savePdfBookmarks(
-      docId: string,
-      bookmarks: PdfBookmarkItem[],
-    ): Promise<PdfBookmarkItem[]> {
-      const entry = openPdfMap.get(docId);
-      if (!entry) {
-        throw new Error(`PDF Document '${docId}' is not open`);
-      }
-      const persisted = cloneBookmarkTree(bookmarks);
-      entry.fixture.bookmarks = persisted;
-      savedPdfBookmarks.push({
-        docId,
-        path: entry.path,
-        bookmarks: cloneBookmarkTree(persisted),
-      });
-      return cloneBookmarkTree(persisted);
-    },
     async getPdfPageText(docId: string, pageIndex: number): Promise<PdfTextSpan[]> {
       const entry = openPdfMap.get(docId);
       if (!entry) {
@@ -755,23 +700,6 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         throw new Error(`Page index ${pageIndex} out of bounds`);
       }
       return defaultTextSpansForPage(page);
-    },
-    async savePdfAnnotations(
-      docId: string,
-      annotations: PdfAnnotation[],
-    ): Promise<PdfAnnotation[]> {
-      const entry = openPdfMap.get(docId);
-      if (!entry) {
-        throw new Error(`PDF Document '${docId}' is not open`);
-      }
-      const persisted = cloneAnnotations(annotations);
-      entry.fixture.annotations = persisted;
-      savedPdfAnnotations.push({
-        docId,
-        path: entry.path,
-        annotations: cloneAnnotations(persisted),
-      });
-      return cloneAnnotations(persisted);
     },
     async inspectPdfPages(path: string): Promise<PdfPageDimension[]> {
       const fixture = pdfs[path];
@@ -835,20 +763,6 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       entry.livePages = nextPages;
       return toPageDimensions(nextPages);
     },
-    async savePdfPages(docId: string): Promise<PdfPageDimension[]> {
-      const entry = openPdfMap.get(docId);
-      if (!entry) {
-        throw new Error(`PDF Document '${docId}' is not open`);
-      }
-      entry.fixture.pages = cloneFakePages(entry.livePages);
-      entry.basePages = cloneFakePages(entry.livePages);
-      savedPdfPages.push({
-        docId,
-        path: entry.path,
-        pages: cloneFakePages(entry.livePages),
-      });
-      return toPageDimensions(entry.livePages);
-    },
     async extractPdfPages(
       docId: string,
       pageIndices: number[],
@@ -910,43 +824,6 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         textEdits: cloneTextEdits(textEdits),
       });
     },
-    async savePdfContentEdits(
-      docId: string,
-      textEdits: PdfTextEdit[],
-      imagesToSave: PdfImagePlacement[],
-      formFields: PdfFormFieldInfo[],
-    ): Promise<PdfFormFieldInfo[]> {
-      const entry = openPdfMap.get(docId);
-      if (!entry) {
-        throw new Error(`PDF Document '${docId}' is not open`);
-      }
-      for (const edit of textEdits) {
-        const page = entry.livePages[edit.pageIndex];
-        if (!page) continue;
-        const blocks = defaultTextBlocksForPage(page, edit.pageIndex);
-        const target = blocks.find((b) => b.objectIndex === edit.objectIndex);
-        if (target) {
-          target.text = edit.text;
-        }
-        page.textBlocks = blocks;
-        page.text = blocks.map((b) => b.text).join("\n");
-      }
-      entry.textEdits = [];
-      entry.fixture.pages = cloneFakePages(entry.livePages);
-      entry.basePages = cloneFakePages(entry.livePages);
-      const persistedFields = cloneFormFields(
-        formFields.length > 0 ? formFields : (entry.fixture.formFields ?? []),
-      );
-      entry.fixture.formFields = persistedFields;
-      savedPdfContentEdits.push({
-        docId,
-        path: entry.path,
-        textEdits: cloneTextEdits(textEdits),
-        images: cloneImagePlacements(imagesToSave),
-        formFields: cloneFormFields(persistedFields),
-      });
-      return cloneFormFields(persistedFields);
-    },
     async savePdfOverlay(
       docId: string,
       data: PdfOverlayData,
@@ -965,7 +842,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       });
       return makeOverlaySnapshot(cloned, currentSha, currentSha);
     },
-    async embedPdfOverlay(
+    async embedPdfDocument(
       docId: string,
       data: PdfOverlayData,
     ): Promise<PdfDocumentInfo> {
@@ -998,10 +875,11 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       pdfSha256Map.set(entry.path, nextSha);
       entry.fixture.sourceSha256 = nextSha;
       pdfOverlays.delete(entry.path);
-      embeddedPdfOverlays.push({
+      embeddedPdfDocuments.push({
         docId,
         path: entry.path,
         data: cloneOverlayData(cloned),
+        pages: cloneFakePages(entry.livePages),
       });
       return makePdfDocumentInfo(docId, entry, null);
     },

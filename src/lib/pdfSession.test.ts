@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import {
+  PDF_HASH_MISMATCH_GUARD_MESSAGE,
+  PdfDocumentSession,
+} from "./pdfSession.svelte";
+import { createFakeIpc } from "../test/fakeIpc";
+
+describe("PdfDocumentSession (direct seam tests)", () => {
+  async function openSampleSession(options?: {
+    onError?: (msg: string | null) => void;
+  }) {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/spec.pdf": {
+          pages: [
+            { text: "Page 1" },
+            { text: "Page 2" },
+            { text: "Page 3" },
+          ],
+          bookmarks: [
+            { id: "bm-1", title: "Chapter 1", pageIndex: 0, yPt: 700, children: [] },
+            { id: "bm-2", title: "Chapter 2", pageIndex: 2, yPt: 700, children: [] },
+          ],
+          annotations: [
+            {
+              id: "an-1",
+              kind: "highlight",
+              pageIndex: 2,
+              rects: [{ left: 0.1, top: 0.2, width: 0.3, height: 0.05 }],
+              color: "#F4D06F",
+              quotedText: "Page 3",
+              note: "Keep",
+            },
+          ],
+        },
+      },
+    });
+    const res = await fake.ipc.openPdfDocument("C:/Docs/spec.pdf");
+    if (res.status !== "opened") {
+      throw new Error("Expected PDF Document to open");
+    }
+    const session = PdfDocumentSession.fromOpened(res.document, {
+      ipc: fake.ipc,
+      onError: options?.onError,
+    });
+    return { fake, session };
+  }
+
+  it("remaps bookmarks and annotations across page operations, supports undo/redo, and embeds atomically", async () => {
+    const { fake, session } = await openSampleSession();
+
+    expect(session.isDirty).toBe(false);
+    expect(session.pages).toHaveLength(3);
+
+    // Delete page 1 (index 1): page 2 shifts to index 1
+    await session.deletePages([1]);
+    expect(session.pages).toHaveLength(2);
+    expect(session.isDirty).toBe(true);
+    expect(session.bookmarks[1].pageIndex).toBe(1);
+    expect(session.annotations[0].pageIndex).toBe(1);
+
+    // Undo restores all 3 pages and original bookmark/annotation indices
+    await session.applyHistoryStep("undo");
+    expect(session.pages).toHaveLength(3);
+    expect(session.bookmarks[1].pageIndex).toBe(2);
+    expect(session.annotations[0].pageIndex).toBe(2);
+    expect(session.isDirty).toBe(false);
+
+    // Redo reapplies the deletion and remapping
+    await session.applyHistoryStep("redo");
+    expect(session.pages).toHaveLength(2);
+    expect(session.annotations[0].pageIndex).toBe(1);
+
+    // Single atomic save persists both page structure and remapped bookmarks/annotations
+    await session.save();
+    expect(fake.embeddedPdfDocuments).toHaveLength(1);
+    expect(fake.embeddedPdfDocuments[0].pages).toHaveLength(2);
+    expect(fake.embeddedPdfDocuments[0].data.bookmarks[1].pageIndex).toBe(1);
+    expect(fake.embeddedPdfDocuments[0].data.annotations[0].pageIndex).toBe(1);
+    expect(session.isDirty).toBe(false);
+  });
+
+  it("does not persist an empty PDF Overlay when toggling Overlay Mode on a clean Document, and guards saves during hash mismatch", async () => {
+    const errors: Array<string | null> = [];
+    const { fake, session } = await openSampleSession({
+      onError: (msg) => errors.push(msg),
+    });
+
+    // Toggling Overlay Mode on a clean Document must not create an empty overlay
+    await session.toggleOverlayMode();
+    expect(session.overlayMode).toBe(true);
+    expect(session.hasOverlay).toBe(false);
+    expect(session.hasUnembeddedOverlay).toBe(false);
+    expect(fake.savedPdfOverlays).toHaveLength(0);
+
+    // Making an edit and saving in Overlay Mode writes to PDF Overlay without embedding
+    session.setBookmarks([
+      ...session.bookmarks,
+      { id: "bm-3", title: "Appendix", pageIndex: 1, yPt: 600, children: [] },
+    ]);
+    await session.save();
+    expect(fake.savedPdfOverlays).toHaveLength(1);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
+    expect(session.hasOverlay).toBe(true);
+    expect(session.isDirty).toBe(false);
+
+    // Simulate external hash mismatch: save, saveToOverlay, and embed are all guarded
+    session.overlayHashMismatch = true;
+    await session.save();
+    await session.embed();
+    expect(fake.savedPdfOverlays).toHaveLength(1);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
+    expect(errors.at(-1)).toBe(PDF_HASH_MISMATCH_GUARD_MESSAGE);
+  });
+});

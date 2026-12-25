@@ -10,11 +10,10 @@ pub mod recovery;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use core::{
-    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfAnnotation, PdfBookmarkItem,
-    PdfDocumentInfo, PdfFormFieldInfo, PdfImagePlacement, PdfOverlayData, PdfOverlaySnapshot,
-    PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan,
-    RecentDocument, RecoverySnapshot, SessionState, ShareDocumentRequest, ShareDocumentResponse,
-    Theme,
+    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfDocumentInfo, PdfOverlayData,
+    PdfOverlaySnapshot, PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit,
+    PdfTextSpan, RecentDocument, RecoverySnapshot, SessionState, ShareDocumentRequest,
+    ShareDocumentResponse, Theme,
 };
 use launch::{InstanceWindowAdapter, LaunchRouter, WindowInfo};
 use serde::Serialize;
@@ -182,6 +181,7 @@ async fn render_pdf_page(
 ) -> Result<RenderedPdfPagePayload, String> {
     run_blocking_core(core, "PDF render", move |core| {
         let rendered = core
+            .pdf()
             .render_pdf_page(&doc_id, page_index, pixel_width)
             .map_err(|e| e.to_string())?;
         let encoded = BASE64_STANDARD.encode(&rendered.png_bytes);
@@ -203,20 +203,8 @@ async fn search_pdf_document(
     case_sensitive: bool,
 ) -> Result<Vec<PdfSearchMatch>, String> {
     run_blocking_core(core, "PDF search", move |core| {
-        core.search_pdf_document(&doc_id, &query, case_sensitive)
-            .map_err(|e| e.to_string())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn save_pdf_bookmarks(
-    core: State<'_, Arc<AppCore>>,
-    doc_id: String,
-    bookmarks: Vec<PdfBookmarkItem>,
-) -> Result<Vec<PdfBookmarkItem>, String> {
-    run_blocking_core(core, "PDF bookmark save", move |core| {
-        core.save_pdf_bookmarks(&doc_id, &bookmarks)
+        core.pdf()
+            .search_pdf_document(&doc_id, &query, case_sensitive)
             .map_err(|e| e.to_string())
     })
     .await
@@ -229,20 +217,8 @@ async fn get_pdf_page_text(
     page_index: usize,
 ) -> Result<Vec<PdfTextSpan>, String> {
     run_blocking_core(core, "PDF page text", move |core| {
-        core.get_pdf_page_text(&doc_id, page_index)
-            .map_err(|e| e.to_string())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn save_pdf_annotations(
-    core: State<'_, Arc<AppCore>>,
-    doc_id: String,
-    annotations: Vec<PdfAnnotation>,
-) -> Result<Vec<PdfAnnotation>, String> {
-    run_blocking_core(core, "PDF annotation save", move |core| {
-        core.save_pdf_annotations(&doc_id, &annotations)
+        core.pdf()
+            .get_pdf_page_text(&doc_id, page_index)
             .map_err(|e| e.to_string())
     })
     .await
@@ -254,7 +230,8 @@ async fn inspect_pdf_pages(
     path: String,
 ) -> Result<Vec<PdfPageDimension>, String> {
     run_blocking_core(core, "PDF page inspect", move |core| {
-        core.inspect_pdf_pages(&PathBuf::from(path))
+        core.pdf()
+            .inspect_pdf_pages(&PathBuf::from(path))
             .map_err(|e| e.to_string())
     })
     .await
@@ -267,19 +244,9 @@ async fn apply_pdf_page_plan(
     specs: Vec<PdfPageSpec>,
 ) -> Result<Vec<PdfPageDimension>, String> {
     run_blocking_core(core, "PDF page plan", move |core| {
-        core.apply_pdf_page_plan(&doc_id, &specs)
+        core.pdf()
+            .apply_pdf_page_plan(&doc_id, &specs)
             .map_err(|e| e.to_string())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn save_pdf_pages(
-    core: State<'_, Arc<AppCore>>,
-    doc_id: String,
-) -> Result<Vec<PdfPageDimension>, String> {
-    run_blocking_core(core, "PDF page save", move |core| {
-        core.save_pdf_pages(&doc_id).map_err(|e| e.to_string())
     })
     .await
 }
@@ -292,7 +259,8 @@ async fn extract_pdf_pages(
     output_path: String,
 ) -> Result<(), String> {
     run_blocking_core(core, "PDF page extract", move |core| {
-        core.extract_pdf_pages(&doc_id, &page_indices, &PathBuf::from(output_path))
+        core.pdf()
+            .extract_pdf_pages(&doc_id, &page_indices, &PathBuf::from(output_path))
             .map_err(|e| e.to_string())
     })
     .await
@@ -305,7 +273,8 @@ async fn get_pdf_page_text_blocks(
     page_index: usize,
 ) -> Result<Vec<PdfTextBlock>, String> {
     run_blocking_core(core, "PDF page text blocks", move |core| {
-        core.get_pdf_page_text_blocks(&doc_id, page_index)
+        core.pdf()
+            .get_pdf_page_text_blocks(&doc_id, page_index)
             .map_err(|e| e.to_string())
     })
     .await
@@ -318,22 +287,8 @@ async fn apply_pdf_text_edits(
     text_edits: Vec<PdfTextEdit>,
 ) -> Result<(), String> {
     run_blocking_core(core, "PDF apply text edits", move |core| {
-        core.apply_pdf_text_edits(&doc_id, &text_edits)
-            .map_err(|e| e.to_string())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn save_pdf_content_edits(
-    core: State<'_, Arc<AppCore>>,
-    doc_id: String,
-    text_edits: Vec<PdfTextEdit>,
-    images: Vec<PdfImagePlacement>,
-    form_fields: Vec<PdfFormFieldInfo>,
-) -> Result<Vec<PdfFormFieldInfo>, String> {
-    run_blocking_core(core, "PDF save content edits", move |core| {
-        core.save_pdf_content_edits(&doc_id, &text_edits, &images, &form_fields)
+        core.pdf()
+            .apply_pdf_text_edits(&doc_id, &text_edits)
             .map_err(|e| e.to_string())
     })
     .await
@@ -346,20 +301,22 @@ async fn save_pdf_overlay(
     data: PdfOverlayData,
 ) -> Result<PdfOverlaySnapshot, String> {
     run_blocking_core(core, "PDF save overlay", move |core| {
-        core.save_pdf_overlay(&doc_id, data)
+        core.pdf()
+            .save_pdf_overlay(&doc_id, data)
             .map_err(|e| e.to_string())
     })
     .await
 }
 
 #[tauri::command]
-async fn embed_pdf_overlay(
+async fn embed_pdf_document(
     core: State<'_, Arc<AppCore>>,
     doc_id: String,
     data: PdfOverlayData,
 ) -> Result<PdfDocumentInfo, String> {
-    run_blocking_core(core, "PDF embed overlay", move |core| {
-        core.embed_pdf_overlay(&doc_id, data)
+    run_blocking_core(core, "PDF embed document", move |core| {
+        core.pdf()
+            .embed_pdf_document(&doc_id, data)
             .map_err(|e| e.to_string())
     })
     .await
@@ -372,7 +329,8 @@ async fn keep_pdf_overlay(
     data: PdfOverlayData,
 ) -> Result<PdfDocumentInfo, String> {
     run_blocking_core(core, "PDF keep overlay", move |core| {
-        core.keep_pdf_overlay(&doc_id, data)
+        core.pdf()
+            .keep_pdf_overlay(&doc_id, data)
             .map_err(|e| e.to_string())
     })
     .await
@@ -386,7 +344,8 @@ async fn save_pdf_copy(
     data: PdfOverlayData,
 ) -> Result<(), String> {
     run_blocking_core(core, "PDF save copy", move |core| {
-        core.save_pdf_copy(&doc_id, &PathBuf::from(output_path), data)
+        core.pdf()
+            .save_pdf_copy(&doc_id, &PathBuf::from(output_path), data)
             .map_err(|e| e.to_string())
     })
     .await
@@ -398,7 +357,9 @@ async fn clear_pdf_overlay(
     doc_id: String,
 ) -> Result<PdfDocumentInfo, String> {
     run_blocking_core(core, "PDF clear overlay", move |core| {
-        core.clear_pdf_overlay(&doc_id).map_err(|e| e.to_string())
+        core.pdf()
+            .clear_pdf_overlay(&doc_id)
+            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -409,7 +370,8 @@ async fn read_image_as_data_url(
     path: String,
 ) -> Result<String, String> {
     run_blocking_core(core, "Read image as data URL", move |core| {
-        core.read_image_as_data_url(&PathBuf::from(path))
+        core.pdf()
+            .read_image_as_data_url(&PathBuf::from(path))
             .map_err(|e| e.to_string())
     })
     .await
@@ -417,7 +379,7 @@ async fn read_image_as_data_url(
 
 #[tauri::command]
 fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
-    core.close_pdf_document(&doc_id);
+    core.pdf().close_pdf_document(&doc_id);
 }
 
 #[tauri::command]
@@ -561,7 +523,7 @@ pub fn run() {
                 for change in core.poll_external_changes() {
                     let _ = handle.emit("markdown-external-change", &change);
                 }
-                for pdf_change in core.poll_external_pdf_changes() {
+                for pdf_change in core.pdf().poll_external_pdf_changes() {
                     let _ = handle.emit("pdf-external-change", &pdf_change);
                 }
             });
@@ -587,18 +549,14 @@ pub fn run() {
             open_pdf_document,
             render_pdf_page,
             search_pdf_document,
-            save_pdf_bookmarks,
             get_pdf_page_text,
-            save_pdf_annotations,
             inspect_pdf_pages,
             apply_pdf_page_plan,
-            save_pdf_pages,
             extract_pdf_pages,
             get_pdf_page_text_blocks,
             apply_pdf_text_edits,
-            save_pdf_content_edits,
             save_pdf_overlay,
-            embed_pdf_overlay,
+            embed_pdf_document,
             keep_pdf_overlay,
             save_pdf_copy,
             clear_pdf_overlay,
