@@ -278,7 +278,10 @@
   );
 
   function pathsEqual(a: string, b: string): boolean {
-    return a.toLowerCase() === b.toLowerCase();
+    return (
+      a.replaceAll("\\", "/").toLowerCase() ===
+      b.replaceAll("\\", "/").toLowerCase()
+    );
   }
 
   function isPdfPath(path: string): boolean {
@@ -1931,13 +1934,25 @@
     let unlistenExternalPdf: (() => void) | null = null;
     let disposed = false;
 
+    let openQueue: Promise<void> = Promise.resolve();
+    let releaseOpenQueue!: () => void;
+    const startupGate = new Promise<void>((resolve) => {
+      releaseOpenQueue = resolve;
+    });
+    openQueue = startupGate;
+
+    function enqueueOpenDocuments(paths: string[]) {
+      openQueue = openQueue.then(async () => {
+        for (const path of paths) {
+          if (disposed) return;
+          await openDocumentByPath(path);
+        }
+      });
+    }
+
     void ipc
       .onFileDrop((paths) => {
-        void (async () => {
-          for (const path of paths) {
-            await openDocumentByPath(path);
-          }
-        })();
+        enqueueOpenDocuments(paths);
       })
       .then((unlisten) => {
         if (disposed) {
@@ -1947,14 +1962,9 @@
         }
       });
 
-    void ipc
+    const openDocumentsReady = ipc
       .onOpenDocuments((paths) => {
-        void (async () => {
-          for (const path of paths) {
-            if (disposed) return;
-            await openDocumentByPath(path);
-          }
-        })();
+        enqueueOpenDocuments(paths);
       })
       .then((unlisten) => {
         if (disposed) {
@@ -1989,16 +1999,20 @@
       });
 
     void (async () => {
-      const [prefs, recent, recoverySnapshot, launchPaths] = await Promise.all([
-        ipc.getPreferences(),
-        ipc.listRecentDocuments(),
-        ipc.isSecondaryWindow()
-          ? Promise.resolve(null)
-          : ipc.beginRecoverySession(),
-        ipc.isSecondaryWindow()
-          ? Promise.resolve([])
-          : ipc.takeLaunchPaths(),
-      ]);
+      try {
+        await openDocumentsReady;
+        if (disposed) return;
+
+        const [prefs, recent, recoverySnapshot, launchPaths] = await Promise.all([
+          ipc.getPreferences(),
+          ipc.listRecentDocuments(),
+          ipc.isSecondaryWindow()
+            ? Promise.resolve(null)
+            : ipc.beginRecoverySession(),
+          ipc.isSecondaryWindow()
+            ? Promise.resolve([])
+            : ipc.takeLaunchPaths(),
+        ]);
       if (disposed) return;
       applyTheme(prefs.theme);
       reopenLastSession = prefs.reopenLastSession;
@@ -2102,13 +2116,16 @@
         }
       }
 
-      for (const path of launchPaths) {
-        if (disposed) return;
-        await openDocumentByPath(path);
-      }
+        for (const path of launchPaths) {
+          if (disposed) return;
+          await openDocumentByPath(path);
+        }
 
-      if (!disposed) {
-        startupReady = true;
+        if (!disposed) {
+          startupReady = true;
+        }
+      } finally {
+        releaseOpenQueue();
       }
     })();
 

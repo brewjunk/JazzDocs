@@ -193,3 +193,58 @@ fn second_instance_arriving_before_frontend_ready_buffers_paths_for_take() {
         ]
     );
 }
+
+#[test]
+fn second_instance_routes_to_last_focused_secondary_window_when_explorer_has_os_focus() {
+    let router = LaunchRouter::new(&["jazzdocs.exe".to_string()], None);
+    let _ = router.take_pending_paths();
+    router.record_window_focused("window-2");
+
+    // Simulate Explorer having OS focus (no JazzDocs window has is_focused == true)
+    let adapter = RecordingWindowAdapter::new(vec![
+        WindowInfo {
+            label: "main".to_string(),
+            is_focused: false,
+        },
+        WindowInfo {
+            label: "window-2".to_string(),
+            is_focused: false,
+        },
+    ]);
+
+    router.handle_second_instance(
+        &["jazzdocs.exe".to_string(), r"C:\Docs\from-explorer.pdf".to_string()],
+        None,
+        &adapter,
+    );
+
+    assert_eq!(adapter.focused(), vec!["window-2".to_string()]);
+    assert_eq!(
+        adapter.emitted(),
+        vec![(
+            "window-2".to_string(),
+            vec![r"C:\Docs\from-explorer.pdf".to_string()],
+        )]
+    );
+
+    // If window-2 was closed, fall back to main cleanly
+    let adapter_after_close = RecordingWindowAdapter::new(vec![WindowInfo {
+        label: "main".to_string(),
+        is_focused: false,
+    }]);
+
+    router.handle_second_instance(
+        &["jazzdocs.exe".to_string(), r"C:\Docs\fallback.md".to_string()],
+        None,
+        &adapter_after_close,
+    );
+
+    assert_eq!(adapter_after_close.focused(), vec!["main".to_string()]);
+    assert_eq!(
+        adapter_after_close.emitted(),
+        vec![(
+            "main".to_string(),
+            vec![r"C:\Docs\fallback.md".to_string()],
+        )]
+    );
+}

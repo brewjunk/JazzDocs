@@ -1038,7 +1038,8 @@ describe("CLI Launch & Single-Instance Routing", () => {
     expect(tabs[1]).toHaveTextContent("second.pdf");
     expect(tabs[1]).toHaveAttribute("aria-selected", "true");
 
-    // Re-routing first.md focuses the existing tab rather than opening a duplicate
+    // Re-routing first.md (even with Windows backslashes) focuses the existing tab rather than opening a duplicate
+    fake.triggerOpenDocuments(["C:\\Docs\\first.md"]);
     fake.triggerOpenDocuments(["C:/Docs/first.md"]);
     await waitFor(() => {
       const updatedTabs = screen.getAllByRole("tab");

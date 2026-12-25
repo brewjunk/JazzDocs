@@ -18,6 +18,7 @@ pub trait InstanceWindowAdapter {
 struct LaunchState {
     pending_paths: Vec<String>,
     frontend_ready: bool,
+    last_focused_window: Option<String>,
 }
 
 pub struct LaunchRouter {
@@ -26,16 +27,19 @@ pub struct LaunchRouter {
 
 impl LaunchRouter {
     pub fn new(initial_args: &[String], initial_cwd: Option<&Path>) -> Self {
-        let initial_paths = parse_cli_document_paths(initial_args, initial_cwd)
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
+        let initial_paths = parse_cli_document_path_strings(initial_args, initial_cwd);
         Self {
             state: Mutex::new(LaunchState {
                 pending_paths: initial_paths,
                 frontend_ready: false,
+                last_focused_window: None,
             }),
         }
+    }
+
+    pub fn record_window_focused(&self, label: &str) {
+        let mut state = self.state.lock().expect("lock launch state");
+        state.last_focused_window = Some(label.to_string());
     }
 
     pub fn take_pending_paths(&self) -> Vec<String> {
@@ -50,12 +54,14 @@ impl LaunchRouter {
         cwd: Option<&Path>,
         windows: &dyn InstanceWindowAdapter,
     ) {
-        let paths: Vec<String> = parse_cli_document_paths(args, cwd)
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
+        let paths = parse_cli_document_path_strings(args, cwd);
 
-        let target = select_target_window(&windows.list_windows());
+        let last_focused = {
+            let state = self.state.lock().expect("lock launch state");
+            state.last_focused_window.clone()
+        };
+
+        let target = select_target_window(&windows.list_windows(), last_focused.as_deref());
         if let Some(ref label) = target {
             windows.focus_window(label);
         }
@@ -82,9 +88,21 @@ impl LaunchRouter {
     }
 }
 
-fn select_target_window(windows: &[WindowInfo]) -> Option<String> {
+fn parse_cli_document_path_strings(args: &[String], cwd: Option<&Path>) -> Vec<String> {
+    parse_cli_document_paths(args, cwd)
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
+}
+
+fn select_target_window(windows: &[WindowInfo], last_focused: Option<&str>) -> Option<String> {
     if let Some(focused) = windows.iter().find(|w| w.is_focused) {
         return Some(focused.label.clone());
+    }
+    if let Some(last) = last_focused {
+        if let Some(found) = windows.iter().find(|w| w.label == last) {
+            return Some(found.label.clone());
+        }
     }
     if let Some(main) = windows.iter().find(|w| w.label == "main") {
         return Some(main.label.clone());

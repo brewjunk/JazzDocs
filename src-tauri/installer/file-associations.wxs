@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <Property Id="ASSOCIATE_PDF" Value="1" Secure="yes" />
+    <Property Id="ASSOCIATE_MD" Value="1" Secure="yes" />
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="PdfFileAssociation" Guid="8f6f2c71-41e4-4c68-9e94-7a7f6c9a0d11" Win64="yes">
+        <Condition>ASSOCIATE_PDF = 1</Condition>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.pdf">
+          <RegistryValue Type="string" Value="PDF Document" KeyPath="yes" />
+          <RegistryValue Name="FriendlyTypeName" Type="string" Value="PDF Document" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.pdf\DefaultIcon">
+          <RegistryValue Type="string" Value="[!Path],0" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.pdf\shell\open">
+          <RegistryValue Type="string" Value="Open with JazzDocs" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.pdf\shell\open\command">
+          <RegistryValue Type="string" Value="&quot;[!Path]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\.pdf\OpenWithProgids">
+          <RegistryValue Name="JazzDocs.pdf" Type="string" Value="" />
+        </RegistryKey>
+      </Component>
+
+      <Component Id="MdFileAssociation" Guid="9b2b85f4-9c4c-4a02-a913-6e45e62f3b22" Win64="yes">
+        <Condition>ASSOCIATE_MD = 1</Condition>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.md">
+          <RegistryValue Type="string" Value="Markdown Document" KeyPath="yes" />
+          <RegistryValue Name="FriendlyTypeName" Type="string" Value="Markdown Document" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.md\DefaultIcon">
+          <RegistryValue Type="string" Value="[!Path],0" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.md\shell\open">
+          <RegistryValue Type="string" Value="Open with JazzDocs" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\JazzDocs.md\shell\open\command">
+          <RegistryValue Type="string" Value="&quot;[!Path]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKMU" Key="Software\Classes\.md\OpenWithProgids">
+          <RegistryValue Name="JazzDocs.md" Type="string" Value="" />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

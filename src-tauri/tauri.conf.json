@@ -39,26 +39,20 @@
     "resources": {
       "resources/pdfium.dll": "pdfium.dll"
     },
-    "fileAssociations": [
-      {
-        "ext": ["pdf"],
-        "name": "PDF Document",
-        "description": "PDF Document",
-        "mimeType": "application/pdf",
-        "role": "Editor"
-      },
-      {
-        "ext": ["md", "markdown"],
-        "name": "Markdown Document",
-        "description": "Markdown Document",
-        "mimeType": "text/markdown",
-        "role": "Editor"
-      }
-    ],
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "installer/hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "installer/file-associations.wxs"
+        ],
+        "componentRefs": [
+          "PdfFileAssociation",
+          "MdFileAssociation"
+        ]
       }
     },
     "icon": [

@@ -489,9 +489,7 @@ impl InstanceWindowAdapter for TauriWindowAdapter<'_> {
     }
 
     fn emit_open_documents(&self, label: &str, paths: &[String]) {
-        if let Some(window) = self.0.get_webview_window(label) {
-            let _ = window.emit("open-documents", paths);
-        }
+        let _ = self.0.emit_to(label, "open-documents", paths);
     }
 }
 
@@ -516,6 +514,7 @@ pub fn run() {
     let initial_cwd = std::env::current_dir().ok();
     let launch_router = Arc::new(LaunchRouter::new(&initial_args, initial_cwd.as_deref()));
     let single_instance_router = Arc::clone(&launch_router);
+    let focus_router = Arc::clone(&launch_router);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(move |app, argv, cwd| {
@@ -527,6 +526,11 @@ pub fn run() {
             let adapter = TauriWindowAdapter(app);
             single_instance_router.handle_second_instance(&argv, cwd_path, &adapter);
         }))
+        .on_window_event(move |window, event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                focus_router.record_window_focused(window.label());
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             app.manage(Arc::clone(&launch_router));
