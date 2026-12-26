@@ -239,8 +239,24 @@ export class CdpClient {
     });
   }
 
+  /**
+   * Clicks the point that `expression` finds once it has stopped moving. A banner or drawer that
+   * is still opening would otherwise push the target away between measuring and clicking.
+   */
+  private async clickWhenSettled(expression: string, options: WaitOptions): Promise<void> {
+    let point = await this.waitFor<Point | null>(expression, options);
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await sleep(100);
+      const next = await this.waitFor<Point | null>(expression, options);
+      const hasMoved = Math.abs(next.x - point.x) >= 0.5 || Math.abs(next.y - point.y) >= 0.5;
+      point = next;
+      if (!hasMoved) break;
+    }
+    await this.clickPoint(point);
+  }
+
   async clickSelector(selector: string, options: WaitOptions = {}): Promise<void> {
-    const point = await this.waitFor<Point | null>(
+    await this.clickWhenSettled(
       `(() => {
         const el = document.querySelector(${JSON.stringify(selector)});
         if (!el) return null;
@@ -251,7 +267,6 @@ export class CdpClient {
       })()`,
       { ...options, description: options.description ?? `clickable ${selector}` },
     );
-    await this.clickPoint(point);
   }
 
   async clickButton(
@@ -260,7 +275,7 @@ export class CdpClient {
   ): Promise<void> {
     const role = options.role ?? null;
     const exact = options.exact ?? false;
-    const point = await this.waitFor<Point | null>(
+    await this.clickWhenSettled(
       `(() => {
         const selector = ${JSON.stringify(
           role ? `[role="${role}"]` : "button, [role='menuitem'], [role='menuitemcheckbox']",
@@ -287,7 +302,6 @@ export class CdpClient {
       })()`,
       { ...options, description: options.description ?? `button "${label}"` },
     );
-    await this.clickPoint(point);
   }
 
   async typeText(text: string): Promise<void> {
