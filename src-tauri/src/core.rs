@@ -499,13 +499,7 @@ impl AppCore {
         source_path: Option<&Path>,
         output_path: &Path,
     ) -> Result<(), CoreError> {
-        let validated_source = match source_path {
-            Some(src) => Some(ipc_validation::validate_writable_file_path(
-                src,
-                MARKDOWN_EXTENSIONS,
-            )?),
-            None => None,
-        };
+        let validated_source = validate_optional_markdown_source(source_path)?;
         let output_path =
             ipc_validation::validate_writable_file_path(output_path, PDF_EXTENSIONS)?;
         if let Some(parent) = output_path.parent() {
@@ -525,13 +519,7 @@ impl AppCore {
         source_path: Option<&Path>,
         title: &str,
     ) -> Result<(), CoreError> {
-        let validated_source = match source_path {
-            Some(src) => Some(ipc_validation::validate_writable_file_path(
-                src,
-                MARKDOWN_EXTENSIONS,
-            )?),
-            None => None,
-        };
+        let validated_source = validate_optional_markdown_source(source_path)?;
         let print_dir = self.app_data_dir.join("print");
         fs::create_dir_all(&print_dir)?;
         prune_old_print_pdfs(&print_dir, 5);
@@ -662,6 +650,14 @@ impl AppCore {
         }
         changes
     }
+}
+
+fn validate_optional_markdown_source(
+    source_path: Option<&Path>,
+) -> Result<Option<PathBuf>, CoreError> {
+    source_path
+        .map(|src| ipc_validation::validate_writable_file_path(src, MARKDOWN_EXTENSIONS))
+        .transpose()
 }
 
 fn document_title(path: &Path) -> String {

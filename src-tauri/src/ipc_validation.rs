@@ -61,9 +61,13 @@ pub fn validate_path_syntax(path: &Path, allowed_extensions: &[&str]) -> Result<
             "File path contains disallowed control characters.".to_string(),
         ));
     }
-    if raw.starts_with(r"\\.\") || raw.starts_with("//./") {
+    if raw.starts_with(r"\\.\")
+        || raw.starts_with("//./")
+        || raw.starts_with(r"\\?\")
+        || raw.starts_with("//?/")
+    {
         return Err(CoreError::InvalidInput(format!(
-            "Windows device paths are not allowed: {raw}"
+            "Windows device and verbatim namespace paths are not allowed: {raw}"
         )));
     }
     if !path.is_absolute() {
@@ -72,10 +76,18 @@ pub fn validate_path_syntax(path: &Path, allowed_extensions: &[&str]) -> Result<
         )));
     }
     for component in path.components() {
-        if matches!(component, Component::ParentDir) {
-            return Err(CoreError::InvalidInput(format!(
-                "Path traversal ('..') is not allowed: {raw}"
-            )));
+        match component {
+            Component::ParentDir => {
+                return Err(CoreError::InvalidInput(format!(
+                    "Path traversal ('..') is not allowed: {raw}"
+                )));
+            }
+            Component::Normal(part) if part == ".." => {
+                return Err(CoreError::InvalidInput(format!(
+                    "Path traversal ('..') is not allowed: {raw}"
+                )));
+            }
+            _ => {}
         }
     }
     if path.file_name().is_none() {
@@ -87,14 +99,10 @@ pub fn validate_path_syntax(path: &Path, allowed_extensions: &[&str]) -> Result<
     Ok(())
 }
 
-/// Validates and canonicalizes a path to an existing regular file with an
-/// allowed extension. Also verifies the canonicalized target's extension so
-/// symlinks cannot swap to an unexpected file type.
-pub fn validate_existing_file_path(
+fn canonicalize_existing_file(
     path: &Path,
     allowed_extensions: &[&str],
 ) -> Result<PathBuf, CoreError> {
-    validate_path_syntax(path, allowed_extensions)?;
     let canonical = strip_windows_verbatim_prefix(fs::canonicalize(path)?);
     if !canonical.is_file() {
         return Err(CoreError::InvalidInput(format!(
@@ -104,6 +112,17 @@ pub fn validate_existing_file_path(
     }
     ensure_allowed_extension(&canonical, allowed_extensions)?;
     Ok(canonical)
+}
+
+/// Validates and canonicalizes a path to an existing regular file with an
+/// allowed extension. Also verifies the canonicalized target's extension so
+/// symlinks cannot swap to an unexpected file type.
+pub fn validate_existing_file_path(
+    path: &Path,
+    allowed_extensions: &[&str],
+) -> Result<PathBuf, CoreError> {
+    validate_path_syntax(path, allowed_extensions)?;
+    canonicalize_existing_file(path, allowed_extensions)
 }
 
 /// Validates and canonicalizes a target file path for writing (which may not
@@ -118,15 +137,7 @@ pub fn validate_writable_file_path(
     validate_path_syntax(path, allowed_extensions)?;
 
     if path.exists() {
-        let canonical = strip_windows_verbatim_prefix(fs::canonicalize(path)?);
-        if !canonical.is_file() {
-            return Err(CoreError::InvalidInput(format!(
-                "Target path must be a regular file, not a directory: {}",
-                canonical.display()
-            )));
-        }
-        ensure_allowed_extension(&canonical, allowed_extensions)?;
-        return Ok(canonical);
+        return canonicalize_existing_file(path, allowed_extensions);
     }
 
     let mut suffix_components = Vec::new();

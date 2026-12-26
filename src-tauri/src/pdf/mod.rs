@@ -158,9 +158,10 @@ impl PdfStore {
     pub fn save_pdf_overlay(
         &self,
         doc_id: &str,
-        data: PdfOverlayData,
+        mut data: PdfOverlayData,
     ) -> Result<PdfOverlaySnapshot, CoreError> {
         let path = self.open_pdf_path(doc_id)?;
+        validate_overlay_data(&mut data)?;
         let current_sha256 = overlay::sha256_file(&path)?;
         let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
         if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
@@ -177,9 +178,10 @@ impl PdfStore {
     pub fn embed_pdf_document(
         &self,
         doc_id: &str,
-        data: PdfOverlayData,
+        mut data: PdfOverlayData,
     ) -> Result<PdfDocumentInfo, CoreError> {
         let path = self.open_pdf_path(doc_id)?;
+        validate_overlay_data(&mut data)?;
         let _guard = PdfPollGuard::new(self, doc_id);
         let embedded = worker::embed_pdf_document(doc_id, &data)?;
         let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
@@ -192,6 +194,7 @@ impl PdfStore {
         mut data: PdfOverlayData,
     ) -> Result<PdfDocumentInfo, CoreError> {
         let path = self.open_pdf_path(doc_id)?;
+        validate_overlay_data(&mut data)?;
         let _guard = PdfPollGuard::new(self, doc_id);
         let mut reloaded = worker::reload_pdf_from_disk(doc_id)?;
         apply_overlay_to_opened_pdf(doc_id, &mut reloaded, &mut data);
@@ -205,9 +208,10 @@ impl PdfStore {
         &self,
         doc_id: &str,
         output_path: &Path,
-        data: PdfOverlayData,
+        mut data: PdfOverlayData,
     ) -> Result<(), CoreError> {
         let source_path = self.open_pdf_path(doc_id)?;
+        validate_overlay_data(&mut data)?;
         let output_path = crate::ipc_validation::validate_writable_file_path(
             output_path,
             crate::ipc_validation::PDF_EXTENSIONS,
@@ -325,18 +329,7 @@ impl PdfStore {
         specs: &[PdfPageSpec],
     ) -> Result<Vec<PdfPageDimension>, CoreError> {
         self.open_pdf_path(doc_id)?;
-        let mut validated_specs = Vec::with_capacity(specs.len());
-        for spec in specs {
-            let mut next = spec.clone();
-            if let PdfPageSource::External { path, .. } = &mut next.source {
-                let canonical = crate::ipc_validation::validate_existing_file_path(
-                    Path::new(path),
-                    crate::ipc_validation::PDF_EXTENSIONS,
-                )?;
-                *path = canonical.to_string_lossy().to_string();
-            }
-            validated_specs.push(next);
-        }
+        let validated_specs = validate_page_specs(specs)?;
         worker::apply_pdf_page_plan(doc_id, &validated_specs)
     }
 
@@ -392,20 +385,45 @@ impl PdfStore {
     }
 }
 
+fn validate_page_specs(specs: &[PdfPageSpec]) -> Result<Vec<PdfPageSpec>, CoreError> {
+    let mut validated_specs = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let mut next = spec.clone();
+        if let PdfPageSource::External { path, .. } = &mut next.source {
+            let canonical = crate::ipc_validation::validate_existing_file_path(
+                Path::new(path),
+                crate::ipc_validation::PDF_EXTENSIONS,
+            )?;
+            *path = canonical.to_string_lossy().to_string();
+        }
+        validated_specs.push(next);
+    }
+    Ok(validated_specs)
+}
+
+fn validate_overlay_data(data: &mut PdfOverlayData) -> Result<(), CoreError> {
+    if let Some(specs) = data.page_specs.as_deref() {
+        data.page_specs = Some(validate_page_specs(specs)?);
+    }
+    Ok(())
+}
+
 fn apply_overlay_to_opened_pdf(
     doc_id: &str,
     document: &mut PdfDocumentInfo,
     data: &mut PdfOverlayData,
 ) {
-    if let Some(ref specs) = data.page_specs {
-        match worker::apply_pdf_page_plan(doc_id, specs) {
+    if let Some(specs) = data.page_specs.as_deref() {
+        match validate_page_specs(specs)
+            .and_then(|validated| worker::apply_pdf_page_plan(doc_id, &validated))
+        {
             Ok(updated_pages) => {
                 document.page_count = updated_pages.len();
                 document.pages = updated_pages;
             }
             Err(_) => {
-                // External modification invalidated saved page indices; drop stale page_specs
-                // while preserving annotations, bookmarks, and other overlay data.
+                // External modification or invalid external path invalidated saved page specs;
+                // drop stale page_specs while preserving annotations, bookmarks, and other overlay data.
                 data.page_specs = None;
             }
         }

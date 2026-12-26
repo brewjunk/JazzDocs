@@ -982,18 +982,22 @@ fn resolve_local_image_path(src: &str, base_dir: Option<&Path>) -> Option<PathBu
     if lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("data:")
+        || lower.starts_with("file:")
     {
         return None;
     }
     let decoded = percent_decode_path(trimmed);
-    if let Some(rest) = decoded.strip_prefix("file:///") {
-        return Some(PathBuf::from(rest));
-    }
     let candidate = PathBuf::from(decoded);
-    if candidate.is_absolute() {
-        return Some(candidate);
-    }
-    base_dir.map(|dir| dir.join(candidate))
+    let full_path = if candidate.is_absolute() {
+        candidate
+    } else {
+        base_dir?.join(candidate)
+    };
+    crate::ipc_validation::validate_existing_file_path(
+        &full_path,
+        crate::ipc_validation::IMAGE_EXTENSIONS,
+    )
+    .ok()
 }
 
 fn decode_image_for_pdf(bytes: &[u8]) -> Option<(u32, u32, ImageEncoding)> {

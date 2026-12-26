@@ -108,7 +108,6 @@ fn open_external_url_allowlists_http_https_mailto_and_blocks_disallowed_schemes(
 
     // Adapter should still only contain the 4 allowed URLs
     assert_eq!(adapter.urls().len(), 4);
-    let _ = adapter.revealed();
 }
 
 #[test]
@@ -153,10 +152,21 @@ fn markdown_and_desktop_commands_reject_path_traversal_and_unexpected_types() {
         "save_markdown_document must reject relative traversal paths"
     );
 
-    // Windows device path must be rejected
+    // Windows device path and verbatim prefix traversal must be rejected
     assert!(
         core.open_markdown_document(Path::new(r"\\.\CON.md")).is_err(),
         "open_markdown_document must reject Windows device paths"
+    );
+    let verbatim_traversal = format!(r"\\?\{}\..\escaped.md", sub.display());
+    assert!(
+        core.save_markdown_document(Path::new(&verbatim_traversal), "nope")
+            .is_err(),
+        "save_markdown_document must reject Windows verbatim prefix traversal"
+    );
+    assert!(
+        core.open_markdown_document(Path::new(r"\\?\GLOBALROOT\Device\Harddisk0\a.md"))
+            .is_err(),
+        "open_markdown_document must reject Windows verbatim namespace paths"
     );
 
     // Export / Print Markdown must reject traversal in source_path and output_path
@@ -287,6 +297,42 @@ fn pdf_and_image_commands_reject_path_traversal_and_unexpected_types() {
             )
             .is_err(),
         "apply_pdf_page_plan must reject traversal in external PDF path"
+    );
+
+    // Overlay/embed/copy commands must also reject traversal inside PdfOverlayData.page_specs
+    let bad_overlay = PdfOverlayData {
+        page_specs: Some(vec![PdfPageSpec {
+            source: PdfPageSource::External {
+                path: traversal_pdf.to_string_lossy().to_string(),
+                page_index: 0,
+            },
+            rotation_delta: 0,
+        }]),
+        ..PdfOverlayData::default()
+    };
+    assert!(
+        core.pdf()
+            .save_pdf_overlay(&doc_id, bad_overlay.clone())
+            .is_err(),
+        "save_pdf_overlay must reject traversal in page_specs external PDF path"
+    );
+    assert!(
+        core.pdf()
+            .embed_pdf_document(&doc_id, bad_overlay.clone())
+            .is_err(),
+        "embed_pdf_document must reject traversal in page_specs external PDF path"
+    );
+    assert!(
+        core.pdf()
+            .keep_pdf_overlay(&doc_id, bad_overlay.clone())
+            .is_err(),
+        "keep_pdf_overlay must reject traversal in page_specs external PDF path"
+    );
+    assert!(
+        core.pdf()
+            .save_pdf_copy(&doc_id, &dir.path().join("copy-ok.pdf"), bad_overlay)
+            .is_err(),
+        "save_pdf_copy must reject traversal in page_specs external PDF path"
     );
 
     // read_image_as_data_url must reject path traversal and non-image extensions
