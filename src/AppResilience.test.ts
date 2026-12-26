@@ -117,6 +117,14 @@ describe("Closing on a slow disk", () => {
     expect(await fake.triggerWindowCloseRequest()).toBe(false);
     expect(fake.windowActions).not.toContain("close");
 
+    // Anything typed now would be lost, so the window takes no more input and says why.
+    expect(screen.getByText("Finishing saves before closing…")).toBeInTheDocument();
+    const editor = screen.getByRole("textbox", { name: /Markdown Document editor/i });
+    const inertElements = [...document.querySelectorAll<HTMLElement>("*")].filter((el) => el.inert);
+    expect(inertElements.some((el) => el.contains(editor))).toBe(true);
+    await user.keyboard("{Control>}n{/Control}");
+    expect(screen.queryByText("Untitled.md")).not.toBeInTheDocument();
+
     disk.open();
     await waitFor(() => expect(fake.windowActions).toContain("close"));
     expect(steps).toEqual(["snapshot started", "snapshot saved", "clean shutdown"]);

@@ -1,4 +1,5 @@
 import type { JazzDocsIpc } from "./ipc";
+import { normalizePathKey } from "./paths";
 
 export interface OrderedIpc extends JazzDocsIpc {
   /** Resolves once no write is running or waiting, whether or not the writes worked. */
@@ -66,7 +67,7 @@ export function withOrderedWrites(ipc: JazzDocsIpc): OrderedIpc {
     return result as Promise<T>;
   }
 
-  const fileKey = (path: string) => `file:${path.replaceAll("\\", "/").toLowerCase()}`;
+  const fileKey = (path: string) => `file:${normalizePathKey(path)}`;
   const pdfKey = (docId: string) => `pdf:${docId}`;
 
   return {

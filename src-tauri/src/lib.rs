@@ -433,8 +433,13 @@ async fn read_image_as_data_url(
 }
 
 #[tauri::command]
-fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) {
-    core.pdf().close_pdf_document(&doc_id);
+async fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) -> Result<(), String> {
+    // Waits for the PDF worker, which may be saving another PDF Document.
+    run_blocking_core(core, "PDF close", move |core| {
+        core.pdf().close_pdf_document(&doc_id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
