@@ -1,5 +1,8 @@
 use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
 use crate::fs_util;
+use crate::ipc_validation::{
+    self, DOCUMENT_EXTENSIONS, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS,
+};
 use crate::markdown_pdf;
 use crate::pdf::PdfStore;
 use crate::recovery;
@@ -34,6 +37,8 @@ pub enum CoreError {
     Serialization(#[from] serde_json::Error),
     #[error("Unsupported document format: {0}")]
     UnsupportedFormat(String),
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
     #[error("PDF error: {0}")]
     Pdf(String),
     #[error("Desktop action error: {0}")]
@@ -330,7 +335,8 @@ impl AppCore {
         date: Option<&str>,
         allow_overwrite: bool,
     ) -> Result<CreateFromTemplateResult, CoreError> {
-        ensure_markdown_extension(target_path)?;
+        let target_path =
+            ipc_validation::validate_writable_file_path(target_path, MARKDOWN_EXTENSIONS)?;
         let catalog = self.list_markdown_templates()?;
         let template = catalog
             .templates
@@ -347,7 +353,7 @@ impl AppCore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
-            .unwrap_or_else(|| templates::derive_title_from_path(target_path));
+            .unwrap_or_else(|| templates::derive_title_from_path(&target_path));
         let resolved_date = date
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -361,7 +367,7 @@ impl AppCore {
         );
 
         if let Some(suggested) =
-            templates::write_rendered_template(target_path, &rendered, allow_overwrite)?
+            templates::write_rendered_template(&target_path, &rendered, allow_overwrite)?
         {
             return Ok(CreateFromTemplateResult::AlreadyExists {
                 path: target_path.to_string_lossy().to_string(),
@@ -369,18 +375,18 @@ impl AppCore {
             });
         }
 
-        let document = self.open_markdown_document(target_path)?;
+        let document = self.open_markdown_document(&target_path)?;
         Ok(CreateFromTemplateResult::Created { document })
     }
 
     pub fn open_markdown_document(&self, path: &Path) -> Result<MarkdownDocument, CoreError> {
-        ensure_markdown_extension(path)?;
-        let content = fs::read_to_string(path)?;
-        self.record_recent_document(path, DocumentKind::Markdown)?;
-        self.track_watched_markdown(path, &content, true);
+        let path = ipc_validation::validate_existing_file_path(path, MARKDOWN_EXTENSIONS)?;
+        let content = fs::read_to_string(&path)?;
+        self.record_recent_document(&path, DocumentKind::Markdown)?;
+        self.track_watched_markdown(&path, &content, true);
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
-            title: document_title(path),
+            title: document_title(&path),
             content,
         })
     }
@@ -390,9 +396,10 @@ impl AppCore {
         path: &Path,
         password: Option<&str>,
     ) -> Result<OpenPdfResponse, CoreError> {
-        let response = self.pdf_store.open_pdf_document(path, password)?;
+        let canonical = ipc_validation::validate_existing_file_path(path, PDF_EXTENSIONS)?;
+        let response = self.pdf_store.open_pdf_document(&canonical, password)?;
         if matches!(response, OpenPdfResponse::Opened { .. }) {
-            self.record_recent_document(path, DocumentKind::Pdf)?;
+            self.record_recent_document(&canonical, DocumentKind::Pdf)?;
         }
         Ok(response)
     }
@@ -418,14 +425,15 @@ impl AppCore {
             });
         };
 
-        let path = PathBuf::from(raw_path);
-        match request.kind {
-            DocumentKind::Markdown => ensure_markdown_extension(&path)?,
-            DocumentKind::Pdf => ensure_pdf_extension(&path)?,
-        }
+        let raw_path_buf = PathBuf::from(raw_path);
+        let allowed_extensions = match request.kind {
+            DocumentKind::Markdown => MARKDOWN_EXTENSIONS,
+            DocumentKind::Pdf => PDF_EXTENSIONS,
+        };
+        ipc_validation::validate_path_syntax(&raw_path_buf, allowed_extensions)?;
 
         if request.kind == DocumentKind::Pdf {
-            let has_disk_overlay = self.pdf_store.has_overlay(&path)?;
+            let has_disk_overlay = self.pdf_store.has_overlay(&raw_path_buf)?;
             if request.has_unembedded_overlay || has_disk_overlay {
                 return Ok(ShareDocumentResponse::Blocked {
                     reason: ShareBlockedReason::UnembeddedPdfOverlay,
@@ -442,13 +450,8 @@ impl AppCore {
             });
         }
 
-        if !path.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("Document not found for sharing: {}", path.display()),
-            )
-            .into());
-        }
+        let path = ipc_validation::validate_existing_file_path(&raw_path_buf, allowed_extensions)?;
+        let canonical_str = path.to_string_lossy().to_string();
 
         let file_name = document_title(&path);
         match request.channel {
@@ -458,7 +461,7 @@ impl AppCore {
                     .share_via_default_mail(&path, &file_name)?;
                 Ok(ShareDocumentResponse::Shared {
                     channel: ShareChannel::Outlook,
-                    path: raw_path.to_string(),
+                    path: canonical_str,
                     file_name,
                     hint,
                 })
@@ -472,7 +475,7 @@ impl AppCore {
                 self.desktop_adapter.open_url_in_browser(&gmail_url)?;
                 Ok(ShareDocumentResponse::Shared {
                     channel: ShareChannel::Gmail,
-                    path: raw_path.to_string(),
+                    path: canonical_str,
                     file_name,
                     hint: Some("Document copied. Press Ctrl+V in Gmail to attach.".to_string()),
                 })
@@ -481,11 +484,13 @@ impl AppCore {
     }
 
     pub fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
-        self.desktop_adapter.reveal_in_explorer(path)
+        let canonical = ipc_validation::validate_existing_file_path(path, DOCUMENT_EXTENSIONS)?;
+        self.desktop_adapter.reveal_in_explorer(&canonical)
     }
 
     pub fn open_external_url(&self, url: &str) -> Result<(), CoreError> {
-        self.desktop_adapter.open_url_in_browser(url)
+        let validated = ipc_validation::validate_external_url(url)?;
+        self.desktop_adapter.open_url_in_browser(&validated)
     }
 
     pub fn export_markdown_to_pdf(
@@ -494,14 +499,23 @@ impl AppCore {
         source_path: Option<&Path>,
         output_path: &Path,
     ) -> Result<(), CoreError> {
-        ensure_pdf_extension(output_path)?;
+        let validated_source = match source_path {
+            Some(src) => Some(ipc_validation::validate_writable_file_path(
+                src,
+                MARKDOWN_EXTENSIONS,
+            )?),
+            None => None,
+        };
+        let output_path =
+            ipc_validation::validate_writable_file_path(output_path, PDF_EXTENSIONS)?;
         if let Some(parent) = output_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
         }
-        let pdf_bytes = markdown_pdf::render_markdown_to_pdf_bytes(content, source_path)?;
-        fs::write(output_path, pdf_bytes)?;
+        let pdf_bytes =
+            markdown_pdf::render_markdown_to_pdf_bytes(content, validated_source.as_deref())?;
+        fs::write(&output_path, pdf_bytes)?;
         Ok(())
     }
 
@@ -511,6 +525,13 @@ impl AppCore {
         source_path: Option<&Path>,
         title: &str,
     ) -> Result<(), CoreError> {
+        let validated_source = match source_path {
+            Some(src) => Some(ipc_validation::validate_writable_file_path(
+                src,
+                MARKDOWN_EXTENSIONS,
+            )?),
+            None => None,
+        };
         let print_dir = self.app_data_dir.join("print");
         fs::create_dir_all(&print_dir)?;
         prune_old_print_pdfs(&print_dir, 5);
@@ -520,7 +541,7 @@ impl AppCore {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let temp_pdf_path = print_dir.join(format!("{stem}-{nonce}.pdf"));
-        self.export_markdown_to_pdf(content, source_path, &temp_pdf_path)?;
+        self.export_markdown_to_pdf(content, validated_source.as_deref(), &temp_pdf_path)?;
         self.desktop_adapter.print_document(&temp_pdf_path)
     }
 
@@ -529,7 +550,7 @@ impl AppCore {
         path: &Path,
         content: &str,
     ) -> Result<MarkdownDocument, CoreError> {
-        ensure_markdown_extension(path)?;
+        let path = ipc_validation::validate_writable_file_path(path, MARKDOWN_EXTENSIONS)?;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -537,15 +558,15 @@ impl AppCore {
         }
         // Update watched baseline before writing so background polling never
         // observes JazzDocs's own save as an external modification.
-        let prev_entry = self.track_watched_markdown(path, content, false);
-        if let Err(err) = fs::write(path, content) {
-            self.restore_watched_markdown(path, prev_entry);
+        let prev_entry = self.track_watched_markdown(&path, content, false);
+        if let Err(err) = fs::write(&path, content) {
+            self.restore_watched_markdown(&path, prev_entry);
             return Err(err.into());
         }
-        self.record_recent_document(path, DocumentKind::Markdown)?;
+        self.record_recent_document(&path, DocumentKind::Markdown)?;
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
-            title: document_title(path),
+            title: document_title(&path),
             content: content.to_string(),
         })
     }
@@ -641,31 +662,6 @@ impl AppCore {
         }
         changes
     }
-}
-
-fn ensure_extension(path: &Path, allowed: &[&str]) -> Result<(), CoreError> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    if ext
-        .as_deref()
-        .is_some_and(|actual| allowed.contains(&actual))
-    {
-        Ok(())
-    } else {
-        Err(CoreError::UnsupportedFormat(
-            path.to_string_lossy().to_string(),
-        ))
-    }
-}
-
-fn ensure_markdown_extension(path: &Path) -> Result<(), CoreError> {
-    ensure_extension(path, &["md", "markdown"])
-}
-
-fn ensure_pdf_extension(path: &Path) -> Result<(), CoreError> {
-    ensure_extension(path, &["pdf"])
 }
 
 fn document_title(path: &Path) -> String {

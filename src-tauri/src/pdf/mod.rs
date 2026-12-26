@@ -99,31 +99,27 @@ impl PdfStore {
         path: &Path,
         password: Option<&str>,
     ) -> Result<OpenPdfResponse, CoreError> {
-        ensure_pdf_extension(path)?;
-        if !path.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("PDF Document not found: {}", path.display()),
-            )
-            .into());
-        }
-        guardrails::validate_pdf_file_on_disk(path)?;
+        let path = crate::ipc_validation::validate_existing_file_path(
+            path,
+            crate::ipc_validation::PDF_EXTENSIONS,
+        )?;
+        guardrails::validate_pdf_file_on_disk(&path)?;
         let doc_id = worker::next_doc_id();
-        let title = document_title(path);
-        let current_sha256 = overlay::sha256_file(path)?;
-        let mut response = worker::open_pdf(doc_id.clone(), path, title, password)?;
+        let title = document_title(&path);
+        let current_sha256 = overlay::sha256_file(&path)?;
+        let mut response = worker::open_pdf(doc_id.clone(), &path, title, password)?;
         if let OpenPdfResponse::Opened { ref mut document } = response {
             if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
                 open_pdfs.insert(
                     doc_id.clone(),
                     OpenPdfTrack {
-                        path: path.to_path_buf(),
+                        path: path.clone(),
                         last_known_sha256: current_sha256.clone(),
                         suppress_poll: false,
                     },
                 );
             }
-            if let Some(record) = overlay::read_overlay(&self.app_data_dir, path)? {
+            if let Some(record) = overlay::read_overlay(&self.app_data_dir, &path)? {
                 let mut snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
                 apply_overlay_to_opened_pdf(&doc_id, document, &mut snapshot.data);
                 document.overlay = Some(snapshot);
@@ -212,8 +208,11 @@ impl PdfStore {
         data: PdfOverlayData,
     ) -> Result<(), CoreError> {
         let source_path = self.open_pdf_path(doc_id)?;
-        ensure_pdf_extension(output_path)?;
-        if overlay::canonical_pdf_path(&source_path) == overlay::canonical_pdf_path(output_path) {
+        let output_path = crate::ipc_validation::validate_writable_file_path(
+            output_path,
+            crate::ipc_validation::PDF_EXTENSIONS,
+        )?;
+        if overlay::canonical_pdf_path(&source_path) == overlay::canonical_pdf_path(&output_path) {
             return Err(CoreError::Pdf(
                 "Choose a different path for Save a Copy, or use Embed into PDF to update the original PDF Document."
                     .to_string(),
@@ -224,7 +223,7 @@ impl PdfStore {
                 fs::create_dir_all(parent)?;
             }
         }
-        worker::save_pdf_copy(doc_id, output_path, &data)
+        worker::save_pdf_copy(doc_id, &output_path, &data)
     }
 
     pub fn clear_pdf_overlay(&self, doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
@@ -312,16 +311,12 @@ impl PdfStore {
     }
 
     pub fn inspect_pdf_pages(&self, path: &Path) -> Result<Vec<PdfPageDimension>, CoreError> {
-        ensure_pdf_extension(path)?;
-        if !path.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("PDF Document not found: {}", path.display()),
-            )
-            .into());
-        }
-        guardrails::validate_pdf_file_on_disk(path)?;
-        worker::inspect_pdf_pages(path)
+        let path = crate::ipc_validation::validate_existing_file_path(
+            path,
+            crate::ipc_validation::PDF_EXTENSIONS,
+        )?;
+        guardrails::validate_pdf_file_on_disk(&path)?;
+        worker::inspect_pdf_pages(&path)
     }
 
     pub fn apply_pdf_page_plan(
@@ -330,7 +325,19 @@ impl PdfStore {
         specs: &[PdfPageSpec],
     ) -> Result<Vec<PdfPageDimension>, CoreError> {
         self.open_pdf_path(doc_id)?;
-        worker::apply_pdf_page_plan(doc_id, specs)
+        let mut validated_specs = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let mut next = spec.clone();
+            if let PdfPageSource::External { path, .. } = &mut next.source {
+                let canonical = crate::ipc_validation::validate_existing_file_path(
+                    Path::new(path),
+                    crate::ipc_validation::PDF_EXTENSIONS,
+                )?;
+                *path = canonical.to_string_lossy().to_string();
+            }
+            validated_specs.push(next);
+        }
+        worker::apply_pdf_page_plan(doc_id, &validated_specs)
     }
 
     pub fn extract_pdf_pages(
@@ -340,8 +347,11 @@ impl PdfStore {
         output_path: &Path,
     ) -> Result<(), CoreError> {
         self.open_pdf_path(doc_id)?;
-        ensure_pdf_extension(output_path)?;
-        worker::extract_pdf_pages(doc_id, page_indices, output_path)
+        let output_path = crate::ipc_validation::validate_writable_file_path(
+            output_path,
+            crate::ipc_validation::PDF_EXTENSIONS,
+        )?;
+        worker::extract_pdf_pages(doc_id, page_indices, &output_path)
     }
 
     pub fn get_pdf_page_text_blocks(
@@ -363,7 +373,11 @@ impl PdfStore {
     }
 
     pub fn read_image_as_data_url(&self, path: &Path) -> Result<String, CoreError> {
-        content::read_image_as_data_url(path)
+        let canonical = crate::ipc_validation::validate_existing_file_path(
+            path,
+            crate::ipc_validation::IMAGE_EXTENSIONS,
+        )?;
+        content::read_image_as_data_url(&canonical)
     }
 
     pub fn close_pdf_document(&self, doc_id: &str) {
@@ -403,21 +417,6 @@ fn apply_overlay_to_opened_pdf(
     document.annotations = data.annotations.clone();
     if !data.form_fields.is_empty() {
         document.form_fields = data.form_fields.clone();
-    }
-}
-
-fn ensure_pdf_extension(path: &Path) -> Result<(), CoreError> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if ext == "pdf" {
-        Ok(())
-    } else {
-        Err(CoreError::UnsupportedFormat(
-            path.to_string_lossy().to_string(),
-        ))
     }
 }
 

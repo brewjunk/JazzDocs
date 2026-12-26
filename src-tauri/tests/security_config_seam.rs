@@ -143,3 +143,87 @@ fn tauri_conf_enforces_strict_csp_without_remote_scripts_or_fonts() {
         "form-action must be 'self'"
     );
 }
+
+#[test]
+fn capabilities_grant_only_minimal_least_privilege_permissions() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cap_path = manifest_dir.join("capabilities").join("default.json");
+    let raw = std::fs::read_to_string(&cap_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", cap_path.display()));
+    let cap: Value = serde_json::from_str(&raw)
+        .unwrap_or_else(|e| panic!("failed to parse {}: {e}", cap_path.display()));
+
+    // Windows must be explicitly scoped, not wildcard "*"
+    let windows: Vec<&str> = cap
+        .get("windows")
+        .and_then(Value::as_array)
+        .expect("capabilities/default.json must declare windows")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        !windows.contains(&"*"),
+        "capabilities/default.json must not use wildcard window '*'"
+    );
+    assert!(windows.contains(&"main"), "must include main window");
+    assert!(
+        windows.contains(&"window-*"),
+        "must include secondary window-* pattern"
+    );
+
+    let permissions: Vec<&str> = cap
+        .get("permissions")
+        .and_then(Value::as_array)
+        .expect("capabilities/default.json must declare permissions")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+
+    let expected = [
+        "core:event:allow-listen",
+        "core:event:allow-unlisten",
+        "core:window:allow-minimize",
+        "core:window:allow-toggle-maximize",
+        "core:window:allow-internal-toggle-maximize",
+        "core:window:allow-set-fullscreen",
+        "core:window:allow-close",
+        "core:window:allow-start-dragging",
+        "dialog:allow-open",
+        "dialog:allow-save",
+    ];
+
+    for forbidden in [
+        "core:default",
+        "dialog:default",
+        "dialog:allow-message",
+        "core:event:default",
+        "core:window:default",
+    ] {
+        assert!(
+            !permissions.contains(&forbidden),
+            "capabilities/default.json must not grant broad permission {forbidden}"
+        );
+    }
+
+    for perm in &permissions {
+        assert!(
+            !perm.starts_with("fs:")
+                && !perm.starts_with("shell:")
+                && !perm.starts_with("opener:")
+                && !perm.starts_with("http:"),
+            "capabilities/default.json must not grant broad plugin permission {perm}"
+        );
+        assert!(
+            expected.contains(perm),
+            "capabilities/default.json contains unexpected permission {perm}"
+        );
+    }
+
+    for required in expected {
+        assert!(
+            permissions.contains(&required),
+            "capabilities/default.json missing required permission {required}"
+        );
+    }
+}
+

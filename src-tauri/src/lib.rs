@@ -1,6 +1,7 @@
 pub mod core;
 pub mod desktop;
 pub mod fs_util;
+pub mod ipc_validation;
 pub mod launch;
 pub mod markdown_pdf;
 mod overlay;

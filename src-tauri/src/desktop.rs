@@ -708,14 +708,10 @@ mod win {
     }
 
     pub fn open_url_in_browser(url: &str) -> Result<(), CoreError> {
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Err(CoreError::Desktop(format!(
-                "Refusing to open non-HTTP(S) URL in browser: {url}"
-            )));
-        }
+        let validated = crate::ipc_validation::validate_external_url(url)?;
         let _com_guard = ComStaGuard::init();
         let verb = to_wide_null(OsStr::new("open"));
-        let target = to_wide_null(OsStr::new(url));
+        let target = to_wide_null(OsStr::new(&validated));
 
         // SAFETY: `verb` and `target` are valid null-terminated UTF-16 buffers alive across the call.
         let result = unsafe {
