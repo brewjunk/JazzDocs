@@ -1,7 +1,11 @@
+#[path = "common/paths.rs"]
+mod paths;
+
 use jazzdocs_lib::core::{AppCore, ExternalMarkdownChange, SaveMarkdownResult};
 use jazzdocs_lib::launch::{
     parse_cli_document_paths, InstanceWindowAdapter, LaunchRouter, WindowInfo,
 };
+use paths::canonical_path;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -280,7 +284,7 @@ fn saving_a_markdown_document_notifies_every_other_window() {
     let data_dir = tempfile::TempDir::new().expect("temp data dir");
     let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
-    let doc_path = docs_dir.path().join("shared.md");
+    let doc_path = canonical_path(&docs_dir).join("shared.md");
     std::fs::write(&doc_path, "# One").expect("seed");
     let windows = windows(&["main", "window-2", "window-3"]);
     core.open_markdown_document(&doc_path).expect("open in main");
@@ -310,7 +314,7 @@ fn a_window_cannot_save_over_text_it_has_not_seen() {
     let data_dir = tempfile::TempDir::new().expect("temp data dir");
     let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
-    let doc_path = docs_dir.path().join("shared.md");
+    let doc_path = canonical_path(&docs_dir).join("shared.md");
     std::fs::write(&doc_path, "# One").expect("seed");
     let windows = windows(&["main", "window-2"]);
     core.open_markdown_document(&doc_path).expect("open");
@@ -354,7 +358,7 @@ fn opening_a_changed_markdown_document_in_a_second_window_still_updates_the_firs
     let data_dir = tempfile::TempDir::new().expect("temp data dir");
     let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
-    let doc_path = docs_dir.path().join("shared.md");
+    let doc_path = canonical_path(&docs_dir).join("shared.md");
     std::fs::write(&doc_path, "# One").expect("seed");
     core.open_markdown_document(&doc_path).expect("open in main");
     std::fs::write(&doc_path, "# Two").expect("change outside JazzDocs");
@@ -370,7 +374,7 @@ fn replacing_a_markdown_document_from_a_template_notifies_every_other_window() {
     let data_dir = tempfile::TempDir::new().expect("temp data dir");
     let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
-    let doc_path = docs_dir.path().join("shared.md");
+    let doc_path = canonical_path(&docs_dir).join("shared.md");
     std::fs::write(&doc_path, "# One").expect("seed");
     let windows = windows(&["main", "window-2"]);
     core.open_markdown_document(&doc_path).expect("open in main");
