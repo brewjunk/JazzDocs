@@ -20,10 +20,9 @@ describe("markdownSanitize", () => {
     expect(isSafeMarkdownLinkUrl("//evil.example/phish")).toBe(false);
   });
 
-  it("allows safe remote, raster data, asset, and local image paths while rejecting unsafe schemes", () => {
+  it("allows safe remote, raster data, and local image paths while rejecting unsafe schemes", () => {
     expect(isSafeMarkdownImageUrl("https://example.com/a.png")).toBe(true);
     expect(isSafeMarkdownImageUrl("http://example.com/a.png")).toBe(true);
-    expect(isSafeMarkdownImageUrl("asset://localhost/C%3A%2FDocs%2Fimg.png")).toBe(true);
     expect(isSafeMarkdownImageUrl("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
     expect(isSafeMarkdownImageUrl("./images/arch.png")).toBe(true);
     expect(isSafeMarkdownImageUrl("../shared/logo.svg")).toBe(true);
@@ -36,9 +35,10 @@ describe("markdownSanitize", () => {
     expect(isSafeMarkdownImageUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
     expect(isSafeMarkdownImageUrl("data:image/svg+xml,<svg onload=alert(1)>")).toBe(false);
     expect(isSafeMarkdownImageUrl("//evil.example/img.png")).toBe(false);
+    expect(isSafeMarkdownImageUrl("asset://localhost/%2F%2Fevil%2Fshare%2Fimg.png")).toBe(false);
   });
 
-  it("preserves Windows drive-letter and asset: img src attributes while stripping data-raw-src and XSS vectors", () => {
+  it("preserves Windows drive-letter img src attributes while stripping data-raw-src and XSS vectors", () => {
     const html = sanitizeMarkdownHtml(
       [
         '<img src="C:/Docs/img.png" alt="Win" data-raw-src="javascript:alert(1)">',
@@ -54,7 +54,7 @@ describe("markdownSanitize", () => {
     expect(imgs).toHaveLength(3);
     expect(imgs[0].getAttribute("src")).toBe("C:/Docs/img.png");
     expect(imgs[0].getAttribute("data-raw-src")).toBeNull();
-    expect(imgs[1].getAttribute("src")).toBe("asset://localhost/C%3A%2FDocs%2Fimg.png");
+    expect(imgs[1].getAttribute("src")).toBeNull();
     expect(imgs[2].getAttribute("src")).toBeNull();
   });
 });

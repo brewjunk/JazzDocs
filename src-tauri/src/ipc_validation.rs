@@ -135,6 +135,42 @@ pub fn validate_existing_file_path(
     canonicalize_existing_file(path, allowed_extensions)
 }
 
+/// Validates and canonicalizes the path of an image named by a **Document**'s content.
+///
+/// A **Document** may come from anyone, and Windows sends the user's credentials to any
+/// server whose path it touches, even just to check that a file exists. Network paths
+/// are therefore refused from their text alone, before any filesystem call. The one
+/// exception is the share in `document_dir`, which the user already opened.
+pub fn validate_document_image_path(
+    path: &Path,
+    document_dir: Option<&Path>,
+    allowed_extensions: &[&str],
+) -> Result<PathBuf, CoreError> {
+    validate_path_syntax(path, allowed_extensions)?;
+    if let Some(share) = network_share(path) {
+        if document_dir.and_then(network_share) != Some(share) {
+            return Err(CoreError::InvalidInput(
+                "Images on network locations are not loaded.".to_string(),
+            ));
+        }
+    }
+    canonicalize_existing_file(path, allowed_extensions)
+}
+
+/// The lowercased server and share of a `\\server\share\...` path, or `None` if it is local.
+fn network_share(path: &Path) -> Option<(String, String)> {
+    match path.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::UNC(server, share) => Some((
+                server.to_string_lossy().to_lowercase(),
+                share.to_string_lossy().to_lowercase(),
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Validates and canonicalizes a target file path for writing (which may not
 /// exist yet). When the file already exists, canonicalizes it directly and
 /// verifies it is a regular file with an allowed extension. Otherwise,
