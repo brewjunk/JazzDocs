@@ -115,18 +115,13 @@ fn list_snapshot_files(app_data_dir: &Path) -> Vec<PathBuf> {
     ordered
 }
 
-fn remove_if_exists(path: &Path) -> Result<(), CoreError> {
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
+/// Deletes as many snapshots as possible, and then reports the first problem.
 fn remove_all_snapshots(app_data_dir: &Path) -> Result<(), CoreError> {
+    let mut result = Ok(());
     for file in list_snapshot_files(app_data_dir) {
-        remove_if_exists(&file)?;
+        result = result.and(fs_util::remove_if_exists(&file));
     }
-    Ok(())
+    Ok(result?)
 }
 
 fn write_running_marker(app_data_dir: &Path) -> Result<(), CoreError> {
@@ -137,47 +132,63 @@ fn write_running_marker(app_data_dir: &Path) -> Result<(), CoreError> {
 }
 
 pub fn begin_session(app_data_dir: &Path) -> Result<Option<RecoverySnapshot>, CoreError> {
-    let marker = marker_path(app_data_dir);
-    let had_unclean_exit = marker.exists();
-    let snapshot_files = list_snapshot_files(app_data_dir);
-
-    let recovered = if had_unclean_exit && !snapshot_files.is_empty() {
-        let mut merged_tabs: Vec<RecoveryTab> = Vec::new();
-        let mut active_tab_id: Option<String> = None;
-        for file in &snapshot_files {
-            if let Some(snapshot) = fs::read_to_string(file)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<RecoverySnapshot>(&raw).ok())
-            {
-                if !snapshot.tabs.is_empty() {
-                    if active_tab_id.is_none() {
-                        active_tab_id = snapshot.active_tab_id;
-                    }
-                    merged_tabs.extend(snapshot.tabs);
-                }
-            } else {
-                let _ = remove_if_exists(file);
-            }
-        }
-        if merged_tabs.is_empty() {
-            let _ = remove_all_snapshots(app_data_dir);
-            None
-        } else {
-            Some(RecoverySnapshot {
-                version: RECOVERY_FORMAT_VERSION,
-                active_tab_id,
-                tabs: merged_tabs,
-            })
-        }
+    let recovered = if marker_path(app_data_dir).exists() {
+        take_over_snapshots(app_data_dir)
     } else {
-        if !had_unclean_exit {
-            let _ = remove_all_snapshots(app_data_dir);
-        }
+        let _ = remove_all_snapshots(app_data_dir);
         None
     };
-
-    write_running_marker(app_data_dir)?;
+    // Recovered drafts matter more than the marker, which is written again with each snapshot.
+    let _ = write_running_marker(app_data_dir);
     Ok(recovered)
+}
+
+/// Merges the drafts of all windows into the snapshot of the main window, which is where they
+/// are restored. The other windows are gone, so nothing would ever update their snapshots, and
+/// a later crash would bring back old text.
+fn take_over_snapshots(app_data_dir: &Path) -> Option<RecoverySnapshot> {
+    let mut merged = RecoverySnapshot {
+        version: RECOVERY_FORMAT_VERSION,
+        ..RecoverySnapshot::default()
+    };
+    let mut merged_files: Vec<PathBuf> = Vec::new();
+    for file in list_snapshot_files(app_data_dir) {
+        match fs_util::read_json::<RecoverySnapshot>(&file) {
+            Ok(Some(snapshot)) if !snapshot.tabs.is_empty() => {
+                merged.active_tab_id = merged.active_tab_id.or(snapshot.active_tab_id);
+                for tab in snapshot.tabs {
+                    // The same draft is there twice if the last take-over was interrupted.
+                    if !merged.tabs.contains(&tab) {
+                        merged.tabs.push(tab);
+                    }
+                }
+                merged_files.push(file);
+            }
+            Ok(_) => {
+                let _ = fs_util::remove_if_exists(&file);
+            }
+            // Another program is using it. The drafts in it may be fine, so it stays.
+            Err(_) => {}
+        }
+    }
+    if merged.tabs.is_empty() {
+        return None;
+    }
+    let main_file = snapshot_path(app_data_dir);
+    if merged_files.iter().any(|file| *file != main_file)
+        && write_snapshot(&main_file, &merged).is_ok()
+    {
+        for file in merged_files.iter().filter(|file| **file != main_file) {
+            let _ = fs_util::remove_if_exists(file);
+        }
+    }
+    Some(merged)
+}
+
+fn write_snapshot(file: &Path, snapshot: &RecoverySnapshot) -> Result<(), CoreError> {
+    let json = serde_json::to_string_pretty(snapshot)?;
+    fs_util::write_atomic(file, json.as_bytes())?;
+    Ok(())
 }
 
 pub fn save_snapshot(
@@ -197,19 +208,20 @@ pub fn save_snapshot_for_window(
     }
     let snapshot_file = snapshot_path_for_window(app_data_dir, window_label);
     if snapshot.tabs.is_empty() {
-        return remove_if_exists(&snapshot_file);
+        return Ok(fs_util::remove_if_exists(&snapshot_file)?);
     }
     snapshot.version = RECOVERY_FORMAT_VERSION;
-    let json = serde_json::to_string_pretty(&snapshot)?;
-    fs_util::write_atomic(&snapshot_file, json.as_bytes())?;
-    Ok(())
+    write_snapshot(&snapshot_file, &snapshot)
 }
 
 pub fn clear_snapshot_for_window(
     app_data_dir: &Path,
     window_label: &str,
 ) -> Result<(), CoreError> {
-    remove_if_exists(&snapshot_path_for_window(app_data_dir, window_label))
+    Ok(fs_util::remove_if_exists(&snapshot_path_for_window(
+        app_data_dir,
+        window_label,
+    ))?)
 }
 
 pub fn clear_snapshot(app_data_dir: &Path) -> Result<(), CoreError> {
@@ -217,7 +229,8 @@ pub fn clear_snapshot(app_data_dir: &Path) -> Result<(), CoreError> {
 }
 
 pub fn mark_clean_shutdown(app_data_dir: &Path) -> Result<(), CoreError> {
-    remove_all_snapshots(app_data_dir)?;
-    remove_if_exists(&marker_path(app_data_dir))?;
-    Ok(())
+    // Without the marker, a snapshot that could not be deleted is not offered either.
+    let snapshots = remove_all_snapshots(app_data_dir);
+    fs_util::remove_if_exists(&marker_path(app_data_dir))?;
+    snapshots
 }

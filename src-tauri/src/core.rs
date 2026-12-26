@@ -8,7 +8,6 @@ use crate::markdown_pdf;
 use crate::pdf::PdfStore;
 use crate::recovery;
 use crate::templates;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -184,7 +183,14 @@ pub struct AppCore {
     watched_markdown: Mutex<HashMap<String, WatchedMarkdown>>,
     /// Held while the text of a Markdown **Document** and its watched baseline are out of
     /// step, so that polling never mistakes a save in progress for an external change.
+    /// Other windows are told about a save under the same lock, so that they hear about saves
+    /// in the order they were made. Never take it on the UI thread, which has to stay free to
+    /// answer questions about windows in the meantime.
     markdown_io: Mutex<()>,
+    /// Held while preferences or the recent list are read, changed and written back.
+    support_files_io: Mutex<()>,
+    /// Held while the **Recovery Cache** changes.
+    recovery_io: Mutex<()>,
     pdf_store: PdfStore,
 }
 
@@ -204,6 +210,8 @@ impl AppCore {
             desktop_adapter,
             watched_markdown: Mutex::new(HashMap::new()),
             markdown_io: Mutex::new(()),
+            support_files_io: Mutex::new(()),
+            recovery_io: Mutex::new(()),
             pdf_store,
         })
     }
@@ -224,17 +232,6 @@ impl AppCore {
         self.app_data_dir.join("session.json")
     }
 
-    fn read_json_or_default<T: DeserializeOwned + Default>(
-        &self,
-        path: &Path,
-    ) -> Result<T, CoreError> {
-        if !path.exists() {
-            return Ok(T::default());
-        }
-        let raw = fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&raw)?)
-    }
-
     fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), CoreError> {
         let json = serde_json::to_string_pretty(value)?;
         fs_util::write_atomic(path, json.as_bytes())?;
@@ -242,32 +239,39 @@ impl AppCore {
     }
 
     pub fn get_preferences(&self) -> Result<AppPreferences, CoreError> {
-        self.read_json_or_default(&self.preferences_path())
+        let stored = fs_util::read_json(&self.preferences_path());
+        Ok(stored.ok().flatten().unwrap_or_default())
+    }
+
+    /// Fails if the stored preferences cannot be read right now, because writing the defaults
+    /// back would lose the other ones.
+    fn update_preferences(
+        &self,
+        update: impl FnOnce(&mut AppPreferences),
+    ) -> Result<AppPreferences, CoreError> {
+        let _io = lock(&self.support_files_io);
+        let path = self.preferences_path();
+        let mut prefs: AppPreferences = fs_util::read_json(&path)?.unwrap_or_default();
+        update(&mut prefs);
+        self.write_json(&path, &prefs)?;
+        Ok(prefs)
     }
 
     pub fn set_theme(&self, theme: Theme) -> Result<AppPreferences, CoreError> {
-        let mut prefs = self.get_preferences()?;
-        prefs.theme = theme;
-        self.write_json(&self.preferences_path(), &prefs)?;
-        Ok(prefs)
+        self.update_preferences(|prefs| prefs.theme = theme)
     }
 
     pub fn set_reopen_last_session(&self, enabled: bool) -> Result<AppPreferences, CoreError> {
-        let mut prefs = self.get_preferences()?;
-        prefs.reopen_last_session = enabled;
-        self.write_json(&self.preferences_path(), &prefs)?;
-        Ok(prefs)
+        self.update_preferences(|prefs| prefs.reopen_last_session = enabled)
     }
 
     pub fn set_auto_save(&self, enabled: bool) -> Result<AppPreferences, CoreError> {
-        let mut prefs = self.get_preferences()?;
-        prefs.auto_save = enabled;
-        self.write_json(&self.preferences_path(), &prefs)?;
-        Ok(prefs)
+        self.update_preferences(|prefs| prefs.auto_save = enabled)
     }
 
     pub fn get_session(&self) -> Result<SessionState, CoreError> {
-        self.read_json_or_default(&self.session_path())
+        let stored = fs_util::read_json(&self.session_path());
+        Ok(stored.ok().flatten().unwrap_or_default())
     }
 
     pub fn save_session(&self, session: SessionState) -> Result<SessionState, CoreError> {
@@ -276,10 +280,12 @@ impl AppCore {
     }
 
     pub fn begin_recovery_session(&self) -> Result<Option<RecoverySnapshot>, CoreError> {
+        let _io = lock(&self.recovery_io);
         recovery::begin_session(&self.app_data_dir)
     }
 
     pub fn save_recovery_snapshot(&self, snapshot: RecoverySnapshot) -> Result<(), CoreError> {
+        let _io = lock(&self.recovery_io);
         recovery::save_snapshot(&self.app_data_dir, snapshot)
     }
 
@@ -298,6 +304,7 @@ impl AppCore {
                 *edited_version = self.pdf_store.edited_version(doc_id);
             }
         }
+        let _io = lock(&self.recovery_io);
         recovery::save_snapshot_for_window(&self.app_data_dir, window_label, snapshot)
     }
 
@@ -305,23 +312,39 @@ impl AppCore {
         &self,
         window_label: &str,
     ) -> Result<(), CoreError> {
+        let _io = lock(&self.recovery_io);
         recovery::clear_snapshot_for_window(&self.app_data_dir, window_label)
     }
 
     pub fn clear_recovery_cache(&self) -> Result<(), CoreError> {
+        let _io = lock(&self.recovery_io);
         recovery::clear_snapshot(&self.app_data_dir)
     }
 
     pub fn mark_clean_shutdown(&self) -> Result<(), CoreError> {
+        let _io = lock(&self.recovery_io);
         recovery::mark_clean_shutdown(&self.app_data_dir)
     }
 
     pub fn list_recent_documents(&self) -> Result<Vec<RecentDocument>, CoreError> {
-        self.read_json_or_default(&self.recent_documents_path())
+        let stored = fs_util::read_json(&self.recent_documents_path());
+        Ok(stored.ok().flatten().unwrap_or_default())
     }
 
-    fn record_recent_document(&self, path: &Path, kind: DocumentKind) -> Result<(), CoreError> {
-        let mut recent = self.list_recent_documents()?;
+    /// Best effort: a problem with the recent list must not make opening or saving fail.
+    fn record_recent_document(&self, path: &Path, kind: DocumentKind) {
+        let _ = self.try_record_recent_document(path, kind);
+    }
+
+    fn try_record_recent_document(
+        &self,
+        path: &Path,
+        kind: DocumentKind,
+    ) -> Result<(), CoreError> {
+        let _io = lock(&self.support_files_io);
+        let recent_path = self.recent_documents_path();
+        let mut recent: Vec<RecentDocument> =
+            fs_util::read_json(&recent_path)?.unwrap_or_default();
         let path_str = path.to_string_lossy().to_string();
         let title = document_title(path);
         recent.retain(|entry| !paths_equal(&entry.path, &path_str));
@@ -334,7 +357,7 @@ impl AppCore {
             },
         );
         recent.truncate(MAX_RECENT_DOCUMENTS);
-        self.write_json(&self.recent_documents_path(), &recent)
+        self.write_json(&recent_path, &recent)
     }
 
     pub fn create_markdown_document(&self) -> MarkdownDocument {
@@ -452,7 +475,7 @@ impl AppCore {
             self.watch_markdown(&path, &content);
             content
         };
-        self.record_recent_document(&path, DocumentKind::Markdown)?;
+        self.record_recent_document(&path, DocumentKind::Markdown);
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
             title: document_title(&path),
@@ -468,7 +491,7 @@ impl AppCore {
         let canonical = ipc_validation::validate_existing_file_path(path, PDF_EXTENSIONS)?;
         let response = self.pdf_store.open_pdf_document(&canonical, password)?;
         if matches!(response, OpenPdfResponse::Opened { .. }) {
-            self.record_recent_document(&canonical, DocumentKind::Pdf)?;
+            self.record_recent_document(&canonical, DocumentKind::Pdf);
         }
         Ok(response)
     }
@@ -605,8 +628,12 @@ impl AppCore {
         content: &str,
     ) -> Result<MarkdownDocument, CoreError> {
         let path = ipc_validation::validate_writable_file_path(path, MARKDOWN_EXTENSIONS)?;
-        let _io = self.lock_markdown_io();
-        self.write_markdown(&path, content)
+        let document = {
+            let _io = self.lock_markdown_io();
+            self.write_markdown(&path, content)?
+        };
+        self.record_recent_document(&path, DocumentKind::Markdown);
+        Ok(document)
     }
 
     /// Saves for the window `label` and tells the other windows about the new text.
@@ -638,16 +665,16 @@ impl AppCore {
                     Err(err) => return Err(err.into()),
                 }
             }
-            self.write_markdown(&path, content)?
+            let document = self.write_markdown(&path, content)?;
+            notify_other_windows(windows, label, &document);
+            document
         };
-        notify_other_windows(windows, label, &document);
+        self.record_recent_document(&path, DocumentKind::Markdown);
         Ok(SaveMarkdownResult::Saved { document })
     }
 
     fn lock_markdown_io(&self) -> MutexGuard<'_, ()> {
-        self.markdown_io
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.markdown_io)
     }
 
     /// Writes a Markdown **Document**. The caller holds the `markdown_io` lock.
@@ -657,7 +684,6 @@ impl AppCore {
             self.restore_watched_markdown(path, prev_entry);
             return Err(err.into());
         }
-        self.record_recent_document(path, DocumentKind::Markdown)?;
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
             title: document_title(path),
@@ -757,6 +783,11 @@ impl AppCore {
             content,
         })
     }
+}
+
+/// Locks a mutex that guards files rather than data, so a panic elsewhere leaves nothing behind.
+fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn notify_other_windows(
