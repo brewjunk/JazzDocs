@@ -769,3 +769,120 @@ fn recovery_cache_merges_secondary_windows_and_preserves_marker_until_last_windo
         other => panic!("expected Markdown tab, got {other:?}"),
     }
 }
+
+/// Files left in `dir`, to show that an interrupted or failed write cleans up after itself.
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn saving_and_exporting_replace_the_previous_file_instead_of_overwriting_it_in_place() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    // A second name for the same file on disk still shows the previous version only if the
+    // new one was written elsewhere first, so an interruption could not have damaged it.
+    let doc_path = docs_dir.path().join("notes.md");
+    let previous_doc = docs_dir.path().join("previous.md");
+    fs::write(&doc_path, "# Previous").expect("seed markdown");
+    fs::hard_link(&doc_path, &previous_doc).expect("link markdown");
+    core.save_markdown_document(&doc_path, "# Next").expect("save");
+    assert_eq!(fs::read_to_string(&doc_path).expect("read saved"), "# Next");
+    assert_eq!(fs::read_to_string(&previous_doc).expect("read previous"), "# Previous");
+
+    let pdf_path = docs_dir.path().join("notes.pdf");
+    let previous_pdf = docs_dir.path().join("previous.pdf");
+    fs::write(&pdf_path, "previous export").expect("seed pdf");
+    fs::hard_link(&pdf_path, &previous_pdf).expect("link pdf");
+    core.export_markdown_to_pdf("# Next", Some(&doc_path), &pdf_path)
+        .expect("export");
+    assert!(fs::read(&pdf_path).expect("read export").starts_with(b"%PDF"));
+    assert_eq!(fs::read(&previous_pdf).expect("read previous"), b"previous export");
+
+    assert_eq!(
+        file_names(docs_dir.path()),
+        ["notes.md", "notes.pdf", "previous.md", "previous.pdf"]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_save_or_export_leaves_the_previous_file_intact() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ_WRITE: u32 = 0x3;
+
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = docs_dir.path().join("notes.md");
+    let pdf_path = docs_dir.path().join("notes.pdf");
+    fs::write(&doc_path, "# Previous").expect("seed markdown");
+    fs::write(&pdf_path, "previous export").expect("seed pdf");
+    core.open_markdown_document(&doc_path).expect("open");
+
+    {
+        // Another program holds both files open and does not allow them to be replaced.
+        let hold = |path: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ_WRITE)
+                .open(path)
+                .expect("hold file")
+        };
+        let _held = (hold(&doc_path), hold(&pdf_path));
+        core.save_markdown_document(&doc_path, "# Next")
+            .expect_err("save fails");
+        core.export_markdown_to_pdf("# Next", None, &pdf_path)
+            .expect_err("export fails");
+    }
+
+    assert_eq!(fs::read_to_string(&doc_path).expect("read"), "# Previous");
+    assert_eq!(fs::read(&pdf_path).expect("read"), b"previous export");
+    assert_eq!(file_names(docs_dir.path()), ["notes.md", "notes.pdf"]);
+    assert!(core.poll_external_changes().is_empty());
+}
+
+#[test]
+fn saves_a_markdown_document_whose_name_is_as_long_as_windows_allows() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let long_name = format!("{}.md", "é".repeat(120));
+    let doc_path = docs_dir.path().join(long_name);
+    core.save_markdown_document(&doc_path, "# Long name")
+        .expect("save");
+    assert_eq!(fs::read_to_string(&doc_path).expect("read"), "# Long name");
+}
+
+#[test]
+fn polling_during_saves_never_reports_an_older_version_of_the_document() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = Arc::new(AppCore::new(data_dir.path().to_path_buf()).expect("init core"));
+    let doc_path = docs_dir.path().join("busy.md");
+    fs::write(&doc_path, "# 0").expect("seed");
+    core.open_markdown_document(&doc_path).expect("open");
+
+    let saver = {
+        let core = Arc::clone(&core);
+        let doc_path = doc_path.clone();
+        std::thread::spawn(move || {
+            for n in 1..=300 {
+                core.save_markdown_document(&doc_path, &format!("# {n}"))
+                    .expect("save");
+            }
+        })
+    };
+    let mut reported = Vec::new();
+    while !saver.is_finished() {
+        reported.extend(core.poll_external_changes());
+    }
+    saver.join().expect("saver thread");
+    assert_eq!(reported, vec![]);
+}

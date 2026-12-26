@@ -98,6 +98,10 @@ export interface MarkdownTemplateCatalog {
   customDir: string;
 }
 
+export type SaveMarkdownResult =
+  | { status: "saved"; document: MarkdownDocument }
+  | { status: "conflict"; path: string; content: string };
+
 export type CreateFromTemplateResult =
   | {
       status: "created";
@@ -302,7 +306,15 @@ export interface JazzDocsIpc {
   ): Promise<CreateFromTemplateResult>;
   openCustomTemplatesDir(): Promise<string>;
   openMarkdownDocument(path: string): Promise<MarkdownDocument>;
-  saveMarkdownDocument(path: string, content: string): Promise<MarkdownDocument>;
+  /**
+   * `expectedContent` is the version on disk that the changes are based on. If the Document
+   * holds something else, nothing is saved. Without it, the Document is replaced.
+   */
+  saveMarkdownDocument(
+    path: string,
+    content: string,
+    expectedContent?: string | null,
+  ): Promise<SaveMarkdownResult>;
   unwatchMarkdownDocument(path: string): Promise<void>;
   onExternalMarkdownChange(
     handler: (change: ExternalMarkdownChange) => void,

@@ -831,6 +831,122 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
   });
 });
 
+describe("Never replacing newer work", () => {
+  const PATH = "C:/Docs/shared.md";
+
+  async function openDocument(fake: ReturnType<typeof createFakeIpc>) {
+    const view = render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    return { view, user };
+  }
+
+  function latestRecoveredContent(fake: ReturnType<typeof createFakeIpc>) {
+    const tab = fake.recoverySnapshots[fake.recoverySnapshots.length - 1]?.tabs[0];
+    return tab?.kind === "markdown" ? tab.content : undefined;
+  }
+
+  async function findHeading(text: string) {
+    await waitFor(() => {
+      const editor = screen.getByRole("textbox", { name: /Markdown Document editor/i });
+      expect(editor.querySelector("h1")).toHaveTextContent(text);
+    });
+  }
+
+  it("shows the current Markdown Document after an unclean exit without unsaved changes, and Auto-Save leaves it alone", async () => {
+    const fake = createFakeIpc({
+      initialAutoSave: true,
+      files: { [PATH]: "# Before exit" },
+      nextOpenPath: PATH,
+    });
+    const { view } = await openDocument(fake);
+    await waitFor(() => expect(latestRecoveredContent(fake)).toBe("# Before exit"));
+    view.unmount();
+    fake.savedFiles[PATH] = "# Changed while closed";
+
+    render(App, { props: { ipc: fake.ipc } });
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    // Longer than Auto-Save waits before it writes.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+
+    expect(fake.savedFiles[PATH]).toBe("# Changed while closed");
+    await findHeading("Changed while closed");
+    expect(screen.queryByTestId("recovery-banner")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("asks before recovered changes replace a Markdown Document that changed while closed", async () => {
+    const fake = createFakeIpc({ files: { [PATH]: "# Before exit" }, nextOpenPath: PATH });
+    const { view, user } = await openDocument(fake);
+    await editViaSplitPane(user, "# Recovered");
+    await waitFor(() => expect(latestRecoveredContent(fake)).toBe("# Recovered"));
+    view.unmount();
+    fake.savedFiles[PATH] = "# Changed while closed";
+
+    render(App, { props: { ipc: fake.ipc } });
+    await findHeading("Recovered");
+    expect(screen.getByRole("button", { name: "Keep mine" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(/has newer changes on disk/i);
+    expect(fake.savedFiles[PATH]).toBe("# Changed while closed");
+
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await findHeading("Changed while closed");
+    expect(screen.queryByRole("button", { name: "Keep mine" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("does not save over changes it has not shown yet", async () => {
+    const fake = createFakeIpc({ files: { [PATH]: "# Original" }, nextOpenPath: PATH });
+    const { user } = await openDocument(fake);
+    await editViaSplitPane(user, "# Mine");
+    // Another window or program wrote the Document, and nothing has been reported yet.
+    fake.savedFiles[PATH] = "# Theirs";
+
+    await user.keyboard("{Control>}s{/Control}");
+    await screen.findByText(/has newer changes on disk/i);
+    expect(fake.savedFiles[PATH]).toBe("# Theirs");
+    await findHeading("Mine");
+
+    await user.click(screen.getByRole("button", { name: "Keep mine" }));
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(fake.savedFiles[PATH]).toBe("# Mine"));
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("does not report a conflict when the reported change matches what is shown", async () => {
+    const fake = createFakeIpc({ files: { [PATH]: "# Original" }, nextOpenPath: PATH });
+    const { user } = await openDocument(fake);
+    await editViaSplitPane(user, "# Same");
+    fake.triggerExternalChange(PATH, "# Same");
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("button", { name: "Keep mine" })).not.toBeInTheDocument();
+  });
+
+  it("does not mistake its own save for someone else's when two saves overlap", async () => {
+    const fake = createFakeIpc({ files: { [PATH]: "# Original" }, nextOpenPath: PATH });
+    const { user } = await openDocument(fake);
+    const save = fake.ipc.saveMarkdownDocument;
+    fake.ipc.saveMarkdownDocument = async (...args) => {
+      const result = await save(...args);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return result;
+    };
+    await editViaSplitPane(user, "# One");
+    await user.keyboard("{Control>}s{/Control}");
+    await editViaSplitPane(user, "# Two");
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(fake.savedFiles[PATH]).toBe("# Two"));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/has newer changes on disk/i)).not.toBeInTheDocument();
+  });
+});
+
 describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
   it("disables Share actions on Start View and shares a saved Markdown Document via Outlook and Gmail with a non-blocking paste hint", async () => {
     const fake = createFakeIpc({

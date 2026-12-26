@@ -1,3 +1,4 @@
+use jazzdocs_lib::core::{AppCore, ExternalMarkdownChange, SaveMarkdownResult};
 use jazzdocs_lib::launch::{
     parse_cli_document_paths, InstanceWindowAdapter, LaunchRouter, WindowInfo,
 };
@@ -9,6 +10,7 @@ struct RecordingWindowAdapter {
     windows: Vec<WindowInfo>,
     focused: Mutex<Vec<String>>,
     emitted: Mutex<Vec<(String, Vec<String>)>>,
+    markdown_changes: Mutex<Vec<(String, ExternalMarkdownChange)>>,
 }
 
 impl RecordingWindowAdapter {
@@ -17,11 +19,16 @@ impl RecordingWindowAdapter {
             windows,
             focused: Mutex::new(Vec::new()),
             emitted: Mutex::new(Vec::new()),
+            markdown_changes: Mutex::new(Vec::new()),
         }
     }
 
     fn focused(&self) -> Vec<String> {
         self.focused.lock().expect("lock focused").clone()
+    }
+
+    fn take_markdown_changes(&self) -> Vec<(String, ExternalMarkdownChange)> {
+        std::mem::take(&mut *self.markdown_changes.lock().expect("lock changes"))
     }
 
     fn emitted(&self) -> Vec<(String, Vec<String>)> {
@@ -46,6 +53,13 @@ impl InstanceWindowAdapter for RecordingWindowAdapter {
             .lock()
             .expect("lock emitted")
             .push((label.to_string(), paths.to_vec()));
+    }
+
+    fn emit_markdown_change(&self, label: &str, change: &ExternalMarkdownChange) {
+        self.markdown_changes
+            .lock()
+            .expect("lock changes")
+            .push((label.to_string(), change.clone()));
     }
 }
 
@@ -247,4 +261,106 @@ fn second_instance_routes_to_last_focused_secondary_window_when_explorer_has_os_
             vec![r"C:\Docs\fallback.md".to_string()],
         )]
     );
+}
+
+fn windows(labels: &[&str]) -> RecordingWindowAdapter {
+    RecordingWindowAdapter::new(
+        labels
+            .iter()
+            .map(|label| WindowInfo {
+                label: label.to_string(),
+                is_focused: false,
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn saving_a_markdown_document_notifies_every_other_window() {
+    let data_dir = tempfile::TempDir::new().expect("temp data dir");
+    let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = docs_dir.path().join("shared.md");
+    std::fs::write(&doc_path, "# One").expect("seed");
+    let windows = windows(&["main", "window-2", "window-3"]);
+    core.open_markdown_document(&doc_path).expect("open in main");
+    core.open_markdown_document(&doc_path).expect("open in window-2");
+
+    let saved = core
+        .save_markdown_document_in_window(&windows, "window-2", &doc_path, "# Two", Some("# One"))
+        .expect("save");
+    assert!(matches!(saved, SaveMarkdownResult::Saved { .. }));
+
+    let change = ExternalMarkdownChange {
+        path: doc_path.to_string_lossy().to_string(),
+        content: "# Two".to_string(),
+    };
+    assert_eq!(
+        windows.take_markdown_changes(),
+        [
+            ("main".to_string(), change.clone()),
+            ("window-3".to_string(), change)
+        ]
+    );
+    assert!(core.poll_external_changes().is_empty());
+}
+
+#[test]
+fn a_window_cannot_save_over_text_it_has_not_seen() {
+    let data_dir = tempfile::TempDir::new().expect("temp data dir");
+    let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = docs_dir.path().join("shared.md");
+    std::fs::write(&doc_path, "# One").expect("seed");
+    let windows = windows(&["main", "window-2"]);
+    core.open_markdown_document(&doc_path).expect("open");
+    std::fs::write(&doc_path, "# Newer").expect("change outside JazzDocs");
+    let save = |content: &str, expected: Option<&str>| {
+        core.save_markdown_document_in_window(&windows, "main", &doc_path, content, expected)
+            .expect("save")
+    };
+
+    assert_eq!(
+        save("# Mine", Some("# One")),
+        SaveMarkdownResult::Conflict {
+            path: doc_path.to_string_lossy().to_string(),
+            content: "# Newer".to_string(),
+        }
+    );
+    assert_eq!(std::fs::read_to_string(&doc_path).expect("read"), "# Newer");
+    assert!(windows.take_markdown_changes().is_empty());
+    // The other windows still have to hear about the newer text.
+    assert_eq!(core.poll_external_changes().len(), 1);
+
+    assert!(matches!(
+        save("# Mine", Some("# Newer")),
+        SaveMarkdownResult::Saved { .. }
+    ));
+    std::fs::remove_file(&doc_path).expect("delete");
+    assert!(matches!(
+        save("# Mine again", Some("# Mine")),
+        SaveMarkdownResult::Saved { .. }
+    ));
+    // Without an expected version, as for Save As, the author has already agreed to replace it.
+    assert!(matches!(
+        save("# Replaced", None),
+        SaveMarkdownResult::Saved { .. }
+    ));
+    assert_eq!(std::fs::read_to_string(&doc_path).expect("read"), "# Replaced");
+}
+
+#[test]
+fn opening_a_changed_markdown_document_in_a_second_window_still_updates_the_first() {
+    let data_dir = tempfile::TempDir::new().expect("temp data dir");
+    let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = docs_dir.path().join("shared.md");
+    std::fs::write(&doc_path, "# One").expect("seed");
+    core.open_markdown_document(&doc_path).expect("open in main");
+    std::fs::write(&doc_path, "# Two").expect("change outside JazzDocs");
+    core.open_markdown_document(&doc_path).expect("open in window-2");
+
+    let changes = core.poll_external_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].content, "# Two");
 }

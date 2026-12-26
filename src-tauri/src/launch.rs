@@ -1,3 +1,4 @@
+use crate::core::ExternalMarkdownChange;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -12,6 +13,7 @@ pub trait InstanceWindowAdapter {
     fn list_windows(&self) -> Vec<WindowInfo>;
     fn focus_window(&self, label: &str);
     fn emit_open_documents(&self, label: &str, paths: &[String]);
+    fn emit_markdown_change(&self, label: &str, change: &ExternalMarkdownChange);
 }
 
 #[derive(Debug, Default)]
