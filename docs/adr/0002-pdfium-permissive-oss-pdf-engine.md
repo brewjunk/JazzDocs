@@ -10,5 +10,7 @@ JazzDocs uses `PDFium` (Apache-2.0) in the Rust backend (via `pdfium-render`) to
 
 ## Consequences
 
-- `pdfium.dll` is bundled with the Windows installer.
+- `pdfium.dll` is bundled with the Windows installer (pinned to a maintained non-V8 `bblanchon/pdfium-binaries` build, currently `chromium/8179`, via `pdfium-render` `0.9.8`).
+- Because JazzDocs bundles the non-V8 PDFium binary, never initializes `FPDFDOC_InitFormFillEnvironment`, and never auto-executes `/OpenAction`, `/AA`, `/Launch`, or `/URI` actions, embedded PDF JavaScript and auto-triggered external actions cannot run.
+- Untrusted PDF guardrails (`src-tauri/src/pdf/guardrails.rs`) enforce file size, page count, and page dimension bounds before rendering, and the PDFium worker isolates request panics so malformed PDFs fail gracefully instead of crashing the worker thread.
 - Editing text that uses an embedded subsetted font falls back to a matching standard font and does not automatically reflow across multi-line paragraphs or pages.

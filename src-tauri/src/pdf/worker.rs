@@ -7,6 +7,7 @@ use super::content::{
     apply_image_placements_to_doc, apply_text_edits_to_doc, apply_text_edits_to_entry,
     embed_form_fields_in_pdf, read_form_fields, read_page_text_blocks,
 };
+use super::guardrails::validate_pdf_page_dimensions;
 use super::pages::{
     apply_page_plan_to_entry, build_pdf_from_page_specs, extract_pages_to_file,
     is_identity_page_specs, read_page_dimensions,
@@ -263,6 +264,7 @@ fn render_page_to_png(
         .pages()
         .get(page_index as PdfPageIndex)
         .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
+    validate_pdf_page_dimensions(page_index, page.width().value, page.height().value)?;
 
     // Explicitly render onto clean white paper so Dark Mode never alters PDF Document colors.
     // Suppress baked annotation rendering so JazzDocs's interactive annotation layer is the single
@@ -579,6 +581,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
             let mut open_docs: HashMap<String, OpenPdfEntry<'_>> = HashMap::new();
 
             while let Ok(request) = req_rx.recv() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 match request {
                     PdfRequest::RenderFilePagesForPrint {
                         path,
@@ -871,6 +874,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         let _ = reply.send(());
                     }
                 }
+                }));
             }
         })
         .map_err(|e| format!("Failed to spawn PDFium worker thread: {e}"))?;
@@ -905,8 +909,9 @@ fn request_worker<T>(build: impl FnOnce(mpsc::SyncSender<T>) -> PdfRequest) -> R
             .send(build(tx))
             .map_err(|_| CoreError::Pdf("PDFium worker thread stopped".to_string()))?;
     }
-    rx.recv()
-        .map_err(|_| CoreError::Pdf("PDFium worker dropped response".to_string()))
+    rx.recv().map_err(|_| {
+        CoreError::Pdf("PDF Document is malformed or could not be processed safely.".to_string())
+    })
 }
 
 fn next_search_generation(doc_id: &str) -> Result<(u64, Arc<AtomicU64>), CoreError> {

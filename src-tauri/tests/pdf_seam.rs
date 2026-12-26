@@ -2207,3 +2207,248 @@ fn edits_text_inside_form_xobject_and_multiple_blocks_after_page_rotation() {
     core.pdf().close_pdf_document(&rdoc.doc_id);
 }
 
+#[test]
+fn rejects_malformed_and_oversized_dimension_pdfs_gracefully_without_crashing_worker() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    // 1. Empty 0-byte PDF file
+    let empty_pdf = docs_dir.path().join("empty.pdf");
+    std::fs::write(&empty_pdf, b"").expect("write empty pdf");
+    let empty_err = core
+        .open_pdf_document(&empty_pdf, None)
+        .expect_err("empty PDF should fail gracefully");
+    assert!(
+        matches!(empty_err, CoreError::Pdf(ref msg) if msg.to_ascii_lowercase().contains("empty")),
+        "expected empty PDF error, got: {empty_err:?}"
+    );
+
+    // 2. Corrupted / garbage bytes with .pdf extension
+    let garbage_pdf = docs_dir.path().join("corrupt.pdf");
+    std::fs::write(&garbage_pdf, b"not a valid pdf file at all 12345").expect("write corrupt pdf");
+    let corrupt_err = core
+        .open_pdf_document(&garbage_pdf, None)
+        .expect_err("corrupt PDF should fail gracefully");
+    assert!(matches!(corrupt_err, CoreError::Pdf(_)));
+
+    // 3. Truncated PDF header with broken xref
+    let truncated_pdf = docs_dir.path().join("truncated.pdf");
+    std::fs::write(&truncated_pdf, b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R")
+        .expect("write truncated pdf");
+    let trunc_err = core
+        .open_pdf_document(&truncated_pdf, None)
+        .expect_err("truncated PDF should fail gracefully");
+    assert!(matches!(trunc_err, CoreError::Pdf(_)));
+
+    // 4. Valid PDF structure with 0 pages
+    let zero_page_pdf = docs_dir.path().join("zero_pages.pdf");
+    {
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let mut pages_dict = lopdf::Dictionary::new();
+        pages_dict.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
+        pages_dict.set("Kids", lopdf::Object::Array(vec![]));
+        pages_dict.set("Count", lopdf::Object::Integer(0));
+        doc.objects
+            .insert(pages_id, lopdf::Object::Dictionary(pages_dict));
+
+        let catalog_id = doc.new_object_id();
+        let mut catalog_dict = lopdf::Dictionary::new();
+        catalog_dict.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        catalog_dict.set("Pages", lopdf::Object::Reference(pages_id));
+        doc.objects
+            .insert(catalog_id, lopdf::Object::Dictionary(catalog_dict));
+        doc.trailer.set("Root", lopdf::Object::Reference(catalog_id));
+        doc.save(&zero_page_pdf).expect("save 0-page pdf");
+    }
+    let zero_err = core
+        .open_pdf_document(&zero_page_pdf, None)
+        .expect_err("0-page PDF should fail gracefully");
+    assert!(
+        matches!(zero_err, CoreError::Pdf(ref msg) if msg.contains("no pages")),
+        "expected no pages error, got: {zero_err:?}"
+    );
+
+    // 5. PDF with oversized page dimensions (> 14,400 pt PDF spec maximum)
+    let huge_dim_pdf = docs_dir.path().join("huge_page.pdf");
+    write_test_pdf(
+        &huge_dim_pdf,
+        &[PageSpec {
+            width_pt: 50_000.0,
+            height_pt: 50_000.0,
+            lines: vec!["Oversized page".to_string()],
+        }],
+        None,
+    );
+    let dim_err = core
+        .open_pdf_document(&huge_dim_pdf, None)
+        .expect_err("oversized page dimension PDF should fail gracefully");
+    assert!(
+        matches!(dim_err, CoreError::Pdf(ref msg) if msg.contains("dimensions")),
+        "expected invalid dimensions error, got: {dim_err:?}"
+    );
+
+    // 6. Worker remains healthy and opens/renders a valid PDF immediately afterwards
+    let valid_pdf = docs_dir.path().join("healthy.pdf");
+    write_test_pdf(
+        &valid_pdf,
+        &[PageSpec::letter(vec!["Still Healthy".to_string()])],
+        None,
+    );
+    let opened = core
+        .open_pdf_document(&valid_pdf, None)
+        .expect("worker should remain healthy after malformed PDFs");
+    let doc = match opened {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let rendered = core
+        .pdf()
+        .render_pdf_page(&doc.doc_id, 0, 600)
+        .expect("render valid pdf after malformed inputs");
+    assert!(rendered.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    core.pdf().close_pdf_document(&doc.doc_id);
+}
+
+#[test]
+fn opens_and_renders_action_embedded_pdf_without_executing_javascript_or_launch_actions() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let pdf_path = docs_dir.path().join("action_embedded.pdf");
+    write_test_pdf(
+        &pdf_path,
+        &[PageSpec::letter(vec!["Untrusted Action PDF".to_string()])],
+        None,
+    );
+
+    // Inject /OpenAction (JavaScript), /AA (Launch), a Link annotation (/Launch + /URI),
+    // and an Outline item whose /A is a /URI action.
+    {
+        let mut doc = lopdf::Document::load(&pdf_path).expect("load fixture with lopdf");
+        let catalog_id = doc
+            .trailer
+            .get(b"Root")
+            .and_then(lopdf::Object::as_reference)
+            .expect("catalog ref");
+        let first_page_id = *doc.get_pages().values().next().expect("first page");
+
+        let mut js_action = lopdf::Dictionary::new();
+        js_action.set("Type", lopdf::Object::Name(b"Action".to_vec()));
+        js_action.set("S", lopdf::Object::Name(b"JavaScript".to_vec()));
+        js_action.set(
+            "JS",
+            lopdf::Object::String(
+                b"app.alert('xss');".to_vec(),
+                lopdf::StringFormat::Literal,
+            ),
+        );
+
+        let mut launch_action = lopdf::Dictionary::new();
+        launch_action.set("Type", lopdf::Object::Name(b"Action".to_vec()));
+        launch_action.set("S", lopdf::Object::Name(b"Launch".to_vec()));
+        launch_action.set(
+            "F",
+            lopdf::Object::String(b"calc.exe".to_vec(), lopdf::StringFormat::Literal),
+        );
+
+        let mut aa_dict = lopdf::Dictionary::new();
+        aa_dict.set("O", lopdf::Object::Dictionary(launch_action.clone()));
+
+        let mut uri_action = lopdf::Dictionary::new();
+        uri_action.set("Type", lopdf::Object::Name(b"Action".to_vec()));
+        uri_action.set("S", lopdf::Object::Name(b"URI".to_vec()));
+        uri_action.set(
+            "URI",
+            lopdf::Object::String(
+                b"https://evil.example/auto".to_vec(),
+                lopdf::StringFormat::Literal,
+            ),
+        );
+
+        let outline_item_id = doc.new_object_id();
+        let outlines_root_id = doc.new_object_id();
+
+        let mut item_dict = lopdf::Dictionary::new();
+        item_dict.set(
+            "Title",
+            lopdf::Object::String(b"External Link Bookmark".to_vec(), lopdf::StringFormat::Literal),
+        );
+        item_dict.set("Parent", lopdf::Object::Reference(outlines_root_id));
+        item_dict.set("A", lopdf::Object::Dictionary(uri_action));
+        doc.objects
+            .insert(outline_item_id, lopdf::Object::Dictionary(item_dict));
+
+        let mut root_outlines = lopdf::Dictionary::new();
+        root_outlines.set("Type", lopdf::Object::Name(b"Outlines".to_vec()));
+        root_outlines.set("First", lopdf::Object::Reference(outline_item_id));
+        root_outlines.set("Last", lopdf::Object::Reference(outline_item_id));
+        root_outlines.set("Count", lopdf::Object::Integer(1));
+        doc.objects
+            .insert(outlines_root_id, lopdf::Object::Dictionary(root_outlines));
+
+        let catalog = doc
+            .get_object_mut(catalog_id)
+            .and_then(lopdf::Object::as_dict_mut)
+            .expect("catalog dict");
+        catalog.set("OpenAction", lopdf::Object::Dictionary(js_action));
+        catalog.set("AA", lopdf::Object::Dictionary(aa_dict));
+        catalog.set("Outlines", lopdf::Object::Reference(outlines_root_id));
+
+        let link_annot_id = doc.new_object_id();
+        let mut link_dict = lopdf::Dictionary::new();
+        link_dict.set("Type", lopdf::Object::Name(b"Annot".to_vec()));
+        link_dict.set("Subtype", lopdf::Object::Name(b"Link".to_vec()));
+        link_dict.set(
+            "Rect",
+            lopdf::Object::Array(vec![
+                lopdf::Object::Real(72.0),
+                lopdf::Object::Real(700.0),
+                lopdf::Object::Real(220.0),
+                lopdf::Object::Real(720.0),
+            ]),
+        );
+        link_dict.set("A", lopdf::Object::Dictionary(launch_action));
+        doc.objects
+            .insert(link_annot_id, lopdf::Object::Dictionary(link_dict));
+
+        let page_dict = doc
+            .get_object_mut(first_page_id)
+            .and_then(lopdf::Object::as_dict_mut)
+            .expect("page dict");
+        page_dict.set(
+            "Annots",
+            lopdf::Object::Array(vec![lopdf::Object::Reference(link_annot_id)]),
+        );
+
+        doc.save(&pdf_path).expect("save action-embedded pdf");
+    }
+
+    let opened = core
+        .open_pdf_document(&pdf_path, None)
+        .expect("open action-embedded PDF safely");
+    let doc = match opened {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    assert_eq!(doc.page_count, 1);
+    // Bookmark with external /URI action has no local destination and never triggers navigation
+    assert_eq!(doc.bookmarks.len(), 1);
+    assert_eq!(doc.bookmarks[0].title, "External Link Bookmark");
+    assert_eq!(doc.bookmarks[0].page_index, None);
+
+    // Link /Launch annotation is not exposed as an interactive executable action
+    assert!(doc.annotations.is_empty());
+
+    let rendered = core
+        .pdf()
+        .render_pdf_page(&doc.doc_id, 0, 600)
+        .expect("render page 0 of action-embedded PDF");
+    assert!(rendered.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    core.pdf().close_pdf_document(&doc.doc_id);
+}
+

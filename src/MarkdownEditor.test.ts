@@ -349,4 +349,48 @@ describe("Live Inline GFM Markdown Editor", () => {
     });
     expect(rawContainer.querySelector(".cm-editor")).not.toBeNull();
   });
+
+  it("opens an untrusted Markdown Document containing script, img onerror, and javascript links without executing scripts", async () => {
+    const xssFlag = "__jazzdocsXssTriggered";
+    (window as unknown as Record<string, unknown>)[xssFlag] = false;
+
+    const maliciousMd = [
+      "# Untrusted Notes",
+      "",
+      `<script>window.${xssFlag} = true;</script>`,
+      `<img src="x" onerror="window.${xssFlag} = true">`,
+      "[Run JS](javascript:alert(1))",
+      "[Read File](file:///C:/Windows/win.ini)",
+      "[Data Link](data:text/html,<script>alert(1)</script>)",
+      "[Safe Docs](https://jazzdocs.dev)",
+      "[Contact](mailto:team@jazzdocs.dev)",
+    ].join("\n\n");
+
+    const fake = createFakeIpc({
+      files: { "C:/Docs/untrusted.md": maliciousMd },
+      nextOpenPath: "C:/Docs/untrusted.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: /Markdown Document editor/i,
+    });
+    await waitFor(() => {
+      expect(inlineEditor.querySelector("h1")?.textContent).toBe("Untrusted Notes");
+    });
+
+    expect((window as unknown as Record<string, unknown>)[xssFlag]).toBe(false);
+    expect(inlineEditor.querySelector("script")).toBeNull();
+    expect(inlineEditor.querySelector("[onerror]")).toBeNull();
+
+    const hrefs = Array.from(inlineEditor.querySelectorAll("a"))
+      .map((a) => a.getAttribute("href"))
+      .filter((h): h is string => h !== null);
+    expect(hrefs).toEqual(["https://jazzdocs.dev", "mailto:team@jazzdocs.dev"]);
+
+    delete (window as unknown as Record<string, unknown>)[xssFlag];
+  });
 });

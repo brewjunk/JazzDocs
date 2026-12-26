@@ -13,6 +13,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { common, createLowlight } from "lowlight";
 import { findMatches } from "./markdownSearch";
+import { isSafeMarkdownLinkUrl } from "./markdownSanitize";
 
 const lowlight = createLowlight(common);
 
@@ -148,6 +149,8 @@ export function createMarkdownExtensions(
     Link.configure({
       openOnClick: false,
       autolink: true,
+      protocols: ["http", "https", "mailto"],
+      isAllowedUri: (url) => isSafeMarkdownLinkUrl(url),
     }),
     TaskList,
     TaskItem.configure({

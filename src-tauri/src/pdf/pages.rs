@@ -1,3 +1,6 @@
+use super::guardrails::{
+    validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
+};
 use super::types::*;
 use super::worker::{temp_atomic_pdf_path, OpenPdfEntry};
 use crate::core::CoreError;
@@ -25,18 +28,22 @@ fn degrees_to_rotation(degrees: i32) -> PdfPageRenderRotation {
 
 pub(super) fn read_page_dimensions(doc: &PdfDocument<'_>) -> Result<Vec<PdfPageDimension>, CoreError> {
     let page_count = doc.pages().len() as usize;
+    validate_pdf_page_count(page_count)?;
     let mut pages = Vec::with_capacity(page_count);
     for idx in 0..page_count {
         let page = doc
             .pages()
             .get(idx as PdfPageIndex)
             .map_err(|e| CoreError::Pdf(format!("Failed to load page {idx}: {e}")))?;
+        let width_pt = page.width().value;
+        let height_pt = page.height().value;
+        validate_pdf_page_dimensions(idx, width_pt, height_pt)?;
         let rotation_degrees =
             rotation_to_degrees(page.rotation().unwrap_or(PdfPageRenderRotation::None));
         pages.push(PdfPageDimension {
             page_index: idx,
-            width_pt: page.width().value,
-            height_pt: page.height().value,
+            width_pt,
+            height_pt,
             rotation_degrees,
         });
     }
@@ -53,6 +60,7 @@ pub(super) fn apply_page_plan_to_entry<'a>(
             "A PDF Document must contain at least one page.".to_string(),
         ));
     }
+    validate_pdf_page_count(specs.len())?;
 
     if entry.base_doc.is_none() {
         let base = pdfium
@@ -73,6 +81,7 @@ pub(super) fn apply_page_plan_to_entry<'a>(
             let ext_path = PathBuf::from(path);
             referenced_external.insert(ext_path.clone());
             if !entry.external_docs.contains_key(&ext_path) {
+                validate_pdf_file_on_disk(&ext_path)?;
                 let ext_doc = pdfium.load_pdf_from_file(&ext_path, None).map_err(|e| {
                     CoreError::Pdf(format!(
                         "Failed to open PDF Document '{}' for merge: {e}",
@@ -270,12 +279,14 @@ pub(super) fn build_pdf_from_page_specs<'a>(
             "A PDF Document must contain at least one page.".to_string(),
         ));
     }
+    validate_pdf_page_count(specs.len())?;
 
     let mut external_docs: HashMap<PathBuf, PdfDocument<'a>> = HashMap::new();
     for spec in specs {
         if let PdfPageSource::External { path, .. } = &spec.source {
             let ext_path = PathBuf::from(path);
             if !external_docs.contains_key(&ext_path) {
+                validate_pdf_file_on_disk(&ext_path)?;
                 let ext_doc = pdfium.load_pdf_from_file(&ext_path, None).map_err(|e| {
                     CoreError::Pdf(format!(
                         "Failed to open PDF Document '{}' for merge: {e}",

@@ -1,6 +1,7 @@
 mod annotations;
 mod bookmarks;
 mod content;
+mod guardrails;
 mod pages;
 mod types;
 mod worker;
@@ -16,6 +17,7 @@ pub use types::*;
 pub use worker::PrintedPdfPage;
 
 pub fn inspect_pdf_file_page_count(path: &Path) -> Result<usize, CoreError> {
+    guardrails::validate_pdf_file_on_disk(path)?;
     worker::inspect_pdf_pages(path).map(|pages| pages.len())
 }
 
@@ -26,6 +28,7 @@ pub fn render_pdf_file_for_print(
     max_width: u32,
     max_height: u32,
 ) -> Result<Vec<PrintedPdfPage>, CoreError> {
+    guardrails::validate_pdf_file_on_disk(path)?;
     worker::render_pdf_file_for_print(path, from_page, to_page, max_width, max_height)
 }
 
@@ -104,6 +107,7 @@ impl PdfStore {
             )
             .into());
         }
+        guardrails::validate_pdf_file_on_disk(path)?;
         let doc_id = worker::next_doc_id();
         let title = document_title(path);
         let current_sha256 = overlay::sha256_file(path)?;
@@ -316,6 +320,7 @@ impl PdfStore {
             )
             .into());
         }
+        guardrails::validate_pdf_file_on_disk(path)?;
         worker::inspect_pdf_pages(path)
     }
 

@@ -101,4 +101,99 @@ describe("GFM Markdown Round-Trip", () => {
       ),
     ).toBe("https://example.com/pic.png");
   });
+
+  it("strips dangerous image URLs in resolveMarkdownImageUrl", () => {
+    const toAsset = (absPath: string) => `asset://local/${absPath}`;
+
+    expect(resolveMarkdownImageUrl("javascript:alert(1)", "C:/Docs/notes.md", toAsset)).toBe("");
+    expect(resolveMarkdownImageUrl("file:///C:/Windows/win.ini", "C:/Docs/notes.md", toAsset)).toBe("");
+    expect(
+      resolveMarkdownImageUrl("data:text/html,<script>alert(1)</script>", "C:/Docs/notes.md", toAsset),
+    ).toBe("");
+    expect(
+      resolveMarkdownImageUrl("data:image/svg+xml,<svg onload=alert(1)>", "C:/Docs/notes.md", toAsset),
+    ).toBe("");
+  });
+});
+
+describe("Markdown XSS and Protocol Sanitization", () => {
+  it("strips script tags, inline event handlers, iframes, and raw SVG payloads", () => {
+    const malicious = [
+      "# Report",
+      "",
+      "<script>window.__xss = true;</script>",
+      '<img src="x" onerror="window.__xss = true">',
+      '<svg onload="window.__xss = true"><script>alert(1)</script></svg>',
+      '<iframe src="https://evil.example/embed"></iframe>',
+      '<a href="https://example.com" onclick="alert(1)" onmouseover="alert(2)">Safe Link</a>',
+    ].join("\n");
+
+    const html = markdownToHtml(malicious);
+
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/onerror/i);
+    expect(html).not.toMatch(/onload/i);
+    expect(html).not.toMatch(/onclick/i);
+    expect(html).not.toMatch(/onmouseover/i);
+    expect(html).not.toMatch(/<svg/i);
+    expect(html).not.toMatch(/<iframe/i);
+    expect(html).toContain('href="https://example.com"');
+    expect(html).toContain("Safe Link");
+  });
+
+  it("restricts rendered link protocols to https:, http:, and mailto:", () => {
+    const markdown = [
+      "[HTTPS](https://jazzdocs.dev)",
+      "[HTTP](http://example.com/docs)",
+      "[Mail](mailto:hello@example.com)",
+      "[JS](javascript:alert(1))",
+      "[JS Mixed](JaVaScRiPt:alert(1))",
+      "[Data](data:text/html,<script>alert(1)</script>)",
+      "[File](file:///C:/Windows/System32/cmd.exe)",
+      '<a href="javascript:alert(2)">Raw JS</a>',
+      '<a href="data:text/html;base64,PHNjcmlwdD4=">Raw Data</a>',
+      '<a href="file:///C:/secret.txt">Raw File</a>',
+    ].join("\n\n");
+
+    const html = markdownToHtml(markdown);
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<body>${html}</body>`, "text/html");
+    const hrefs = Array.from(doc.body.querySelectorAll("a"))
+      .map((a) => a.getAttribute("href"))
+      .filter((h): h is string => h !== null);
+
+    expect(hrefs).toEqual([
+      "https://jazzdocs.dev",
+      "http://example.com/docs",
+      "mailto:hello@example.com",
+    ]);
+    expect(html).not.toMatch(/javascript:/i);
+    expect(html).not.toMatch(/data:text\/html/i);
+    expect(html).not.toMatch(/file:\/\/\//i);
+  });
+
+  it("strips obfuscated schemes and non-task-list input elements while preserving GFM task checkboxes", () => {
+    const markdown = [
+      "- [x] Legitimate task",
+      "",
+      '<input type="text" autofocus onfocus="alert(1)">',
+      '<input type="checkbox" onclick="alert(2)">',
+      '<a href="java&#x09;script:alert(3)">Tab JS</a>',
+      '<a href="  vbscript:msgbox(1)">VBScript</a>',
+    ].join("\n");
+
+    const html = markdownToHtml(markdown);
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<body>${html}</body>`, "text/html");
+
+    const inputs = doc.body.querySelectorAll("input");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].closest('li[data-type="taskItem"]')).not.toBeNull();
+    expect(inputs[0].getAttribute("onclick")).toBeNull();
+
+    const hrefs = Array.from(doc.body.querySelectorAll("a"))
+      .map((a) => a.getAttribute("href"))
+      .filter((h): h is string => h !== null);
+    expect(hrefs).toEqual([]);
+  });
 });

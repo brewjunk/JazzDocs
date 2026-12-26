@@ -1,5 +1,9 @@
 import type { Mark, Node as PMNode } from "@tiptap/pm/model";
 import { Marked } from "marked";
+import {
+  isSafeMarkdownImageUrl,
+  sanitizeMarkdownHtml,
+} from "./markdownSanitize";
 
 const markedInstance = new Marked({
   gfm: true,
@@ -133,7 +137,8 @@ export function markdownToHtml(markdown: string): string {
     return "<p></p>";
   }
   const rendered = markedInstance.parse(markdown, { async: false });
-  return convertTaskListsForTiptap(rendered);
+  const withTaskLists = convertTaskListsForTiptap(rendered);
+  return sanitizeMarkdownHtml(withTaskLists);
 }
 
 function serializeImage(node: PMNode): string {
@@ -429,9 +434,9 @@ export function resolveMarkdownImageUrl(
   resolveAssetUrl: (absPath: string) => string,
 ): string {
   const trimmed = src.trim();
-  if (!trimmed) return "";
+  if (!trimmed || !isSafeMarkdownImageUrl(trimmed)) return "";
 
-  if (/^(https?:|data:|blob:|asset:)/i.test(trimmed)) {
+  if (/^(https?:|data:|asset:)/i.test(trimmed)) {
     return trimmed;
   }
 
