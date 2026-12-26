@@ -21,8 +21,36 @@ use image::ImageEncoder;
 use pdfium_render::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
+
+const MAX_IN_FLIGHT_RENDER_WINDOW: u64 = 8;
+const MAX_IN_FLIGHT_TEXT_WINDOW: u64 = 10;
+
+struct ViewportRenderState {
+    closed: AtomicBool,
+    target_pixel_width: AtomicU32,
+    latest_render_seq: AtomicU64,
+    latest_text_seq: AtomicU64,
+}
+
+impl ViewportRenderState {
+    fn new() -> Self {
+        Self {
+            closed: AtomicBool::new(false),
+            target_pixel_width: AtomicU32::new(0),
+            latest_render_seq: AtomicU64::new(0),
+            latest_text_seq: AtomicU64::new(0),
+        }
+    }
+
+    fn invalidate_queued_work(&self) {
+        self.latest_render_seq
+            .fetch_add(MAX_IN_FLIGHT_RENDER_WINDOW + 16, Ordering::Relaxed);
+        self.latest_text_seq
+            .fetch_add(MAX_IN_FLIGHT_TEXT_WINDOW + 16, Ordering::Relaxed);
+    }
+}
 pub struct PrintedPdfPage {
     pub width: u32,
     pub height: u32,
@@ -49,6 +77,8 @@ enum PdfRequest {
         doc_id: String,
         page_index: usize,
         pixel_width: u32,
+        req_seq: u64,
+        viewport_state: Arc<ViewportRenderState>,
         reply: mpsc::SyncSender<Result<RenderedPdfPage, CoreError>>,
     },
     Search {
@@ -62,6 +92,8 @@ enum PdfRequest {
     GetPageText {
         doc_id: String,
         page_index: usize,
+        req_seq: u64,
+        viewport_state: Arc<ViewportRenderState>,
         reply: mpsc::SyncSender<Result<Vec<PdfTextSpan>, CoreError>>,
     },
     InspectPages {
@@ -139,6 +171,7 @@ impl<'a> OpenPdfEntry<'a> {
 struct PdfWorker {
     sender: Mutex<mpsc::Sender<PdfRequest>>,
     search_generations: Mutex<HashMap<String, Arc<AtomicU64>>>,
+    viewport_states: Mutex<HashMap<String, Arc<ViewportRenderState>>>,
 }
 
 static PDFIUM_WORKER: OnceLock<Result<PdfWorker, String>> = OnceLock::new();
@@ -284,18 +317,18 @@ fn render_page_to_png(
         .render_with_config(&render_config)
         .map_err(|e| CoreError::Pdf(format!("Failed to render page {page_index}: {e}")))?;
 
-    let rgba = bitmap
+    let rgb = bitmap
         .as_image()
         .map_err(|e| CoreError::Pdf(format!("Failed to convert page {page_index} bitmap: {e}")))?
-        .to_rgba8();
-    let width = rgba.width();
-    let height = rgba.height();
+        .into_rgb8();
+    let width = rgb.width();
+    let height = rgb.height();
 
     let mut png_bytes = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, FilterType::Sub);
     encoder
-        .write_image(rgba.as_raw(), width, height, image::ExtendedColorType::Rgba8)
+        .write_image(rgb.as_raw(), width, height, image::ExtendedColorType::Rgb8)
         .map_err(|e| CoreError::Pdf(format!("Failed to encode rendered page PNG: {e}")))?;
 
     Ok(RenderedPdfPage {
@@ -715,13 +748,26 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         doc_id,
                         page_index,
                         pixel_width,
+                        req_seq,
+                        viewport_state,
                         reply,
                     } => {
-                        let res = match open_docs.get(&doc_id) {
-                            Some(entry) => render_page_to_png(&entry.doc, page_index, pixel_width),
-                            None => Err(CoreError::Pdf(format!(
-                                "PDF Document '{doc_id}' is not open"
-                            ))),
+                        let latest_w = viewport_state.target_pixel_width.load(Ordering::Relaxed);
+                        let latest_seq = viewport_state.latest_render_seq.load(Ordering::Relaxed);
+                        let superseded = viewport_state.closed.load(Ordering::Relaxed)
+                            || (latest_w != 0 && latest_w != pixel_width)
+                            || latest_seq.saturating_sub(req_seq) > MAX_IN_FLIGHT_RENDER_WINDOW;
+                        let res = if superseded {
+                            Err(CoreError::Pdf("PDF page render superseded".to_string()))
+                        } else {
+                            match open_docs.get(&doc_id) {
+                                Some(entry) => {
+                                    render_page_to_png(&entry.doc, page_index, pixel_width)
+                                }
+                                None => Err(CoreError::Pdf(format!(
+                                    "PDF Document '{doc_id}' is not open"
+                                ))),
+                            }
                         };
                         let _ = reply.send(res);
                     }
@@ -750,13 +796,22 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                     PdfRequest::GetPageText {
                         doc_id,
                         page_index,
+                        req_seq,
+                        viewport_state,
                         reply,
                     } => {
-                        let res = match open_docs.get(&doc_id) {
-                            Some(entry) => read_page_text_spans(&entry.doc, page_index),
-                            None => Err(CoreError::Pdf(format!(
-                                "PDF Document '{doc_id}' is not open"
-                            ))),
+                        let latest_seq = viewport_state.latest_text_seq.load(Ordering::Relaxed);
+                        let superseded = viewport_state.closed.load(Ordering::Relaxed)
+                            || latest_seq.saturating_sub(req_seq) > MAX_IN_FLIGHT_TEXT_WINDOW;
+                        let res = if superseded {
+                            Err(CoreError::Pdf("PDF page text extraction superseded".to_string()))
+                        } else {
+                            match open_docs.get(&doc_id) {
+                                Some(entry) => read_page_text_spans(&entry.doc, page_index),
+                                None => Err(CoreError::Pdf(format!(
+                                    "PDF Document '{doc_id}' is not open"
+                                ))),
+                            }
                         };
                         let _ = reply.send(res);
                     }
@@ -889,6 +944,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
     Ok(PdfWorker {
         sender: Mutex::new(req_tx),
         search_generations: Mutex::new(HashMap::new()),
+        viewport_states: Mutex::new(HashMap::new()),
     })
 }
 
@@ -931,6 +987,28 @@ fn next_search_generation(doc_id: &str) -> Result<(u64, Arc<AtomicU64>), CoreErr
     Ok((generation, counter))
 }
 
+fn get_viewport_state(doc_id: &str) -> Result<Arc<ViewportRenderState>, CoreError> {
+    let w = worker()?;
+    let mut map = w
+        .viewport_states
+        .lock()
+        .map_err(|_| CoreError::Pdf("PDF viewport state lock poisoned".to_string()))?;
+    Ok(map
+        .entry(doc_id.to_string())
+        .or_insert_with(|| Arc::new(ViewportRenderState::new()))
+        .clone())
+}
+
+fn invalidate_doc_viewport_work(doc_id: &str) {
+    if let Ok(w) = worker() {
+        if let Ok(map) = w.viewport_states.lock() {
+            if let Some(state) = map.get(doc_id) {
+                state.invalidate_queued_work();
+            }
+        }
+    }
+}
+
 pub(super) fn open_pdf(
     doc_id: String,
     path: &Path,
@@ -953,11 +1031,21 @@ pub(super) fn render_pdf_page(
     page_index: usize,
     pixel_width: u32,
 ) -> Result<RenderedPdfPage, CoreError> {
+    let viewport_state = get_viewport_state(doc_id)?;
+    viewport_state
+        .target_pixel_width
+        .store(pixel_width, Ordering::Relaxed);
+    let req_seq = viewport_state
+        .latest_render_seq
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
     let doc_id_owned = doc_id.to_string();
     request_worker(|reply| PdfRequest::RenderPage {
         doc_id: doc_id_owned,
         page_index,
         pixel_width,
+        req_seq,
+        viewport_state,
         reply,
     })?
 }
@@ -984,10 +1072,17 @@ pub(super) fn get_pdf_page_text(
     doc_id: &str,
     page_index: usize,
 ) -> Result<Vec<PdfTextSpan>, CoreError> {
+    let viewport_state = get_viewport_state(doc_id)?;
+    let req_seq = viewport_state
+        .latest_text_seq
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
     let doc_id_owned = doc_id.to_string();
     request_worker(|reply| PdfRequest::GetPageText {
         doc_id: doc_id_owned,
         page_index,
+        req_seq,
+        viewport_state,
         reply,
     })?
 }
@@ -1004,6 +1099,7 @@ pub(super) fn apply_pdf_page_plan(
     doc_id: &str,
     specs: &[PdfPageSpec],
 ) -> Result<Vec<PdfPageDimension>, CoreError> {
+    invalidate_doc_viewport_work(doc_id);
     let doc_id_owned = doc_id.to_string();
     let specs_owned = specs.to_vec();
     request_worker(|reply| PdfRequest::ApplyPagePlan {
@@ -1042,6 +1138,7 @@ pub(super) fn get_pdf_page_text_blocks(
 }
 
 pub(super) fn apply_pdf_text_edits(doc_id: &str, text_edits: &[PdfTextEdit]) -> Result<(), CoreError> {
+    invalidate_doc_viewport_work(doc_id);
     let doc_id_owned = doc_id.to_string();
     let edits_owned = text_edits.to_vec();
     request_worker(|reply| PdfRequest::ApplyTextEdits {
@@ -1055,6 +1152,7 @@ pub(super) fn embed_pdf_document(
     doc_id: &str,
     data: &crate::overlay::PdfOverlayData,
 ) -> Result<PdfDocumentInfo, CoreError> {
+    invalidate_doc_viewport_work(doc_id);
     let doc_id_owned = doc_id.to_string();
     let data_owned = data.clone();
     request_worker(|reply| PdfRequest::EmbedDocument {
@@ -1081,6 +1179,7 @@ pub(super) fn save_pdf_copy(
 }
 
 pub(super) fn reload_pdf_from_disk(doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
+    invalidate_doc_viewport_work(doc_id);
     let doc_id_owned = doc_id.to_string();
     request_worker(|reply| PdfRequest::ReloadFromDisk {
         doc_id: doc_id_owned,
@@ -1111,6 +1210,12 @@ pub(super) fn close_pdf(doc_id: &str) {
         if let Ok(mut map) = w.search_generations.lock() {
             if let Some(counter) = map.remove(doc_id) {
                 counter.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if let Ok(mut map) = w.viewport_states.lock() {
+            if let Some(state) = map.remove(doc_id) {
+                state.closed.store(true, Ordering::Relaxed);
+                state.invalidate_queued_work();
             }
         }
     }

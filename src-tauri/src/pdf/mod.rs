@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 pub use types::*;
 pub use worker::PrintedPdfPage;
@@ -32,10 +33,27 @@ pub fn render_pdf_file_for_print(
     worker::render_pdf_file_for_print(path, from_page, to_page, max_width, max_height)
 }
 
+const LARGE_PDF_MTIME_FASTPATH_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
 #[derive(Debug, Clone)]
 struct OpenPdfTrack {
     path: PathBuf,
-    last_known_sha256: String,
+    last_known_sha256: Option<String>,
+    last_known_stamp: Option<FileStamp>,
     suppress_poll: bool,
 }
 
@@ -106,21 +124,28 @@ impl PdfStore {
         guardrails::validate_pdf_file_on_disk(&path)?;
         let doc_id = worker::next_doc_id();
         let title = document_title(&path);
-        let current_sha256 = overlay::sha256_file(&path)?;
+        let overlay_record = overlay::read_overlay(&self.app_data_dir, &path)?;
+        let current_sha256 = if overlay_record.is_some() {
+            Some(overlay::sha256_file(&path)?)
+        } else {
+            None
+        };
         let mut response = worker::open_pdf(doc_id.clone(), &path, title, password)?;
         if let OpenPdfResponse::Opened { ref mut document } = response {
+            let stamp = read_file_stamp(&path);
             if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
                 open_pdfs.insert(
                     doc_id.clone(),
                     OpenPdfTrack {
                         path: path.clone(),
                         last_known_sha256: current_sha256.clone(),
+                        last_known_stamp: stamp,
                         suppress_poll: false,
                     },
                 );
             }
-            if let Some(record) = overlay::read_overlay(&self.app_data_dir, &path)? {
-                let mut snapshot = PdfOverlaySnapshot::from_record(&record, &current_sha256);
+            if let (Some(record), Some(sha)) = (overlay_record, current_sha256.as_deref()) {
+                let mut snapshot = PdfOverlaySnapshot::from_record(&record, sha);
                 apply_overlay_to_opened_pdf(&doc_id, document, &mut snapshot.data);
                 document.overlay = Some(snapshot);
             }
@@ -146,11 +171,16 @@ impl PdfStore {
             Ok(p) => p,
             Err(_) => return,
         };
-        if let Ok(sha) = overlay::sha256_file(&path) {
-            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                if let Some(track) = open_pdfs.get_mut(doc_id) {
-                    track.last_known_sha256 = sha;
-                }
+        let stamp = read_file_stamp(&path);
+        let next_sha = if overlay::has_overlay_file(&self.app_data_dir, &path) {
+            overlay::sha256_file(&path).ok()
+        } else {
+            None
+        };
+        if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
+            if let Some(track) = open_pdfs.get_mut(doc_id) {
+                track.last_known_sha256 = next_sha;
+                track.last_known_stamp = stamp;
             }
         }
     }
@@ -163,10 +193,12 @@ impl PdfStore {
         let path = self.open_pdf_path(doc_id)?;
         validate_overlay_data(&mut data)?;
         let current_sha256 = overlay::sha256_file(&path)?;
+        let stamp = read_file_stamp(&path);
         let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
         if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
             if let Some(track) = open_pdfs.get_mut(doc_id) {
-                track.last_known_sha256 = current_sha256.clone();
+                track.last_known_sha256 = Some(current_sha256.clone());
+                track.last_known_stamp = stamp;
             }
         }
         Ok(PdfOverlaySnapshot::from_record(&record, &current_sha256))
@@ -238,27 +270,49 @@ impl PdfStore {
     }
 
     pub fn poll_external_pdf_changes(&self) -> Vec<ExternalPdfChange> {
-        let snapshot: Vec<(String, PathBuf, String)> = match self.open_pdfs.lock() {
-            Ok(open_pdfs) => open_pdfs
-                .iter()
-                .filter(|(_, track)| !track.suppress_poll)
-                .map(|(id, track)| {
-                    (
-                        id.clone(),
-                        track.path.clone(),
-                        track.last_known_sha256.clone(),
-                    )
-                })
-                .collect(),
-            Err(_) => return Vec::new(),
-        };
+        let snapshot: Vec<(String, PathBuf, Option<String>, Option<FileStamp>)> =
+            match self.open_pdfs.lock() {
+                Ok(open_pdfs) => open_pdfs
+                    .iter()
+                    .filter(|(_, track)| !track.suppress_poll)
+                    .map(|(id, track)| {
+                        (
+                            id.clone(),
+                            track.path.clone(),
+                            track.last_known_sha256.clone(),
+                            track.last_known_stamp,
+                        )
+                    })
+                    .collect(),
+                Err(_) => return Vec::new(),
+            };
 
         let mut changes = Vec::new();
-        for (doc_id, path, prev_sha256) in snapshot {
+        for (doc_id, path, prev_sha256, prev_stamp) in snapshot {
+            // Skip disk reads completely when the PDF has no active PDF Overlay on disk.
+            if !overlay::has_overlay_file(&self.app_data_dir, &path) {
+                continue;
+            }
+            let current_stamp = read_file_stamp(&path);
+            if let (Some(prev), Some(curr)) = (prev_stamp, current_stamp) {
+                if curr.len >= LARGE_PDF_MTIME_FASTPATH_BYTES
+                    && prev == curr
+                    && prev_sha256.is_some()
+                {
+                    continue;
+                }
+            }
             let Ok(current_sha256) = overlay::sha256_file(&path) else {
                 continue;
             };
-            if current_sha256 == prev_sha256 {
+            if prev_sha256.as_deref() == Some(current_sha256.as_str()) {
+                if prev_stamp != current_stamp {
+                    if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
+                        if let Some(track) = open_pdfs.get_mut(&doc_id) {
+                            track.last_known_stamp = current_stamp;
+                        }
+                    }
+                }
                 continue;
             }
             let overlay_record = overlay::read_overlay(&self.app_data_dir, &path).unwrap_or_default();
@@ -266,9 +320,10 @@ impl PdfStore {
                 if let Some(track) = open_pdfs.get_mut(&doc_id) {
                     if !track.suppress_poll
                         && track.last_known_sha256 == prev_sha256
-                        && track.last_known_sha256 != current_sha256
+                        && track.last_known_sha256.as_deref() != Some(current_sha256.as_str())
                     {
-                        track.last_known_sha256 = current_sha256.clone();
+                        track.last_known_sha256 = Some(current_sha256.clone());
+                        track.last_known_stamp = current_stamp;
                         if let Some(record) = overlay_record {
                             if record.source_sha256 != current_sha256 {
                                 changes.push(ExternalPdfChange {

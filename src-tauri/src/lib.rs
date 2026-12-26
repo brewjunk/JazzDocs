@@ -9,8 +9,6 @@ pub mod pdf;
 pub mod recovery;
 pub mod templates;
 
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine;
 use core::{
     AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownTemplateCatalog,
     OpenPdfResponse, PdfDocumentInfo, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
@@ -18,7 +16,6 @@ use core::{
     RecoverySnapshot, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
 use launch::{InstanceWindowAdapter, LaunchRouter, WindowInfo};
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -26,15 +23,6 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(2);
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RenderedPdfPagePayload {
-    page_index: usize,
-    width: u32,
-    height: u32,
-    data_url: String,
-}
 
 #[tauri::command]
 fn get_preferences(core: State<'_, Arc<AppCore>>) -> Result<AppPreferences, String> {
@@ -180,21 +168,21 @@ async fn render_pdf_page(
     doc_id: String,
     page_index: usize,
     pixel_width: u32,
-) -> Result<RenderedPdfPagePayload, String> {
-    run_blocking_core(core, "PDF render", move |core| {
+) -> Result<tauri::ipc::Response, String> {
+    let framed = run_blocking_core(core, "PDF render", move |core| {
         let rendered = core
             .pdf()
             .render_pdf_page(&doc_id, page_index, pixel_width)
             .map_err(|e| e.to_string())?;
-        let encoded = BASE64_STANDARD.encode(&rendered.png_bytes);
-        Ok(RenderedPdfPagePayload {
-            page_index: rendered.page_index,
-            width: rendered.width,
-            height: rendered.height,
-            data_url: format!("data:image/png;base64,{encoded}"),
-        })
+        let mut payload = Vec::with_capacity(12 + rendered.png_bytes.len());
+        payload.extend_from_slice(&(rendered.page_index as u32).to_le_bytes());
+        payload.extend_from_slice(&rendered.width.to_le_bytes());
+        payload.extend_from_slice(&rendered.height.to_le_bytes());
+        payload.extend_from_slice(&rendered.png_bytes);
+        Ok(payload)
     })
-    .await
+    .await?;
+    Ok(tauri::ipc::Response::new(framed))
 }
 
 #[tauri::command]

@@ -7,9 +7,11 @@ const PAGE_GAP_PX = 16;
 const VIEWPORT_PADDING_Y = 24;
 const VIEWPORT_PADDING_X = 48;
 const DEFAULT_VIEWPORT_HEIGHT = 800;
-const MAX_RENDERED_PAGE_CACHE = 24;
+const MAX_RENDERED_PAGE_CACHE = 8;
+const MIN_RENDERED_PAGE_CACHE = 3;
+export const MAX_RENDERED_PAGE_DECODED_BYTES = 96 * 1024 * 1024;
 const MIN_RENDER_WIDTH_PX = 64;
-const MAX_RENDER_WIDTH_PX = 4096;
+const MAX_RENDER_WIDTH_PX = 2240;
 
 export interface PdfPageLayout {
   pageIndex: number;
@@ -189,8 +191,59 @@ export function computeHiDpiPixelWidth(
 ): number {
   const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   const raw = Math.round(cssWidth * dpr);
-  const quantized = Math.ceil(raw / 16) * 16;
+  const step = raw > 1024 ? 64 : 16;
+  const quantized = Math.ceil(raw / step) * step;
   return Math.max(MIN_RENDER_WIDTH_PX, Math.min(MAX_RENDER_WIDTH_PX, quantized));
+}
+
+export function orderLayoutsFromViewportCenter(
+  layouts: readonly PdfPageLayout[],
+  scrollTop: number,
+  viewportHeight: number,
+): PdfPageLayout[] {
+  if (layouts.length <= 1) return [...layouts];
+  const effectiveHeight =
+    viewportHeight > 0 ? viewportHeight : DEFAULT_VIEWPORT_HEIGHT;
+  const viewportCenter = Math.max(0, scrollTop) + effectiveHeight / 2;
+  return [...layouts].sort((a, b) => {
+    const distA = Math.abs(a.top + a.height / 2 - viewportCenter);
+    const distB = Math.abs(b.top + b.height / 2 - viewportCenter);
+    return distA - distB || a.pageIndex - b.pageIndex;
+  });
+}
+
+export function releaseObjectUrl(url: string): void {
+  if (
+    typeof url === "string" &&
+    url.startsWith("blob:") &&
+    typeof URL !== "undefined" &&
+    typeof URL.revokeObjectURL === "function"
+  ) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore already-revoked blob URLs.
+    }
+  }
+}
+
+export function releaseRenderedPage(page: RenderedPdfPage): void {
+  if (page.dataUrl) {
+    releaseObjectUrl(page.dataUrl);
+  }
+}
+
+function scheduleReleaseRenderedPage(page: RenderedPdfPage): void {
+  if (!page.dataUrl.startsWith("blob:")) return;
+  if (typeof setTimeout === "function") {
+    setTimeout(() => releaseRenderedPage(page), 60);
+  } else {
+    releaseRenderedPage(page);
+  }
+}
+
+export function estimateDecodedBitmapBytes(page: Pick<RenderedPdfPage, "width" | "height">): number {
+  return Math.max(1, page.width) * Math.max(1, page.height) * 4;
 }
 
 export function bookmarkDestinationToScrollTop(
@@ -248,13 +301,43 @@ export function scrollTopToBookmarkLocation(
   return { pageIndex: targetPageIndex, yPt };
 }
 
+export interface BoundedPageCacheOptions {
+  maxEntries?: number;
+  minEntries?: number;
+  maxDecodedBytes?: number;
+  onReleasePage?: (page: RenderedPdfPage) => void;
+}
+
 export class BoundedPageCache {
   private readonly maxEntries: number;
+  private readonly minEntries: number;
+  private readonly maxDecodedBytes: number;
+  private readonly onReleasePage: (page: RenderedPdfPage) => void;
   private readonly entries = new Map<string, RenderedPdfPage>();
   private readonly latestByPage = new Map<number, RenderedPdfPage>();
+  private decodedBytesTotal = 0;
 
-  constructor(maxEntries = MAX_RENDERED_PAGE_CACHE) {
-    this.maxEntries = maxEntries;
+  constructor(options: number | BoundedPageCacheOptions = {}) {
+    const resolved: BoundedPageCacheOptions =
+      typeof options === "number" ? { maxEntries: options } : options;
+    this.maxEntries = Math.max(1, resolved.maxEntries ?? MAX_RENDERED_PAGE_CACHE);
+    this.minEntries = Math.max(
+      1,
+      Math.min(this.maxEntries, resolved.minEntries ?? MIN_RENDERED_PAGE_CACHE),
+    );
+    this.maxDecodedBytes = Math.max(
+      1,
+      resolved.maxDecodedBytes ?? MAX_RENDERED_PAGE_DECODED_BYTES,
+    );
+    this.onReleasePage = resolved.onReleasePage ?? releaseRenderedPage;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get totalDecodedBytes(): number {
+    return this.decodedBytesTotal;
   }
 
   private key(pageIndex: number, pixelWidth: number): string {
@@ -281,34 +364,60 @@ export class BoundedPageCache {
   }
 
   set(pageIndex: number, pixelWidth: number, rendered: RenderedPdfPage): void {
+    // Supersede any previous zoom resolution for this same pageIndex so zooming
+    // never accumulates multiple stale multi-megapixel bitmaps of the same page.
+    for (const [existingKey, existingEntry] of [...this.entries.entries()]) {
+      if (existingEntry.pageIndex === pageIndex) {
+        this.entries.delete(existingKey);
+        this.decodedBytesTotal = Math.max(
+          0,
+          this.decodedBytesTotal - estimateDecodedBitmapBytes(existingEntry),
+        );
+        if (existingEntry !== rendered) {
+          if (this.onReleasePage === releaseRenderedPage) {
+            scheduleReleaseRenderedPage(existingEntry);
+          } else {
+            this.onReleasePage(existingEntry);
+          }
+        }
+      }
+    }
+
     const k = this.key(pageIndex, pixelWidth);
-    this.entries.delete(k);
     this.entries.set(k, rendered);
     this.latestByPage.set(pageIndex, rendered);
+    this.decodedBytesTotal += estimateDecodedBitmapBytes(rendered);
 
-    while (this.entries.size > this.maxEntries) {
+    while (
+      this.entries.size > this.maxEntries ||
+      (this.entries.size > this.minEntries &&
+        this.decodedBytesTotal > this.maxDecodedBytes)
+    ) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey === undefined) break;
       const evicted = this.entries.get(oldestKey);
       this.entries.delete(oldestKey);
-      if (evicted && this.latestByPage.get(evicted.pageIndex) === evicted) {
-        let fallback: RenderedPdfPage | undefined;
-        for (const entry of this.entries.values()) {
-          if (entry.pageIndex === evicted.pageIndex) {
-            fallback = entry;
-          }
-        }
-        if (fallback) {
-          this.latestByPage.set(evicted.pageIndex, fallback);
-        } else {
+      if (evicted) {
+        this.decodedBytesTotal = Math.max(
+          0,
+          this.decodedBytesTotal - estimateDecodedBitmapBytes(evicted),
+        );
+        if (this.latestByPage.get(evicted.pageIndex) === evicted) {
           this.latestByPage.delete(evicted.pageIndex);
+        }
+        if (evicted !== rendered) {
+          this.onReleasePage(evicted);
         }
       }
     }
   }
 
   clear(): void {
+    for (const entry of this.entries.values()) {
+      this.onReleasePage(entry);
+    }
     this.entries.clear();
     this.latestByPage.clear();
+    this.decodedBytesTotal = 0;
   }
 }

@@ -1,5 +1,7 @@
 <script lang="ts">
-  import type { JazzDocsIpc, PdfPageDimension } from "../lib/ipc";
+  import { onDestroy } from "svelte";
+  import type { JazzDocsIpc, PdfPageDimension, RenderedPdfPage } from "../lib/ipc";
+  import { releaseRenderedPage } from "../lib/pdfViewport";
 
   const THUMBNAIL_PIXEL_WIDTH = 240;
   const MAX_CONCURRENT_THUMB_RENDERS = 4;
@@ -47,9 +49,21 @@
   let dragFromIndex = $state<number | null>(null);
   let thumbRevision = $state(0);
 
-  const thumbnails = new Map<number, string>();
+  const thumbnails = new Map<number, RenderedPdfPage>();
   const inFlightThumbs = new Set<string>();
   let lastCacheKey = "";
+
+  function clearThumbnails() {
+    for (const page of thumbnails.values()) {
+      releaseRenderedPage(page);
+    }
+    thumbnails.clear();
+  }
+
+  onDestroy(() => {
+    lastCacheKey = "";
+    clearThumbnails();
+  });
 
   const selectedSet = $derived(new Set(selectedIndices));
   const hasSelection = $derived(selectedIndices.length > 0);
@@ -87,8 +101,15 @@
       void ipc
         .renderPdfPage(currentDocId, pageIndex, THUMBNAIL_PIXEL_WIDTH)
         .then((rendered) => {
-          if (lastCacheKey !== cacheKey) return;
-          thumbnails.set(pageIndex, rendered.dataUrl);
+          if (lastCacheKey !== cacheKey) {
+            releaseRenderedPage(rendered);
+            return;
+          }
+          const prev = thumbnails.get(pageIndex);
+          if (prev && prev !== rendered) {
+            releaseRenderedPage(prev);
+          }
+          thumbnails.set(pageIndex, rendered);
           thumbRevision += 1;
         })
         .catch(() => {
@@ -112,7 +133,7 @@
 
     if (cacheKey !== lastCacheKey) {
       lastCacheKey = cacheKey;
-      thumbnails.clear();
+      clearThumbnails();
       inFlightThumbs.clear();
       thumbRevision += 1;
     }
@@ -187,7 +208,7 @@
       idx,
       isSelected: selectedSet.has(idx),
       rotation: page.rotationDegrees ?? 0,
-      url: thumbnails.get(idx),
+      thumb: thumbnails.get(idx),
     }));
   });
 
@@ -384,10 +405,11 @@
               style={cardAspectStyle(item.page)}
               class="flex max-h-full max-w-full items-center justify-center overflow-hidden bg-white shadow-xs ring-1 ring-black/10"
             >
-              {#if item.url}
+              {#if item.thumb}
                 <img
-                  src={item.url}
+                  src={item.thumb.dataUrl}
                   alt={`Thumbnail of page ${item.idx + 1}`}
+                  decoding="async"
                   draggable="false"
                   class="block h-full w-full object-contain select-none"
                 />

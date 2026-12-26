@@ -73,6 +73,8 @@
     computePageLayout,
     computeStageWidth,
     computeVisiblePageRange,
+    orderLayoutsFromViewportCenter,
+    releaseRenderedPage,
     scrollTopToBookmarkLocation,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
@@ -86,7 +88,9 @@
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
 
   const ZOOM_RENDER_DEBOUNCE_MS = 90;
+  const SCROLL_RENDER_SETTLE_MS = 85;
   const SEARCH_DEBOUNCE_MS = 120;
+  const MAX_CACHED_TEXT_PAGES = 32;
 
   interface Props {
     ipc: JazzDocsIpc;
@@ -263,10 +267,27 @@
   const inFlightText = new Set<string>();
   const pageTextBlockCache = new Map<number, PdfTextBlock[]>();
   const inFlightTextBlocks = new Set<string>();
+  let initialViewportDispatched = false;
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
   let lastLockedPath: string | null = null;
   let nextUserBookmarkSeq = 1;
+
+  function setBoundedPageMap<T>(map: Map<number, T>, pageIndex: number, value: T) {
+    map.delete(pageIndex);
+    map.set(pageIndex, value);
+    while (map.size > MAX_CACHED_TEXT_PAGES) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  function detachImageOnUnmount(img: HTMLImageElement) {
+    return () => {
+      img.removeAttribute("src");
+    };
+  }
 
   const docLayout = $derived(computePageLayout(pages, zoom));
   const currentPageNumber = $derived(
@@ -278,9 +299,15 @@
   const stageWidth = $derived(
     computeStageWidth(docLayout.maxPageWidth, viewportWidth),
   );
+  const viewportOverscan = $derived(zoom >= 175 ? 1 : 2);
 
   const visibleRange = $derived(
-    computeVisiblePageRange(docLayout.layouts, scrollTop, viewportHeight, 2),
+    computeVisiblePageRange(
+      docLayout.layouts,
+      scrollTop,
+      viewportHeight,
+      viewportOverscan,
+    ),
   );
 
   const visibleLayouts = $derived<PdfPageLayout[]>(
@@ -1617,7 +1644,10 @@
       void ipc
         .renderPdfPage(currentDocId, pageLayout.pageIndex, targetPixelWidth)
         .then((rendered) => {
-          if (docId !== currentDocId) return;
+          if (docId !== currentDocId) {
+            releaseRenderedPage(rendered);
+            return;
+          }
           pageCache.set(pageLayout.pageIndex, targetPixelWidth, rendered);
           renderRevision += 1;
         })
@@ -1643,7 +1673,7 @@
         .getPdfPageText(currentDocId, pageLayout.pageIndex)
         .then((spans) => {
           if (docId !== currentDocId) return;
-          pageTextCache.set(pageLayout.pageIndex, spans);
+          setBoundedPageMap(pageTextCache, pageLayout.pageIndex, spans);
           textRevision += 1;
         })
         .catch(() => {
@@ -1668,7 +1698,7 @@
         .getPdfPageTextBlocks(currentDocId, pageLayout.pageIndex)
         .then((blocks) => {
           if (docId !== currentDocId) return;
-          pageTextBlockCache.set(pageLayout.pageIndex, blocks);
+          setBoundedPageMap(pageTextBlockCache, pageLayout.pageIndex, blocks);
           textBlockRevision += 1;
         })
         .catch(() => {
@@ -1692,6 +1722,7 @@
       inFlightText.clear();
       pageTextBlockCache.clear();
       inFlightTextBlocks.clear();
+      initialViewportDispatched = false;
       renderRevision = 0;
       textRevision = 0;
       textBlockRevision = 0;
@@ -1731,6 +1762,7 @@
       inFlightText.clear();
       pageTextBlockCache.clear();
       inFlightTextBlocks.clear();
+      initialViewportDispatched = false;
       renderRevision += 1;
       textRevision += 1;
       textBlockRevision += 1;
@@ -1816,7 +1848,7 @@
     return () => observer.disconnect();
   });
 
-  // Lazily render visible pages at HiDPI resolution
+  // Lazily render visible pages at HiDPI resolution (center-first, coalescing rapid scroll/zoom bursts)
   $effect(() => {
     const currentId = docId;
     const isLocked = locked;
@@ -1824,32 +1856,47 @@
     const layoutsToRender = visibleLayouts;
     const currentZoom = zoom;
     const currentPagesVersion = pagesVersion;
+    const currentTool = activeTool;
     void currentZoom;
     void currentPagesVersion;
 
     if (isLocked || isManagingPages || !currentId || layoutsToRender.length === 0) return;
 
-    requestVisibleTextSpans(currentId, layoutsToRender);
-    if (activeTool === "editText") {
-      requestVisibleTextBlocks(currentId, layoutsToRender);
-    }
+    const prioritizedLayouts = orderLayoutsFromViewportCenter(
+      layoutsToRender,
+      scrollTop,
+      viewportHeight,
+    );
 
     if (renderDebounceTimer) {
       clearTimeout(renderDebounceTimer);
       renderDebounceTimer = null;
     }
 
-    const hasUnrenderedPage = layoutsToRender.some(
+    const dispatchViewportWork = () => {
+      requestVisibleRenders(currentId, prioritizedLayouts);
+      requestVisibleTextSpans(currentId, prioritizedLayouts);
+      if (currentTool === "editText") {
+        requestVisibleTextBlocks(currentId, prioritizedLayouts);
+      }
+    };
+
+    if (!initialViewportDispatched) {
+      initialViewportDispatched = true;
+      dispatchViewportWork();
+      return;
+    }
+
+    const hasUnrenderedPage = prioritizedLayouts.some(
       (p) => !pageCache.hasAny(p.pageIndex),
     );
-    if (hasUnrenderedPage) {
-      requestVisibleRenders(currentId, layoutsToRender);
-    } else {
-      renderDebounceTimer = setTimeout(() => {
-        renderDebounceTimer = null;
-        requestVisibleRenders(currentId, layoutsToRender);
-      }, ZOOM_RENDER_DEBOUNCE_MS);
-    }
+    const settleMs = hasUnrenderedPage
+      ? SCROLL_RENDER_SETTLE_MS
+      : ZOOM_RENDER_DEBOUNCE_MS;
+    renderDebounceTimer = setTimeout(() => {
+      renderDebounceTimer = null;
+      dispatchViewportWork();
+    }, settleMs);
   });
 
   // Debounced cross-page PDF text search when Find bar is open and query/case changes
@@ -2109,8 +2156,10 @@
           >
             {#if item.rendered}
               <img
+                {@attach detachImageOnUnmount}
                 src={item.rendered.dataUrl}
                 alt={`Page ${item.layout.pageIndex + 1} of ${pages.length}`}
+                decoding="async"
                 draggable="false"
                 class="block h-full w-full select-none"
               />

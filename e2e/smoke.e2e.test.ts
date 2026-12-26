@@ -27,7 +27,13 @@ async function waitForPdfPageImage(
 ): Promise<string> {
   return cdp.waitFor<string | null>(
     `(() => {
-      const img = document.querySelector('[data-testid="pdf-page"][data-page-index="${pageIndex}"] img[src^="data:image/png;base64,"]');
+      const page = document.querySelector('[data-testid="pdf-page"][data-page-index="${pageIndex}"]');
+      if (!page) return null;
+      const canvas = page.querySelector('canvas[data-testid="pdf-page-canvas"]');
+      if (canvas && canvas.width > 0 && canvas.height > 0) {
+        return "canvas:" + canvas.width + "x" + canvas.height;
+      }
+      const img = page.querySelector('img[src^="data:image/png;base64,"], img[src^="blob:"]');
       return img ? img.getAttribute("src") : null;
     })()`,
     { timeoutMs: 20_000, description },

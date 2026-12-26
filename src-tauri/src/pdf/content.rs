@@ -759,12 +759,15 @@ fn read_lopdf_widget_extras(path: &Path) -> HashMap<(usize, usize), LopdfWidgetE
 pub(super) fn read_form_fields(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfFormFieldInfo> {
     let mut fields = Vec::new();
     let page_count = doc.pages().len() as usize;
-    let mut widget_extras = read_lopdf_widget_extras(path);
+    let mut widget_extras: Option<HashMap<(usize, usize), LopdfWidgetExtra>> = None;
 
     for page_index in 0..page_count {
         let Ok(page) = doc.pages().get(page_index as PdfPageIndex) else {
             continue;
         };
+        if page.annotations().is_empty() {
+            continue;
+        }
         let page_box = page_box_points(&page);
         if page_box.width <= 0.0 || page_box.height <= 0.0 {
             continue;
@@ -785,6 +788,7 @@ pub(super) fn read_form_fields(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfFor
             };
 
             let extra = widget_extras
+                .get_or_insert_with(|| read_lopdf_widget_extras(path))
                 .remove(&(page_index, annot_idx))
                 .unwrap_or_default();
             let id = form_field_id(page_index, annot_idx);

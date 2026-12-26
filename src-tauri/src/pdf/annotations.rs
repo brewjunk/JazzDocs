@@ -276,12 +276,15 @@ fn read_lopdf_annotation_extras(
 pub(super) fn read_annotations(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfAnnotation> {
     let mut result = Vec::new();
     let page_count = doc.pages().len() as usize;
-    let mut lopdf_extras = read_lopdf_annotation_extras(path);
+    let mut lopdf_extras: Option<HashMap<(usize, usize), LopdfAnnotationExtra>> = None;
 
     for page_index in 0..page_count {
         let Ok(page) = doc.pages().get(page_index as PdfPageIndex) else {
             continue;
         };
+        if page.annotations().is_empty() {
+            continue;
+        }
         let page_box = page_box_points(&page);
         if page_box.width <= 0.0 || page_box.height <= 0.0 {
             continue;
@@ -300,9 +303,14 @@ pub(super) fn read_annotations(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfAnn
                 _ => continue,
             };
 
-            let extra = lopdf_extras
-                .remove(&(page_index, annot_idx))
-                .unwrap_or_default();
+            let extra = if matches!(kind, PdfAnnotationKind::TextBox | PdfAnnotationKind::Ink) {
+                lopdf_extras
+                    .get_or_insert_with(|| read_lopdf_annotation_extras(path))
+                    .remove(&(page_index, annot_idx))
+                    .unwrap_or_default()
+            } else {
+                LopdfAnnotationExtra::default()
+            };
 
             let mut rects = Vec::new();
             if kind.is_text_markup() {

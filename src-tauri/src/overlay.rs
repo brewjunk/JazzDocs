@@ -115,6 +115,11 @@ fn overlay_file_path(app_data_dir: &Path, canonical_path: &str) -> PathBuf {
     app_data_dir.join("overlays").join(format!("{key_hash}.json"))
 }
 
+pub fn has_overlay_file(app_data_dir: &Path, path: &Path) -> bool {
+    let canonical = canonical_pdf_path(path);
+    overlay_file_path(app_data_dir, &canonical).exists()
+}
+
 pub fn read_overlay(
     app_data_dir: &Path,
     path: &Path,

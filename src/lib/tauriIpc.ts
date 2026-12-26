@@ -140,12 +140,38 @@ export function createTauriIpc(): JazzDocsIpc {
         password: password ?? null,
       });
     },
-    renderPdfPage(docId: string, pageIndex: number, pixelWidth: number) {
-      return invoke<RenderedPdfPage>("render_pdf_page", {
+    async renderPdfPage(
+      docId: string,
+      pageIndex: number,
+      pixelWidth: number,
+    ): Promise<RenderedPdfPage> {
+      const raw = await invoke<ArrayBuffer | Uint8Array>("render_pdf_page", {
         docId,
         pageIndex,
         pixelWidth,
       });
+      const buf: ArrayBuffer =
+        raw instanceof Uint8Array
+          ? (raw.buffer.slice(
+              raw.byteOffset,
+              raw.byteOffset + raw.byteLength,
+            ) as ArrayBuffer)
+          : raw;
+      if (buf.byteLength < 12) {
+        throw new Error("Invalid binary PDF render payload");
+      }
+      const header = new DataView(buf, 0, 12);
+      const renderedPageIndex = header.getUint32(0, true);
+      const width = header.getUint32(4, true);
+      const height = header.getUint32(8, true);
+      const blob = new Blob([buf.slice(12)], { type: "image/png" });
+      const dataUrl = URL.createObjectURL(blob);
+      return {
+        pageIndex: renderedPageIndex,
+        width,
+        height,
+        dataUrl,
+      };
     },
     searchPdfDocument(docId: string, query: string, caseSensitive: boolean) {
       return invoke<PdfSearchMatch[]>("search_pdf_document", {
