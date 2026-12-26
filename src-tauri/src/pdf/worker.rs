@@ -1,19 +1,12 @@
-use super::annotations::{
-    embed_annotations_in_pdf, normalize_pdf_rect, page_box_points, read_annotations,
-    read_page_text_spans,
-};
-use super::bookmarks::{embed_bookmarks_in_pdf, read_bookmarks};
-use super::content::{
-    apply_image_placements_to_doc, apply_text_edits_to_doc, apply_text_edits_to_entry,
-    embed_form_fields_in_pdf, read_form_fields, read_page_text_blocks,
-};
+use super::annotations::{normalize_pdf_rect, page_box_points, read_page_text_spans};
+use super::content::{apply_text_edits_to_entry, read_page_text_blocks};
+use super::disk_state::{read_file_stamp, FileStamp};
 use super::guardrails::{
     validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
 };
-use super::pages::{
-    apply_page_plan_to_entry, build_pdf_from_page_specs, extract_pages_to_file,
-    is_identity_page_specs, read_page_dimensions,
-};
+use super::merge::MergeBase;
+use super::pages::{apply_page_plan_to_entry, extract_pages_to_file, read_page_dimensions};
+use super::save::{read_document_info, save_embedded_copy, write_embedded_document_to_temp_file};
 use super::types::*;
 use crate::core::CoreError;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -123,17 +116,20 @@ enum PdfRequest {
     },
     EmbedDocument {
         doc_id: String,
+        expected_stamp: Option<FileStamp>,
         data: crate::overlay::PdfOverlayData,
-        reply: mpsc::SyncSender<Result<PdfDocumentInfo, CoreError>>,
+        reply: mpsc::SyncSender<Result<EmbedOutcome, CoreError>>,
     },
     SaveCopy {
         doc_id: String,
         output_path: PathBuf,
         data: crate::overlay::PdfOverlayData,
+        merge: Option<MergeBase>,
         reply: mpsc::SyncSender<Result<(), CoreError>>,
     },
     ReloadFromDisk {
         doc_id: String,
+        path: PathBuf,
         reply: mpsc::SyncSender<Result<PdfDocumentInfo, CoreError>>,
     },
     Close {
@@ -244,44 +240,9 @@ fn is_password_error(err: &PdfiumError) -> bool {
     )
 }
 
-
 pub(super) fn temp_atomic_pdf_path(path: &Path) -> PathBuf {
     crate::fs_util::temp_sibling_path(path, "jazzdocs")
 }
-
-
-fn rename_temp_pdf_and_reload<'a, T>(
-    open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
-    pdfium: &'a Pdfium,
-    doc_id: String,
-    path: PathBuf,
-    password: Option<String>,
-    tmp_path: &Path,
-    label: &str,
-    read_fn: impl FnOnce(&PdfDocument<'a>, &Path) -> Result<T, CoreError>,
-) -> Result<T, CoreError> {
-    if let Err(err) = std::fs::rename(tmp_path, &path) {
-        let _ = std::fs::remove_file(tmp_path);
-        if let Ok(reopened) = pdfium.load_pdf_from_file(&path, password.as_deref()) {
-            open_docs.insert(doc_id, OpenPdfEntry::new(reopened, path, password));
-        }
-        return Err(CoreError::Io(err));
-    }
-
-    validate_pdf_file_on_disk(&path)?;
-    let reloaded = pdfium
-        .load_pdf_from_file(&path, password.as_deref())
-        .map_err(|e| {
-            CoreError::Pdf(format!(
-                "{label}, but failed to reload PDF Document '{}': {e}",
-                path.display()
-            ))
-        })?;
-    let result = read_fn(&reloaded, &path)?;
-    open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
-    Ok(result)
-}
-
 
 fn render_page_to_png(
     doc: &PdfDocument<'_>,
@@ -406,196 +367,118 @@ fn search_document_text(
     Ok(matches)
 }
 
-
-fn write_embedded_document_to_temp_file(
-    source_path: &Path,
-    password: Option<&str>,
-    pdfium: &Pdfium,
-    data: &crate::overlay::PdfOverlayData,
-    tmp_path: &Path,
-) -> Result<(), CoreError> {
-    if password.is_some() {
-        return Err(CoreError::Pdf(
-            "Saving edits into encrypted PDF Documents is not supported yet."
-                .to_string(),
-        ));
-    }
-
-    let base_doc = pdfium.load_pdf_from_file(source_path, None).map_err(|e| {
-        CoreError::Pdf(format!(
-            "Failed to load PDF Document '{}' for embedding: {e}",
-            source_path.display()
-        ))
-    })?;
-    let base_len = base_doc.pages().len() as usize;
-    let needs_page_rebuild = data
-        .page_specs
-        .as_ref()
-        .is_some_and(|specs| !is_identity_page_specs(specs, base_len));
-    let needs_pdfium_write =
-        needs_page_rebuild || !data.text_edits.is_empty() || !data.images.is_empty();
-
-    if needs_pdfium_write {
-        let mut working = if needs_page_rebuild {
-            let specs = data.page_specs.as_deref().unwrap_or(&[]);
-            build_pdf_from_page_specs(pdfium, &base_doc, specs)?
-        } else {
-            base_doc
-        };
-
-        if !data.text_edits.is_empty() {
-            apply_text_edits_to_doc(&mut working, &data.text_edits)?;
-        }
-        if !data.images.is_empty() {
-            apply_image_placements_to_doc(&mut working, &data.images)?;
-        }
-        working.save_to_file(tmp_path).map_err(|e| {
-            CoreError::Pdf(format!(
-                "Failed to write embedded PDF Document '{}': {e}",
-                tmp_path.display()
-            ))
-        })?;
-    } else {
-        drop(base_doc);
-        std::fs::copy(source_path, tmp_path)?;
-    }
-
-    if !data.form_fields.is_empty() {
-        embed_form_fields_in_pdf(tmp_path, &data.form_fields)?;
-    }
-    embed_bookmarks_in_pdf(tmp_path, &data.bookmarks)?;
-    embed_annotations_in_pdf(tmp_path, &data.annotations)?;
-
-    Ok(())
+/// What came of embedding into the **PDF Document** on disk.
+pub(super) enum EmbedOutcome {
+    Embedded {
+        document: PdfDocumentInfo,
+        stamp: Option<FileStamp>,
+    },
+    /// Another program changed the document in the meantime. Nothing was written.
+    ChangedOnDisk,
 }
 
-fn save_embedded_copy(
-    source_path: &Path,
-    password: Option<&str>,
-    pdfium: &Pdfium,
-    output_path: &Path,
-    data: &crate::overlay::PdfOverlayData,
-) -> Result<(), CoreError> {
-    let tmp_path = temp_atomic_pdf_path(output_path);
-    if let Err(err) =
-        write_embedded_document_to_temp_file(source_path, password, pdfium, data, &tmp_path)
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, output_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Io(err));
-    }
-    Ok(())
-}
-
-fn read_document_info(
-    doc_id: String,
-    path: &Path,
-    doc: &PdfDocument<'_>,
-) -> Result<PdfDocumentInfo, CoreError> {
-    let pages = read_page_dimensions(doc)?;
-    let page_count = pages.len();
-    let bookmarks = read_bookmarks(doc);
-    let annotations = read_annotations(doc, path);
-    let form_fields = read_form_fields(doc, path);
-    let title = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "Document.pdf".to_string());
-    Ok(PdfDocumentInfo {
-        doc_id,
-        path: path.to_string_lossy().to_string(),
-        title,
-        page_count,
-        pages,
-        bookmarks,
-        annotations,
-        form_fields,
-        overlay: None,
-    })
-}
-
+/// Replaces the document on disk with the edited one, which is loaded and read before it takes
+/// the place of the old one. A failure therefore leaves both the disk and the open document as
+/// they were.
 fn embed_document_and_reload<'a>(
     open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
     pdfium: &'a Pdfium,
     doc_id: String,
+    expected_stamp: Option<FileStamp>,
     data: &crate::overlay::PdfOverlayData,
-) -> Result<PdfDocumentInfo, CoreError> {
-    if let Some(entry) = open_docs.get(&doc_id) {
-        if entry.password.is_some() {
-            return Err(CoreError::Pdf(
-                "Saving edits into encrypted PDF Documents is not supported yet."
-                    .to_string(),
-            ));
-        }
-    }
-
+) -> Result<EmbedOutcome, CoreError> {
     let entry = open_docs
-        .remove(&doc_id)
+        .get(&doc_id)
         .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
     let path = entry.path.clone();
-    let password = entry.password.clone();
     let tmp_path = temp_atomic_pdf_path(&path);
 
-    if let Err(err) =
-        write_embedded_document_to_temp_file(&path, password.as_deref(), pdfium, data, &tmp_path)
-    {
+    let written = write_embedded_document_to_temp_file(
+        &path,
+        entry.password.as_deref(),
+        pdfium,
+        data,
+        None,
+        &tmp_path,
+    )
+    .and_then(|()| {
+        let embedded = load_pdf_from_disk(pdfium, &tmp_path, None)?;
+        let mut document = read_document_info(doc_id.clone(), &tmp_path, None, &embedded)?;
+        document.path = path.to_string_lossy().to_string();
+        document.title = super::document_title(&path);
+        Ok((embedded, document))
+    });
+    let (embedded, document) = match written {
+        Ok(written) => written,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    if read_file_stamp(&path) != expected_stamp {
+        drop(embedded);
         let _ = std::fs::remove_file(&tmp_path);
-        open_docs.insert(doc_id, entry);
-        return Err(err);
+        return Ok(EmbedOutcome::ChangedOnDisk);
     }
 
-    // Release all PDFium handles before atomic rename so Windows does not hold a file lock
-    drop(entry.doc);
-    drop(entry.base_doc);
-    drop(entry.page_plan_base_doc);
-    drop(entry.external_docs);
+    let stamp = read_file_stamp(&tmp_path);
+    // Release the handles on the old document, because Windows does not let us replace it
+    // otherwise.
+    let previous = open_docs
+        .remove(&doc_id)
+        .map(|entry| (entry.page_specs, entry.text_edits));
+    if let Err(err) = crate::fs_util::rename_over(&tmp_path, &path) {
+        drop(embedded);
+        let _ = std::fs::remove_file(&tmp_path);
+        if let Ok(reopened) = load_pdf_from_disk(pdfium, &path, None) {
+            let mut entry = OpenPdfEntry::new(reopened, path, None);
+            let (page_specs, text_edits) = previous.unwrap_or_default();
+            if let Some(specs) = page_specs {
+                let _ = apply_page_plan_to_entry(&mut entry, pdfium, &specs);
+            }
+            if !text_edits.is_empty() {
+                let _ = apply_text_edits_to_entry(&mut entry, pdfium, &text_edits);
+            }
+            open_docs.insert(doc_id, entry);
+        }
+        return Err(CoreError::Io(err));
+    }
 
-    let doc_id_for_info = doc_id.clone();
-    rename_temp_pdf_and_reload(
-        open_docs,
-        pdfium,
-        doc_id,
-        path,
-        password,
-        &tmp_path,
-        "Embedded PDF Document",
-        |reloaded, reloaded_path| read_document_info(doc_id_for_info, reloaded_path, reloaded),
-    )
+    open_docs.insert(doc_id, OpenPdfEntry::new(embedded, path, None));
+    Ok(EmbedOutcome::Embedded { document, stamp })
 }
 
+fn load_pdf_from_disk<'a>(
+    pdfium: &'a Pdfium,
+    path: &Path,
+    password: Option<&str>,
+) -> Result<PdfDocument<'a>, CoreError> {
+    validate_pdf_file_on_disk(path)?;
+    pdfium.load_pdf_from_file(path, password).map_err(|e| {
+        CoreError::Pdf(format!(
+            "Failed to reload PDF Document '{}': {e}",
+            path.display()
+        ))
+    })
+}
+
+/// Loads the document again. If that fails, the open one stays, so the user can go on with it
+/// and try again.
 fn reload_open_pdf_from_disk<'a>(
     open_docs: &mut HashMap<String, OpenPdfEntry<'a>>,
     pdfium: &'a Pdfium,
     doc_id: String,
+    path: PathBuf,
 ) -> Result<PdfDocumentInfo, CoreError> {
-    let entry = open_docs
-        .remove(&doc_id)
-        .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
-    let path = entry.path.clone();
-    let password = entry.password.clone();
-    drop(entry.doc);
-    drop(entry.base_doc);
-    drop(entry.page_plan_base_doc);
-    drop(entry.external_docs);
-
-    validate_pdf_file_on_disk(&path)?;
-    let reloaded = pdfium
-        .load_pdf_from_file(&path, password.as_deref())
-        .map_err(|e| {
-            CoreError::Pdf(format!(
-                "Failed to reload PDF Document '{}': {e}",
-                path.display()
-            ))
-        })?;
-    let info = read_document_info(doc_id.clone(), &path, &reloaded)?;
+    let password = open_docs
+        .get(&doc_id)
+        .and_then(|entry| entry.password.clone());
+    let reloaded = load_pdf_from_disk(pdfium, &path, password.as_deref())?;
+    let info = read_document_info(doc_id.clone(), &path, password.as_deref(), &reloaded)?;
     open_docs.insert(doc_id, OpenPdfEntry::new(reloaded, path, password));
     Ok(info)
 }
-
 
 fn spawn_pdf_worker() -> Result<PdfWorker, String> {
     let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
@@ -701,34 +584,20 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                     } => {
                         let path_str = path.to_string_lossy().to_string();
                         match pdfium.load_pdf_from_file(&path, password.as_deref()) {
-                            Ok(doc) => match read_page_dimensions(&doc) {
-                                Ok(pages) => {
-                                    let page_count = pages.len();
-                                    let bookmarks = read_bookmarks(&doc);
-                                    let annotations = read_annotations(&doc, &path);
-                                    let form_fields = read_form_fields(&doc, &path);
-                                    open_docs.insert(
-                                        doc_id.clone(),
-                                        OpenPdfEntry::new(doc, path, password),
-                                    );
-                                    let _ = reply.send(Ok(OpenPdfResponse::Opened {
-                                        document: PdfDocumentInfo {
-                                            doc_id,
-                                            path: path_str,
-                                            title,
-                                            page_count,
-                                            pages,
-                                            bookmarks,
-                                            annotations,
-                                            form_fields,
-                                            overlay: None,
-                                        },
-                                    }));
+                            Ok(doc) => {
+                                let info = read_document_info(
+                                    doc_id.clone(),
+                                    &path,
+                                    password.as_deref(),
+                                    &doc,
+                                );
+                                if info.is_ok() {
+                                    open_docs
+                                        .insert(doc_id, OpenPdfEntry::new(doc, path, password));
                                 }
-                                Err(err) => {
-                                    let _ = reply.send(Err(err));
-                                }
-                            },
+                                let _ = reply
+                                    .send(info.map(|document| OpenPdfResponse::Opened { document }));
+                            }
                             Err(err) if is_password_error(&err) => {
                                 let _ = reply.send(Ok(OpenPdfResponse::PasswordRequired {
                                     path: path_str,
@@ -897,16 +766,24 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                     }
                     PdfRequest::EmbedDocument {
                         doc_id,
+                        expected_stamp,
                         data,
                         reply,
                     } => {
-                        let res = embed_document_and_reload(&mut open_docs, &pdfium, doc_id, &data);
+                        let res = embed_document_and_reload(
+                            &mut open_docs,
+                            &pdfium,
+                            doc_id,
+                            expected_stamp,
+                            &data,
+                        );
                         let _ = reply.send(res);
                     }
                     PdfRequest::SaveCopy {
                         doc_id,
                         output_path,
                         data,
+                        merge,
                         reply,
                     } => {
                         let res = match open_docs.get(&doc_id) {
@@ -916,6 +793,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                 &pdfium,
                                 &output_path,
                                 &data,
+                                merge.as_ref(),
                             ),
                             None => Err(CoreError::Pdf(format!(
                                 "PDF Document '{doc_id}' is not open"
@@ -923,8 +801,13 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         };
                         let _ = reply.send(res);
                     }
-                    PdfRequest::ReloadFromDisk { doc_id, reply } => {
-                        let res = reload_open_pdf_from_disk(&mut open_docs, &pdfium, doc_id);
+                    PdfRequest::ReloadFromDisk {
+                        doc_id,
+                        path,
+                        reply,
+                    } => {
+                        let res =
+                            reload_open_pdf_from_disk(&mut open_docs, &pdfium, doc_id, path);
                         let _ = reply.send(res);
                     }
                     PdfRequest::Close { doc_id, reply } => {
@@ -1150,13 +1033,15 @@ pub(super) fn apply_pdf_text_edits(doc_id: &str, text_edits: &[PdfTextEdit]) -> 
 
 pub(super) fn embed_pdf_document(
     doc_id: &str,
+    expected_stamp: Option<FileStamp>,
     data: &crate::overlay::PdfOverlayData,
-) -> Result<PdfDocumentInfo, CoreError> {
+) -> Result<EmbedOutcome, CoreError> {
     invalidate_doc_viewport_work(doc_id);
     let doc_id_owned = doc_id.to_string();
     let data_owned = data.clone();
     request_worker(|reply| PdfRequest::EmbedDocument {
         doc_id: doc_id_owned,
+        expected_stamp,
         data: data_owned,
         reply,
     })?
@@ -1166,6 +1051,7 @@ pub(super) fn save_pdf_copy(
     doc_id: &str,
     output_path: &Path,
     data: &crate::overlay::PdfOverlayData,
+    merge: Option<MergeBase>,
 ) -> Result<(), CoreError> {
     let doc_id_owned = doc_id.to_string();
     let output_owned = output_path.to_path_buf();
@@ -1174,15 +1060,21 @@ pub(super) fn save_pdf_copy(
         doc_id: doc_id_owned,
         output_path: output_owned,
         data: data_owned,
+        merge,
         reply,
     })?
 }
 
-pub(super) fn reload_pdf_from_disk(doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
+pub(super) fn reload_pdf_from_disk(
+    doc_id: &str,
+    path: &Path,
+) -> Result<PdfDocumentInfo, CoreError> {
     invalidate_doc_viewport_work(doc_id);
     let doc_id_owned = doc_id.to_string();
+    let path_owned = path.to_path_buf();
     request_worker(|reply| PdfRequest::ReloadFromDisk {
         doc_id: doc_id_owned,
+        path: path_owned,
         reply,
     })?
 }

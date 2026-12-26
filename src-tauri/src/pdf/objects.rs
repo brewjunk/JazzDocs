@@ -1,0 +1,198 @@
+//! Helpers for reading PDF objects with lopdf, which sees entries that PDFium does not expose.
+
+use super::types::PageBox;
+use lopdf::ObjectId;
+use std::cell::OnceCell;
+use std::path::Path;
+
+/// Bounds a walk through `Parent` entries, which a damaged document can link in a circle.
+pub(super) const MAX_TREE_DEPTH: usize = 32;
+
+/// The objects of a **PDF Document** on disk, loaded when they are first needed.
+pub(super) struct SourceObjects<'p> {
+    path: &'p Path,
+    password: Option<&'p str>,
+    loaded: OnceCell<Option<(lopdf::Document, Vec<ObjectId>)>>,
+}
+
+impl<'p> SourceObjects<'p> {
+    pub(super) fn new(path: &'p Path, password: Option<&'p str>) -> Self {
+        Self {
+            path,
+            password,
+            loaded: OnceCell::new(),
+        }
+    }
+
+    /// The entry at `annot_index` in the page's list of annotations, or `None` if lopdf cannot
+    /// read the document.
+    pub(super) fn annotation(
+        &self,
+        page_index: usize,
+        annot_index: usize,
+    ) -> Option<AnnotationObject<'_>> {
+        let (doc, pages) = self.loaded.get_or_init(|| self.load()).as_ref()?;
+        let page_id = *pages.get(page_index)?;
+        let dict = resolve_lopdf_dict(doc, page_annotations(doc, page_id).get(annot_index)?)?;
+        Some(AnnotationObject { doc, page_id, dict })
+    }
+
+    fn load(&self) -> Option<(lopdf::Document, Vec<ObjectId>)> {
+        let options = lopdf::LoadOptions {
+            password: self.password.map(str::to_string),
+            ..Default::default()
+        };
+        let doc = lopdf::Document::load_with_options(self.path, options).ok()?;
+        if doc.is_encrypted() {
+            return None;
+        }
+        let pages = doc.page_iter().collect();
+        Some((doc, pages))
+    }
+}
+
+pub(super) struct AnnotationObject<'a> {
+    pub(super) doc: &'a lopdf::Document,
+    pub(super) page_id: ObjectId,
+    pub(super) dict: &'a lopdf::Dictionary,
+}
+
+/// The page's list of annotations as stored, so that positions match those PDFium reports.
+pub(super) fn page_annotations(doc: &lopdf::Document, page_id: ObjectId) -> &[lopdf::Object] {
+    doc.get_dictionary(page_id)
+        .ok()
+        .and_then(|page| page.get(b"Annots").ok())
+        .and_then(|annots| resolve_lopdf_array(doc, annots))
+        .map_or(&[], Vec::as_slice)
+}
+
+pub(super) fn has_subtype(dict: &lopdf::Dictionary, subtype: &[u8]) -> bool {
+    dict.get(b"Subtype")
+        .and_then(lopdf::Object::as_name)
+        .is_ok_and(|name| name == subtype)
+}
+
+/// The document's interactive form, which the catalog holds directly or by reference.
+pub(super) fn acroform_mut(doc: &mut lopdf::Document) -> Option<&mut lopdf::Dictionary> {
+    let form_id = doc.catalog().ok()?.get(b"AcroForm").ok()?.as_reference();
+    match form_id {
+        Ok(id) => doc.get_dictionary_mut(id).ok(),
+        Err(_) => doc
+            .catalog_mut()
+            .ok()?
+            .get_mut(b"AcroForm")
+            .ok()?
+            .as_dict_mut()
+            .ok(),
+    }
+}
+
+pub(super) fn resolve_lopdf_dict<'a>(
+    doc: &'a lopdf::Document,
+    obj: &'a lopdf::Object,
+) -> Option<&'a lopdf::Dictionary> {
+    match obj {
+        lopdf::Object::Dictionary(d) => Some(d),
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok()?.as_dict().ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn resolve_lopdf_array<'a>(
+    doc: &'a lopdf::Document,
+    obj: &'a lopdf::Object,
+) -> Option<&'a Vec<lopdf::Object>> {
+    match obj {
+        lopdf::Object::Array(a) => Some(a),
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok()?.as_array().ok(),
+        _ => None,
+    }
+}
+
+/// Looks `key` up in `dict` and then in its ancestors, as form fields and pages inherit values.
+pub(super) fn resolve_lopdf_inherited<'a>(
+    doc: &'a lopdf::Document,
+    dict: &'a lopdf::Dictionary,
+    key: &[u8],
+) -> Option<&'a lopdf::Object> {
+    let mut current = dict;
+    for _ in 0..MAX_TREE_DEPTH {
+        if let Ok(value) = current.get(key) {
+            return Some(value);
+        }
+        current = doc
+            .get_dictionary(current.get(b"Parent").ok()?.as_reference().ok()?)
+            .ok()?;
+    }
+    None
+}
+
+pub(super) fn lopdf_object_to_f64(obj: &lopdf::Object) -> Option<f64> {
+    match obj {
+        lopdf::Object::Real(v) => Some(f64::from(*v)),
+        lopdf::Object::Integer(v) => Some(*v as f64),
+        _ => None,
+    }
+}
+
+pub(super) fn lopdf_rect_from_dict(
+    doc: &lopdf::Document,
+    dict: &lopdf::Dictionary,
+    key: &[u8],
+) -> Option<PageBox> {
+    let obj = dict.get(key).ok()?;
+    let arr = match obj {
+        lopdf::Object::Array(a) => a,
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok()?.as_array().ok()?,
+        _ => return None,
+    };
+    if arr.len() < 4 {
+        return None;
+    }
+    let x1 = lopdf_object_to_f64(&arr[0])?;
+    let y1 = lopdf_object_to_f64(&arr[1])?;
+    let x2 = lopdf_object_to_f64(&arr[2])?;
+    let y2 = lopdf_object_to_f64(&arr[3])?;
+    let width = (x2 - x1).abs();
+    let height = (y2 - y1).abs();
+    if width > 0.0 && height > 0.0 {
+        Some(PageBox {
+            origin_x: x1.min(x2),
+            origin_y: y1.min(y2),
+            width,
+            height,
+        })
+    } else {
+        None
+    }
+}
+
+pub(super) fn resolve_lopdf_page_box(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> PageBox {
+    let mut current = Some(page_id);
+    let mut depth = 0;
+    while let Some(obj_id) = current {
+        if depth > 32 {
+            break;
+        }
+        depth += 1;
+        let Ok(dict) = doc.get_object(obj_id).and_then(lopdf::Object::as_dict) else {
+            break;
+        };
+        if let Some(crop) = lopdf_rect_from_dict(doc, dict, b"CropBox") {
+            return crop;
+        }
+        if let Some(media) = lopdf_rect_from_dict(doc, dict, b"MediaBox") {
+            return media;
+        }
+        current = dict
+            .get(b"Parent")
+            .ok()
+            .and_then(|o| o.as_reference().ok());
+    }
+    PageBox {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        width: 612.0,
+        height: 792.0,
+    }
+}

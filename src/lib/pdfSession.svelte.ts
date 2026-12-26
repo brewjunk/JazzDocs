@@ -40,8 +40,8 @@ import {
   type PdfEditSnapshot,
 } from "./pdfPages";
 
-export const PDF_HASH_MISMATCH_GUARD_MESSAGE =
-  "Source PDF changed externally. Choose Reload PDF or Keep Overlay in the banner before saving.";
+export const PDF_CHANGED_ON_DISK_MESSAGE =
+  "The PDF Document changed outside JazzDocs. Choose what to do in the banner before saving.";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -125,7 +125,8 @@ export class PdfDocumentSession {
   annotationStripOpen = $state(false);
   hasOverlay = $state(false);
   overlayMode = $state(false);
-  overlayHashMismatch = $state(false);
+  /** Another program changed the PDF Document, and the user has not chosen yet what to do. */
+  changedOnDisk = $state(false);
 
   locked = $state(false);
   incorrectPassword = $state(false);
@@ -250,7 +251,7 @@ export class PdfDocumentSession {
     }
     this.hasOverlay = overlay !== null;
     this.overlayMode = overlay?.overlayMode ?? false;
-    this.overlayHashMismatch = overlay?.hashMismatch ?? false;
+    this.changedOnDisk = overlay?.hashMismatch ?? false;
     this.locked = false;
     this.incorrectPassword = false;
   }
@@ -260,8 +261,7 @@ export class PdfDocumentSession {
   }
 
   markExternalChange(): void {
-    this.hasOverlay = true;
-    this.overlayHashMismatch = true;
+    this.changedOnDisk = true;
   }
 
   async unlockWithDocument(doc: PdfDocumentInfo): Promise<void> {
@@ -558,8 +558,8 @@ export class PdfDocumentSession {
 
   async saveToOverlay(): Promise<void> {
     if (this.locked || !this.docId || this.pageOperationBusy) return;
-    if (this.overlayHashMismatch) {
-      this.onError?.(PDF_HASH_MISMATCH_GUARD_MESSAGE);
+    if (this.changedOnDisk) {
+      this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
       return;
     }
     const pagesVersionAtSave = this.pagesVersion;
@@ -573,7 +573,7 @@ export class PdfDocumentSession {
       if (this.disposed) return;
       this.hasOverlay = true;
       this.overlayMode = snapshot.overlayMode;
-      this.overlayHashMismatch = snapshot.hashMismatch;
+      this.changedOnDisk = snapshot.hashMismatch;
       if (this.pagesVersion === pagesVersionAtSave) {
         this.savedPageSpecs = clonePageSpecs(this.pageSpecs);
       }
@@ -596,10 +596,32 @@ export class PdfDocumentSession {
     }
   }
 
+  /**
+   * Whether an id now stands for something else, because ids can be positions in the PDF Document.
+   * Undoing to a state with the old ids would then edit the wrong Annotation, form field or Bookmark.
+   */
+  private storedIdsMoved(sent: PdfOverlayData, saved: PdfDocumentInfo): boolean {
+    const sameIds = (a: { id: string }[], b: { id: string }[]) => {
+      const ids = new Set(a.map((item) => item.id));
+      return ids.size === b.length && b.every((item) => ids.has(item.id));
+    };
+    const flatIds = (items: PdfBookmarkItem[]): string[] =>
+      items.flatMap((item) => [item.id, ...flatIds(item.children)]);
+    const storedBookmarks = new Set(flatIds(this.savedBookmarks));
+    const savedBookmarks = flatIds(saved.bookmarks);
+    return (
+      !sameIds(sent.annotations, saved.annotations ?? []) ||
+      !sameIds(sent.formFields, saved.formFields ?? []) ||
+      flatIds(sent.bookmarks).some(
+        (id, index) => storedBookmarks.has(id) && savedBookmarks[index] !== id,
+      )
+    );
+  }
+
   async embed(): Promise<void> {
     if (this.locked || !this.docId || this.pageOperationBusy) return;
-    if (this.overlayHashMismatch) {
-      this.onError?.(PDF_HASH_MISMATCH_GUARD_MESSAGE);
+    if (this.changedOnDisk) {
+      this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
       return;
     }
     const payload = this.buildOverlayData();
@@ -611,9 +633,15 @@ export class PdfDocumentSession {
     this.pageOperationBusy = true;
     try {
       this.clearError();
-      const embedded = await this.ipc.embedPdfDocument(this.docId, payload);
+      const result = await this.ipc.embedPdfDocument(this.docId, payload);
       if (this.disposed) return;
-      this.applyOpenedDocument(embedded, shouldClearHistory);
+      if (result.status === "conflict") {
+        this.markExternalChange();
+        this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
+        return;
+      }
+      const idsMoved = this.storedIdsMoved(payload, result.document);
+      this.applyOpenedDocument(result.document, shouldClearHistory || idsMoved);
       this.recovered = false;
     } catch (err) {
       this.reportError(err);
@@ -624,8 +652,8 @@ export class PdfDocumentSession {
 
   async save(): Promise<void> {
     if (this.locked || !this.docId || this.pageOperationBusy) return;
-    if (this.overlayHashMismatch) {
-      this.onError?.(PDF_HASH_MISMATCH_GUARD_MESSAGE);
+    if (this.changedOnDisk) {
+      this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
       return;
     }
     if (this.overlayMode) {
@@ -638,8 +666,8 @@ export class PdfDocumentSession {
   async toggleOverlayMode(): Promise<void> {
     if (this.locked || !this.docId) return;
     this.overlayMode = !this.overlayMode;
-    // Do not auto-rehash while an external hash-mismatch banner is awaiting user resolution.
-    if (this.overlayHashMismatch) return;
+    // Do not save while the conflict banner is waiting for the user's choice.
+    if (this.changedOnDisk) return;
     // Only persist an overlay when one already exists or the Document has unsaved edits;
     // toggling Overlay Mode on a clean Document must not create an empty overlay that blocks Share.
     if (this.hasOverlay || (this.overlayMode && this.isDirty)) {

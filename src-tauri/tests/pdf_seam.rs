@@ -2,7 +2,7 @@ mod common;
 
 use common::pdf_fixtures::{
     write_test_pdf, write_test_pdf_with_acroform, write_test_pdf_with_form_xobject_text,
-    write_test_pdf_with_outlines, write_test_pdf_with_subset_font, OutlineSpec, PageSpec,
+    write_test_pdf_with_outlines, write_test_pdf_with_subset_font, ExpectEmbedded, OutlineSpec, PageSpec,
 };
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind,
@@ -463,7 +463,7 @@ fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
                 ..Default::default()
             },
         )
-        .expect("save embedded bookmarks")
+        .expect_embedded("save embedded bookmarks")
         .bookmarks;
     assert_eq!(saved.len(), 3);
     assert_eq!(saved[0].title, "Chapter 2 (Moved First)");
@@ -505,7 +505,7 @@ fn embeds_updated_bookmarks_into_pdf_and_verifies_on_reopen_with_pdfium() {
     let cleared = core
         .pdf()
         .embed_pdf_document(&reopened.doc_id, PdfOverlayData::default())
-        .expect("clear bookmarks")
+        .expect_embedded("clear bookmarks")
         .bookmarks;
     assert!(cleared.is_empty());
     core.pdf().close_pdf_document(&reopened.doc_id);
@@ -672,7 +672,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
                 ..Default::default()
             },
         )
-        .expect("embed annotations into pdf")
+        .expect_embedded("embed annotations into pdf")
         .annotations;
     assert_eq!(saved.len(), 4);
 
@@ -750,7 +750,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
                 ..Default::default()
             },
         )
-        .expect("save after deleting annotations")
+        .expect_embedded("save after deleting annotations")
         .annotations;
     assert_eq!(after_delete.len(), 1);
     core.pdf().close_pdf_document(&reopened.doc_id);
@@ -843,7 +843,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
                 ..Default::default()
             },
         )
-        .expect("embed text box and ink annotations")
+        .expect_embedded("embed text box and ink annotations")
         .annotations;
     assert_eq!(saved.len(), 2);
 
@@ -909,7 +909,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
                 ..Default::default()
             },
         )
-        .expect("save updated text box and deleted ink")
+        .expect_embedded("save updated text box and deleted ink")
         .annotations;
     assert_eq!(after_edit.len(), 1);
     core.pdf().close_pdf_document(&reopened.doc_id);
@@ -1039,7 +1039,7 @@ fn applies_page_rotations_reorder_delete_insert_and_persists_via_pdfium_round_tr
                 ..Default::default()
             },
         )
-        .expect("save updated page structure")
+        .expect_embedded("save updated page structure")
         .pages;
     assert_eq!(saved_pages.len(), 3);
     assert_eq!(saved_pages[0].rotation_degrees, 90);
@@ -1164,7 +1164,7 @@ fn merges_external_pdf_and_extracts_selected_pages_to_new_pdf_via_pdfium() {
                 ..Default::default()
             },
         )
-        .expect("save merged document");
+        .expect_embedded("save merged document");
     core.pdf().close_pdf_document(&doc.doc_id);
 
     // Verify merged document on reopen via PDFium
@@ -1316,7 +1316,7 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
                 ..Default::default()
             },
         )
-        .expect("save text edits");
+        .expect_embedded("save text edits");
     core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen via real PDFium and verify persisted text
@@ -1392,7 +1392,7 @@ fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
                 ..Default::default()
             },
         )
-        .expect("save image placement");
+        .expect_embedded("save image placement");
     core.pdf().close_pdf_document(&doc.doc_id);
 
     // Reopen via real PDFium and verify rendered pixels inside the placed image rect are red
@@ -1496,7 +1496,7 @@ fn reads_and_persists_acroform_text_checkbox_radio_and_select_fields_via_pdfium_
                 ..Default::default()
             },
         )
-        .expect("save acroform edits")
+        .expect_embedded("save acroform edits")
         .form_fields;
     assert_eq!(saved_fields.len(), 5);
     core.pdf().close_pdf_document(&doc.doc_id);
@@ -1850,7 +1850,7 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
     let embedded_doc = core
         .pdf()
         .embed_pdf_document(&doc.doc_id, overlay_data)
-        .expect("embed pdf overlay");
+        .expect_embedded("embed pdf overlay");
     assert!(embedded_doc.overlay.is_none());
     assert_eq!(embedded_doc.bookmarks.len(), 1);
     assert_eq!(embedded_doc.annotations.len(), 1);
@@ -2014,10 +2014,7 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
     );
     let external_changes = core.pdf().poll_external_pdf_changes();
     assert_eq!(external_changes.len(), 1);
-    assert_ne!(
-        external_changes[0].source_sha256,
-        external_changes[0].saved_sha256
-    );
+    assert_eq!(external_changes[0].doc_id, reopened.doc_id);
     // Subsequent poll with no new file change does not re-emit
     assert!(core.pdf().poll_external_pdf_changes().is_empty());
 
@@ -2115,7 +2112,7 @@ fn edits_text_inside_form_xobject_and_multiple_blocks_after_page_rotation() {
                 ..Default::default()
             },
         )
-        .expect("embed form xobject text edit");
+        .expect_embedded("embed form xobject text edit");
     core.pdf().close_pdf_document(&doc.doc_id);
 
     let reopened = match core

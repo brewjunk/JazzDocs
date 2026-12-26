@@ -37,6 +37,20 @@ pub struct PdfOverlayRecord {
     pub canonical_path: String,
     pub source_sha256: String,
     pub data: PdfOverlayData,
+    /// What the **PDF Document** held when the edits were made. It tells the user's edits apart
+    /// from those another program makes later. Overlays saved by older versions do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<PdfSourceContent>,
+}
+
+/// The content of a **PDF Document** on disk that the user can edit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSourceContent {
+    pub page_count: usize,
+    pub annotations: Vec<PdfAnnotation>,
+    pub bookmarks: Vec<PdfBookmarkItem>,
+    pub form_fields: Vec<PdfFormFieldInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,9 +66,8 @@ pub struct PdfOverlaySnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalPdfChange {
+    pub doc_id: String,
     pub path: String,
-    pub source_sha256: String,
-    pub saved_sha256: String,
 }
 
 impl PdfOverlaySnapshot {
@@ -115,11 +128,6 @@ fn overlay_file_path(app_data_dir: &Path, canonical_path: &str) -> PathBuf {
     app_data_dir.join("overlays").join(format!("{key_hash}.json"))
 }
 
-pub fn has_overlay_file(app_data_dir: &Path, path: &Path) -> bool {
-    let canonical = canonical_pdf_path(path);
-    overlay_file_path(app_data_dir, &canonical).exists()
-}
-
 pub fn read_overlay(
     app_data_dir: &Path,
     path: &Path,
@@ -139,6 +147,7 @@ pub fn write_overlay(
     path: &Path,
     source_sha256: &str,
     data: PdfOverlayData,
+    base: Option<PdfSourceContent>,
 ) -> Result<PdfOverlayRecord, CoreError> {
     let canonical = canonical_pdf_path(path);
     let overlay_path = overlay_file_path(app_data_dir, &canonical);
@@ -151,6 +160,7 @@ pub fn write_overlay(
         canonical_path: canonical,
         source_sha256: source_sha256.to_string(),
         data,
+        base,
     };
     let json = serde_json::to_string_pretty(&record)?;
     fs_util::write_atomic(&overlay_path, json.as_bytes())?;

@@ -1347,9 +1347,9 @@
 
   function handleExternalPdfChange(change: ExternalPdfChange) {
     for (const tab of openTabs) {
-      if (tab.kind !== "pdf") continue;
-      if (!pathsEqual(tab.session.path, change.path)) continue;
-      tab.session.markExternalChange();
+      if (tab.kind === "pdf" && tab.session.docId === change.docId) {
+        tab.session.markExternalChange();
+      }
     }
   }
 
@@ -1424,7 +1424,7 @@
       !s.locked &&
       s.docId !== null &&
       !s.pageOperationBusy &&
-      !s.overlayHashMismatch &&
+      !s.changedOnDisk &&
       !s.recovered &&
       s.isDirty
     );
@@ -2288,35 +2288,42 @@
     </div>
   {/if}
 
-  {#if activePdfSession && !activePdfSession.locked && activePdfSession.overlayHashMismatch}
+  {#if activePdfSession && !activePdfSession.locked && activePdfSession.changedOnDisk}
     <div
       role="alert"
       class="flex items-center justify-between gap-4 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200"
     >
       <span>
-        {activePdfSession.title} was modified outside JazzDocs. Your PDF Overlay may no longer align.
+        {activePdfSession.title} was modified outside JazzDocs.
+        {#if activePdfSession.hasOverlay}
+          Your PDF Overlay may no longer align.
+        {:else if activePdfSession.isDirty}
+          Keep your unsaved edits in a PDF Overlay, or reload to discard them.
+        {/if}
       </span>
       <div class="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          onclick={() => void handleKeepPdfOverlay()}
-          class="rounded bg-amber-900 px-2.5 py-1 font-medium text-white hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
-        >
-          Keep Overlay
-        </button>
-        <button
-          type="button"
-          onclick={() => void handleSavePdfCopy()}
-          class="rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
-        >
-          Embed to Copy
-        </button>
+        {#if activePdfSession.hasOverlay || activePdfSession.isDirty}
+          <button
+            type="button"
+            onclick={() => void handleKeepPdfOverlay()}
+            class="rounded bg-amber-900 px-2.5 py-1 font-medium text-white hover:bg-amber-800 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
+          >
+            {activePdfSession.hasOverlay ? "Keep Overlay" : "Keep as Overlay"}
+          </button>
+          <button
+            type="button"
+            onclick={() => void handleSavePdfCopy()}
+            class="rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+          >
+            Embed to Copy
+          </button>
+        {/if}
         <button
           type="button"
           onclick={() => void handleClearPdfOverlay()}
           class="rounded border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
         >
-          Clear Overlay
+          {activePdfSession.hasOverlay ? "Clear Overlay" : "Reload PDF"}
         </button>
       </div>
     </div>

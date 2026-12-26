@@ -1651,8 +1651,69 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     expect(fake.savedPdfOverlays).toHaveLength(1);
     expect(fake.embeddedPdfDocuments).toHaveLength(0);
     expect(
-      screen.getByText(/Choose Reload PDF or Keep Overlay in the banner before saving/i),
+      screen.getByText(/Choose what to do in the banner before saving/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("PDF Document Viewer — external changes without a PDF Overlay", () => {
+  async function openReport() {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/report.pdf": {
+          pages: [{ widthPt: 612, heightPt: 792, text: "Report Body" }],
+          bookmarks: [],
+          annotations: [],
+        },
+      },
+      nextOpenPath: "C:/Docs/report.pdf",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+    return { user, fake };
+  }
+
+  async function addBookmark(user: ReturnType<typeof userEvent.setup>) {
+    await user.keyboard("{Control>}b{/Control}");
+    await user.click(screen.getAllByRole("button", { name: "Add Bookmark" })[0]);
+    await screen.findByRole("button", { name: "Rename Page 1" });
+  }
+
+  it("offers only Reload PDF when there is nothing to lose", async () => {
+    const { user, fake } = await openReport();
+    fake.triggerExternalPdfChange("C:/Docs/report.pdf");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/report\.pdf was modified outside JazzDocs/i);
+    expect(screen.queryByText(/PDF Overlay/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Embed to Copy" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Reload PDF" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("refuses to embed until the user chooses, and can retry a failed reload with the edits kept", async () => {
+    const { user, fake } = await openReport();
+    await addBookmark(user);
+    fake.triggerExternalPdfChange("C:/Docs/report.pdf");
+    await screen.findByText(/was modified outside JazzDocs/i);
+
+    await user.keyboard("{Control>}s{/Control}");
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
+    expect(screen.getByText(/Choose what to do in the banner/i)).toBeInTheDocument();
+
+    fake.failNextPdfReload("The document is in use");
+    await user.click(screen.getByRole("button", { name: "Reload PDF" }));
+    await screen.findByText(/The document is in use/);
+    expect(screen.getByRole("button", { name: "Rename Page 1" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Keep as Overlay" }));
+    await waitFor(() => expect(fake.keptPdfOverlays).toHaveLength(1));
+    expect(fake.keptPdfOverlays[0].data.bookmarks).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Rename Page 1" })).toBeInTheDocument();
+    expect(screen.queryByText(/was modified outside JazzDocs/i)).not.toBeInTheDocument();
   });
 });
 

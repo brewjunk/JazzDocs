@@ -205,6 +205,16 @@ pub enum OpenPdfResponse {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum EmbedPdfResult {
+    Embedded {
+        document: PdfDocumentInfo,
+    },
+    /// The **PDF Document** on disk is not the one the user was editing. Nothing was written.
+    Conflict,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedPdfPage {
     pub page_index: usize,

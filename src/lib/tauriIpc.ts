@@ -7,6 +7,7 @@ import type {
   AppPreferences,
   CreateFromTemplateResult,
   ExternalMarkdownChange,
+  EmbedPdfResult,
   ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
@@ -223,7 +224,7 @@ export function createTauriIpc(): JazzDocsIpc {
       return invoke<PdfOverlaySnapshot>("save_pdf_overlay", { docId, data });
     },
     embedPdfDocument(docId: string, data: PdfOverlayData) {
-      return invoke<PdfDocumentInfo>("embed_pdf_document", { docId, data });
+      return invoke<EmbedPdfResult>("embed_pdf_document", { docId, data });
     },
     keepPdfOverlay(docId: string, data: PdfOverlayData) {
       return invoke<PdfDocumentInfo>("keep_pdf_overlay", { docId, data });

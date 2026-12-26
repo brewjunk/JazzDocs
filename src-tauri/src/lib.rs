@@ -12,7 +12,7 @@ pub mod templates;
 
 use core::{
     AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownTemplateCatalog,
-    ExternalMarkdownChange, OpenPdfResponse, PdfDocumentInfo, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
+    ExternalMarkdownChange, EmbedPdfResult, OpenPdfResponse, PdfDocumentInfo, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
     PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument,
     RecoverySnapshot, SaveMarkdownResult, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
@@ -312,7 +312,7 @@ async fn embed_pdf_document(
     core: State<'_, Arc<AppCore>>,
     doc_id: String,
     data: PdfOverlayData,
-) -> Result<PdfDocumentInfo, String> {
+) -> Result<EmbedPdfResult, String> {
     run_blocking_core(core, "PDF embed document", move |core| {
         core.pdf()
             .embed_pdf_document(&doc_id, data)

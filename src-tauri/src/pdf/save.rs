@@ -1,0 +1,208 @@
+//! Writes the user's edits into a **PDF Document** and keeps everything else that is in it.
+
+use super::annotations::{read_annotations, write_annotations, StoredAnnotation};
+use super::bookmarks::{read_bookmarks, write_bookmarks};
+use super::content::{apply_image_placements_to_doc, apply_text_edits_to_doc};
+use super::form_fields::{read_form_fields, write_form_fields};
+use super::merge::{merge_edits, MergeBase, PlannedPages};
+use super::objects::SourceObjects;
+use super::page_tree::apply_page_plan;
+use super::pages::{build_pdf_from_page_specs, is_identity_page_specs, read_page_dimensions};
+use super::types::*;
+use super::worker::temp_atomic_pdf_path;
+use crate::core::CoreError;
+use crate::overlay::{PdfOverlayData, PdfSourceContent};
+use pdfium_render::prelude::*;
+use std::path::Path;
+
+const ENCRYPTED_MESSAGE: &str = "Saving edits into encrypted PDF Documents is not supported yet.";
+
+/// What JazzDocs can edit in a **PDF Document**, as it is on disk.
+struct StoredContent {
+    annotations: Vec<StoredAnnotation>,
+    bookmarks: Vec<PdfBookmarkItem>,
+    form_fields: Vec<PdfFormFieldInfo>,
+}
+
+impl StoredContent {
+    /// Follows the pages to where `specs` puts them, and forgets what was on deleted pages.
+    fn move_to_planned_pages(&mut self, specs: &[PdfPageSpec]) {
+        let planned = PlannedPages::new(specs);
+        self.annotations
+            .retain_mut(|stored| planned.move_annotation(&mut stored.annotation));
+        planned.move_form_fields(&mut self.form_fields);
+        planned.move_bookmarks(&mut self.bookmarks);
+    }
+}
+
+fn read_stored_content(doc: &PdfDocument<'_>, path: &Path, password: Option<&str>) -> StoredContent {
+    let objects = SourceObjects::new(path, password);
+    StoredContent {
+        annotations: read_annotations(doc, &objects),
+        bookmarks: read_bookmarks(doc),
+        form_fields: read_form_fields(doc, &objects),
+    }
+}
+
+pub(super) fn read_document_info(
+    doc_id: String,
+    path: &Path,
+    password: Option<&str>,
+    doc: &PdfDocument<'_>,
+) -> Result<PdfDocumentInfo, CoreError> {
+    let pages = read_page_dimensions(doc)?;
+    let content = read_stored_content(doc, path, password);
+    Ok(PdfDocumentInfo {
+        doc_id,
+        path: path.to_string_lossy().to_string(),
+        title: super::document_title(path),
+        page_count: pages.len(),
+        pages,
+        bookmarks: content.bookmarks,
+        annotations: content
+            .annotations
+            .into_iter()
+            .map(|stored| stored.annotation)
+            .collect(),
+        form_fields: content.form_fields,
+        overlay: None,
+    })
+}
+
+pub(super) fn write_embedded_document_to_temp_file(
+    source_path: &Path,
+    password: Option<&str>,
+    pdfium: &Pdfium,
+    data: &PdfOverlayData,
+    merge: Option<&MergeBase>,
+    tmp_path: &Path,
+) -> Result<(), CoreError> {
+    if password.is_some() {
+        return Err(CoreError::Pdf(ENCRYPTED_MESSAGE.to_string()));
+    }
+
+    let base_doc = pdfium.load_pdf_from_file(source_path, None).map_err(|e| {
+        CoreError::Pdf(format!(
+            "Failed to load PDF Document '{}' for embedding: {e}",
+            source_path.display()
+        ))
+    })?;
+    let mut stored = read_stored_content(&base_doc, source_path, None);
+    let merged = merge.map(|merge| {
+        let theirs = PdfSourceContent {
+            page_count: base_doc.pages().len() as usize,
+            annotations: stored
+                .annotations
+                .iter()
+                .map(|stored| stored.annotation.clone())
+                .collect(),
+            bookmarks: stored.bookmarks.clone(),
+            form_fields: stored.form_fields.clone(),
+        };
+        merge_edits(data.clone(), merge, &theirs)
+    });
+    let data = merged.as_ref().unwrap_or(data);
+    let mut doc = load_objects(source_path, &base_doc)?;
+    let mut has_changes = false;
+
+    let page_plan = data
+        .page_specs
+        .as_deref()
+        .filter(|specs| !is_identity_page_specs(specs, base_doc.pages().len() as usize));
+    if let Some(specs) = page_plan {
+        apply_page_plan(&mut doc, specs, copy_merged_pages(pdfium, &base_doc, specs)?)?;
+        stored.move_to_planned_pages(specs);
+        has_changes = true;
+    }
+
+    if !data.text_edits.is_empty() || !data.images.is_empty() {
+        let mut working = if page_plan.is_some() {
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes)?;
+            pdfium.load_pdf_from_byte_vec(bytes, None).map_err(save_error)?
+        } else {
+            base_doc
+        };
+        apply_text_edits_to_doc(&mut working, &data.text_edits)?;
+        apply_image_placements_to_doc(&mut working, &data.images)?;
+        doc = reload_objects(&working)?;
+        has_changes = true;
+    }
+
+    // Annotations go last: adding and deleting them moves the form fields in a page's list.
+    has_changes |= write_form_fields(&mut doc, &stored.form_fields, &data.form_fields);
+    has_changes |= write_bookmarks(&mut doc, &stored.bookmarks, &data.bookmarks)?;
+    has_changes |= write_annotations(&mut doc, &stored.annotations, &data.annotations);
+
+    if has_changes {
+        doc.save(tmp_path)?;
+    } else {
+        std::fs::copy(source_path, tmp_path)?;
+    }
+    Ok(())
+}
+
+fn save_error(err: impl std::fmt::Display) -> CoreError {
+    CoreError::Pdf(format!("Failed to save the PDF Document: {err}"))
+}
+
+/// Loads the objects behind `base_doc` for editing. PDFium repairs damage that lopdf does not,
+/// so what PDFium writes is the fallback.
+fn load_objects(path: &Path, base_doc: &PdfDocument<'_>) -> Result<lopdf::Document, CoreError> {
+    let page_count = base_doc.pages().len() as usize;
+    let doc = match lopdf::Document::load(path) {
+        Ok(doc) if doc.is_encrypted() || doc.page_iter().count() == page_count => doc,
+        _ => reload_objects(base_doc)?,
+    };
+    if doc.is_encrypted() {
+        return Err(CoreError::Pdf(ENCRYPTED_MESSAGE.to_string()));
+    }
+    Ok(doc)
+}
+
+fn reload_objects(doc: &PdfDocument<'_>) -> Result<lopdf::Document, CoreError> {
+    let bytes = doc.save_to_bytes().map_err(save_error)?;
+    lopdf::Document::load_mem(&bytes).map_err(save_error)
+}
+
+/// Copies the pages that `specs` takes from other **PDF Documents** into a document of their own.
+fn copy_merged_pages<'a>(
+    pdfium: &'a Pdfium,
+    base_doc: &PdfDocument<'a>,
+    specs: &[PdfPageSpec],
+) -> Result<Option<lopdf::Document>, CoreError> {
+    let merged: Vec<PdfPageSpec> = specs
+        .iter()
+        .filter(|spec| matches!(spec.source, PdfPageSource::External { .. }))
+        .map(|spec| PdfPageSpec {
+            source: spec.source.clone(),
+            rotation_delta: 0,
+        })
+        .collect();
+    if merged.is_empty() {
+        return Ok(None);
+    }
+    reload_objects(&build_pdf_from_page_specs(pdfium, base_doc, &merged)?).map(Some)
+}
+
+pub(super) fn save_embedded_copy(
+    source_path: &Path,
+    password: Option<&str>,
+    pdfium: &Pdfium,
+    output_path: &Path,
+    data: &PdfOverlayData,
+    merge: Option<&MergeBase>,
+) -> Result<(), CoreError> {
+    let tmp_path = temp_atomic_pdf_path(output_path);
+    if let Err(err) =
+        write_embedded_document_to_temp_file(source_path, password, pdfium, data, merge, &tmp_path)
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = crate::fs_util::rename_over(&tmp_path, output_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(CoreError::Io(err));
+    }
+    Ok(())
+}

@@ -119,10 +119,13 @@ export interface ExternalMarkdownChange {
 }
 
 export interface ExternalPdfChange {
+  docId: string;
   path: string;
-  sourceSha256: string;
-  savedSha256: string;
 }
+
+export type EmbedPdfResult =
+  | { status: "embedded"; document: PdfDocumentInfo }
+  | { status: "conflict" };
 
 export interface PdfOverlayData {
   overlayMode: boolean;
@@ -360,7 +363,7 @@ export interface JazzDocsIpc {
   embedPdfDocument(
     docId: string,
     data: PdfOverlayData,
-  ): Promise<PdfDocumentInfo>;
+  ): Promise<EmbedPdfResult>;
   keepPdfOverlay(
     docId: string,
     data: PdfOverlayData,
