@@ -25,124 +25,9 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(2);
 
-#[tauri::command]
-fn get_preferences(core: State<'_, Arc<AppCore>>) -> Result<AppPreferences, String> {
-    core.get_preferences().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn set_theme(core: State<'_, Arc<AppCore>>, theme: Theme) -> Result<AppPreferences, String> {
-    core.set_theme(theme).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn set_reopen_last_session(
-    core: State<'_, Arc<AppCore>>,
-    enabled: bool,
-) -> Result<AppPreferences, String> {
-    core.set_reopen_last_session(enabled)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn set_auto_save(
-    core: State<'_, Arc<AppCore>>,
-    enabled: bool,
-) -> Result<AppPreferences, String> {
-    core.set_auto_save(enabled).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn begin_recovery_session(
-    core: State<'_, Arc<AppCore>>,
-) -> Result<Option<RecoverySnapshot>, String> {
-    core.begin_recovery_session().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn save_recovery_snapshot(
-    window: tauri::Window,
-    core: State<'_, Arc<AppCore>>,
-    snapshot: RecoverySnapshot,
-) -> Result<(), String> {
-    core.save_recovery_snapshot_for_window(window.label(), snapshot)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn clear_recovery_cache(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
-    core.clear_recovery_cache().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn mark_clean_shutdown(
-    app: tauri::AppHandle,
-    window: tauri::Window,
-    core: State<'_, Arc<AppCore>>,
-) -> Result<(), String> {
-    if app.webview_windows().len() <= 1 {
-        core.mark_clean_shutdown().map_err(|e| e.to_string())
-    } else {
-        core.clear_recovery_snapshot_for_window(window.label())
-            .map_err(|e| e.to_string())
-    }
-}
-
-#[tauri::command]
-fn get_session(core: State<'_, Arc<AppCore>>) -> Result<SessionState, String> {
-    core.get_session().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn save_session(
-    core: State<'_, Arc<AppCore>>,
-    session: SessionState,
-) -> Result<SessionState, String> {
-    core.save_session(session).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn list_recent_documents(core: State<'_, Arc<AppCore>>) -> Result<Vec<RecentDocument>, String> {
-    core.list_recent_documents().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn create_markdown_document(core: State<'_, Arc<AppCore>>) -> MarkdownDocument {
-    core.create_markdown_document()
-}
-
-#[tauri::command]
-fn open_markdown_document(
-    core: State<'_, Arc<AppCore>>,
-    path: String,
-) -> Result<MarkdownDocument, String> {
-    core.open_markdown_document(&PathBuf::from(path))
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn save_markdown_document(
-    window: tauri::Window,
-    core: State<'_, Arc<AppCore>>,
-    path: String,
-    content: String,
-    expected_content: Option<String>,
-) -> Result<SaveMarkdownResult, String> {
-    core.save_markdown_document_in_window(
-        &TauriWindowAdapter(window.app_handle()),
-        window.label(),
-        &PathBuf::from(path),
-        &content,
-        expected_content.as_deref(),
-    )
-    .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn unwatch_markdown_document(core: State<'_, Arc<AppCore>>, path: String) {
-    core.unwatch_markdown_document(&PathBuf::from(path));
-}
-
+/// Runs a command that reads or writes files, so that a slow disk never blocks the UI thread.
+/// Commands may overlap. Where the order matters, `src/lib/orderedWrites.ts` sends the next one
+/// only after the previous one has finished.
 async fn run_blocking_core<T, F>(
     core: State<'_, Arc<AppCore>>,
     task_name: &'static str,
@@ -156,6 +41,163 @@ where
     tauri::async_runtime::spawn_blocking(move || f(core))
         .await
         .map_err(|e| format!("{task_name} task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn get_preferences(core: State<'_, Arc<AppCore>>) -> Result<AppPreferences, String> {
+    run_blocking_core(core, "Read preferences", move |core| {
+        core.get_preferences().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_theme(core: State<'_, Arc<AppCore>>, theme: Theme) -> Result<AppPreferences, String> {
+    run_blocking_core(core, "Save Theme", move |core| {
+        core.set_theme(theme).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_reopen_last_session(
+    core: State<'_, Arc<AppCore>>,
+    enabled: bool,
+) -> Result<AppPreferences, String> {
+    run_blocking_core(core, "Save preferences", move |core| {
+        core.set_reopen_last_session(enabled)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_auto_save(
+    core: State<'_, Arc<AppCore>>,
+    enabled: bool,
+) -> Result<AppPreferences, String> {
+    run_blocking_core(core, "Save preferences", move |core| {
+        core.set_auto_save(enabled).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn begin_recovery_session(
+    core: State<'_, Arc<AppCore>>,
+) -> Result<Option<RecoverySnapshot>, String> {
+    run_blocking_core(core, "Read Recovery Cache", move |core| {
+        core.begin_recovery_session().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_recovery_snapshot(
+    window: tauri::Window,
+    core: State<'_, Arc<AppCore>>,
+    snapshot: RecoverySnapshot,
+) -> Result<(), String> {
+    run_blocking_core(core, "Save Recovery Cache", move |core| {
+        core.save_recovery_snapshot_for_window(window.label(), snapshot)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clear_recovery_cache(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
+    run_blocking_core(core, "Clear Recovery Cache", move |core| {
+        core.clear_recovery_cache().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn mark_clean_shutdown(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    core: State<'_, Arc<AppCore>>,
+) -> Result<(), String> {
+    run_blocking_core(core, "Clean shutdown", move |core| {
+        if app.webview_windows().len() <= 1 {
+            core.mark_clean_shutdown().map_err(|e| e.to_string())
+        } else {
+            core.clear_recovery_snapshot_for_window(window.label())
+                .map_err(|e| e.to_string())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_session(core: State<'_, Arc<AppCore>>) -> Result<SessionState, String> {
+    run_blocking_core(core, "Read Session", move |core| {
+        core.get_session().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_session(
+    core: State<'_, Arc<AppCore>>,
+    session: SessionState,
+) -> Result<SessionState, String> {
+    run_blocking_core(core, "Save Session", move |core| {
+        core.save_session(session).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_recent_documents(core: State<'_, Arc<AppCore>>) -> Result<Vec<RecentDocument>, String> {
+    run_blocking_core(core, "Read recent Documents", move |core| {
+        core.list_recent_documents().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+fn create_markdown_document(core: State<'_, Arc<AppCore>>) -> MarkdownDocument {
+    core.create_markdown_document()
+}
+
+#[tauri::command]
+async fn open_markdown_document(
+    core: State<'_, Arc<AppCore>>,
+    path: String,
+) -> Result<MarkdownDocument, String> {
+    run_blocking_core(core, "Open Markdown Document", move |core| {
+        core.open_markdown_document(&PathBuf::from(path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_markdown_document(
+    window: tauri::Window,
+    core: State<'_, Arc<AppCore>>,
+    path: String,
+    content: String,
+    expected_content: Option<String>,
+) -> Result<SaveMarkdownResult, String> {
+    run_blocking_core(core, "Save Markdown Document", move |core| {
+        core.save_markdown_document_in_window(
+            &TauriWindowAdapter(window.app_handle()),
+            window.label(),
+            &PathBuf::from(path),
+            &content,
+            expected_content.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+fn unwatch_markdown_document(core: State<'_, Arc<AppCore>>, path: String) {
+    core.unwatch_markdown_document(&PathBuf::from(path));
 }
 
 #[tauri::command]
@@ -484,21 +526,27 @@ impl InstanceWindowAdapter for TauriWindowAdapter<'_> {
 }
 
 #[tauri::command]
-fn reveal_in_explorer(core: State<'_, Arc<AppCore>>, path: String) -> Result<(), String> {
-    core.reveal_in_explorer(&PathBuf::from(path))
-        .map_err(|e| e.to_string())
+async fn reveal_in_explorer(core: State<'_, Arc<AppCore>>, path: String) -> Result<(), String> {
+    run_blocking_core(core, "Reveal in Explorer", move |core| {
+        core.reveal_in_explorer(&PathBuf::from(path))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn list_markdown_templates(
+async fn list_markdown_templates(
     core: State<'_, Arc<AppCore>>,
 ) -> Result<MarkdownTemplateCatalog, String> {
-    core.list_markdown_templates().map_err(|e| e.to_string())
+    run_blocking_core(core, "List templates", move |core| {
+        core.list_markdown_templates().map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn create_markdown_from_template(
+async fn create_markdown_from_template(
     window: tauri::Window,
     core: State<'_, Arc<AppCore>>,
     template_id: String,
@@ -507,26 +555,35 @@ fn create_markdown_from_template(
     date: Option<String>,
     allow_overwrite: bool,
 ) -> Result<CreateFromTemplateResult, String> {
-    core.create_markdown_from_template_in_window(
-        &TauriWindowAdapter(window.app_handle()),
-        window.label(),
-        &template_id,
-        &PathBuf::from(target_path),
-        title.as_deref(),
-        date.as_deref(),
-        allow_overwrite,
-    )
-    .map_err(|e| e.to_string())
+    run_blocking_core(core, "Create from template", move |core| {
+        core.create_markdown_from_template_in_window(
+            &TauriWindowAdapter(window.app_handle()),
+            window.label(),
+            &template_id,
+            &PathBuf::from(target_path),
+            title.as_deref(),
+            date.as_deref(),
+            allow_overwrite,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn open_custom_templates_dir(core: State<'_, Arc<AppCore>>) -> Result<String, String> {
-    core.open_custom_templates_dir().map_err(|e| e.to_string())
+async fn open_custom_templates_dir(core: State<'_, Arc<AppCore>>) -> Result<String, String> {
+    run_blocking_core(core, "Open templates folder", move |core| {
+        core.open_custom_templates_dir().map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn open_external_url(core: State<'_, Arc<AppCore>>, url: String) -> Result<(), String> {
-    core.open_external_url(&url).map_err(|e| e.to_string())
+async fn open_external_url(core: State<'_, Arc<AppCore>>, url: String) -> Result<(), String> {
+    run_blocking_core(core, "Open link", move |core| {
+        core.open_external_url(&url).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]

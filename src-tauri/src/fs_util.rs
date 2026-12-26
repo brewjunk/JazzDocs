@@ -1,3 +1,4 @@
+use serde::de::DeserializeOwned;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -94,6 +95,24 @@ fn write_new_file(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
 /// Reads text, waiting out a short lock by another program.
 pub fn read_to_string(path: &Path) -> io::Result<String> {
     retry_while_locked(|| fs::read_to_string(path))
+}
+
+/// Deletes the file if there is one, waiting out a short lock by another program.
+pub fn remove_if_exists(path: &Path) -> io::Result<()> {
+    match retry_while_locked(|| fs::remove_file(path)) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Reads a JSON support file. A missing or damaged file gives `None`. An error means that the
+/// file may well be fine but cannot be read right now, so it must not be replaced or deleted.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match retry_while_locked(|| fs::read(path)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// Repeats `attempt` while another program has the file open for a moment.

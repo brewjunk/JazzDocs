@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import AboutModal from "./components/AboutModal.svelte";
   import FloatingZoomSlider from "./components/FloatingZoomSlider.svelte";
   import HelpModal from "./components/HelpModal.svelte";
@@ -27,6 +27,7 @@
   } from "./lib/markdownTabState";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
   import { floatingPop, modalBackdrop, modalPop } from "./lib/motion";
+  import { withOrderedWrites } from "./lib/orderedWrites";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
   import {
     defaultCopyMarkdownFileName,
@@ -36,6 +37,7 @@
     type CloseTarget,
   } from "./lib/unsavedCloseGuard";
   import type {
+    AppPreferences,
     ExternalMarkdownChange,
     ExternalPdfChange,
     JazzDocsIpc,
@@ -78,7 +80,9 @@
     ipc: JazzDocsIpc;
   }
 
-  let { ipc }: Props = $props();
+  let props: Props = $props();
+  // The adapter never changes while the app is running.
+  const ipc = withOrderedWrites(untrack(() => props.ipc));
 
   const APP_VERSION = "0.1.3";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
@@ -90,6 +94,7 @@
   let startupReady = $state(false);
   let autoSaveRevision = $state(0);
   let closingCleanly = false;
+  let isReadyToClose = false;
   const autoSaveInFlight = new Map<string, Promise<void>>();
   let unsavedCloseTarget = $state<CloseTarget | null>(null);
   let unsavedCloseBusy = $state(false);
@@ -452,7 +457,11 @@
   }
 
   async function refreshRecent() {
-    recentDocuments = await ipc.listRecentDocuments();
+    try {
+      recentDocuments = await ipc.listRecentDocuments();
+    } catch {
+      // The recent list must not make opening, saving or starting fail.
+    }
   }
 
   function persistSession() {
@@ -462,14 +471,20 @@
     if (ipc.isSecondaryWindow() && openPaths.length === 0) return;
     const current = openTabs.find((t) => t.id === activeTabId) ?? null;
     const activePath = current ? tabPath(current) : null;
-    void ipc.saveSession({ openPaths, activePath });
+    ipc.saveSession({ openPaths, activePath }).catch(() => {
+      // Saved again with the next change.
+    });
   }
 
   async function handleToggleTheme() {
     openMenu = null;
     const next: Theme = theme === "light" ? "dark" : "light";
-    const prefs = await ipc.setTheme(next);
-    applyTheme(prefs.theme);
+    try {
+      const prefs = await ipc.setTheme(next);
+      applyTheme(prefs.theme);
+    } catch (err) {
+      errorMessage = formatError(err);
+    }
   }
 
   async function handleToggleReopenLastSession() {
@@ -1104,7 +1119,7 @@
     persistSession();
   }
 
-  function performWindowClose() {
+  async function performWindowClose() {
     if (closingCleanly) return;
     closingCleanly = true;
     unsavedCloseTarget = null;
@@ -1119,16 +1134,22 @@
         }
       }
     }
-    void ipc.markCleanShutdown().finally(() => {
-      void ipc.closeWindow();
-    });
+    await Promise.all(markdownSaves.values());
+    await ipc.writesFinished();
+    try {
+      await ipc.markCleanShutdown();
+    } catch {
+      // The unsaved changes are offered again on the next start, which loses nothing.
+    }
+    isReadyToClose = true;
+    void ipc.closeWindow();
   }
 
   function executeImmediateClose(target: CloseTarget) {
     if (target.kind === "tab") {
       closeTabImmediately(target.tabId);
     } else {
-      performWindowClose();
+      void performWindowClose();
     }
   }
 
@@ -1175,9 +1196,15 @@
     }
   }
 
+  async function savesInProgress(target: CloseTarget): Promise<void> {
+    const saves =
+      target.kind === "window" ? [...markdownSaves.values()] : [markdownSaves.get(target.tabId)];
+    await Promise.all(saves);
+  }
+
   async function requestClose(target: CloseTarget) {
     openMenu = null;
-    if (unsavedCloseBusy) return;
+    if (unsavedCloseBusy || closingCleanly) return;
 
     if (
       activePdfTab &&
@@ -1186,6 +1213,9 @@
     ) {
       await pdfViewerRef?.commitPendingEdits();
     }
+
+    // A Document that is being saved right now needs no question.
+    await savesInProgress(target);
 
     const initial = evaluateCloseRequest(
       buildCloseCandidates(),
@@ -1483,7 +1513,9 @@
     const snapshot = buildRecoverySnapshot();
     const timer = window.setTimeout(() => {
       if (closingCleanly) return;
-      void ipc.saveRecoverySnapshot(snapshot);
+      ipc.saveRecoverySnapshot(snapshot).catch(() => {
+        // Saved again with the next change.
+      });
     }, 150);
     return () => {
       window.clearTimeout(timer);
@@ -1831,6 +1863,21 @@
     }
   }
 
+  const DEFAULT_PREFERENCES: AppPreferences = {
+    theme: "light",
+    reopenLastSession: false,
+    autoSave: false,
+  };
+
+  /** Lets each startup read fail on its own, so that one bad file never stops the others. */
+  async function orDefault<T>(read: Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await read;
+    } catch {
+      return fallback;
+    }
+  }
+
   onMount(() => {
     let unlistenDrop: (() => void) | null = null;
     let unlistenOpenDocuments: (() => void) | null = null;
@@ -1857,7 +1904,7 @@
 
     void ipc
       .onWindowCloseRequested(() => {
-        if (closingCleanly) return true;
+        if (isReadyToClose) return true;
         void requestClose({ kind: "window" });
         return false;
       })
@@ -1923,14 +1970,14 @@
         if (disposed) return;
 
         const [prefs, recent, recoverySnapshot, launchPaths] = await Promise.all([
-          ipc.getPreferences(),
-          ipc.listRecentDocuments(),
+          orDefault(ipc.getPreferences(), DEFAULT_PREFERENCES),
+          orDefault(ipc.listRecentDocuments(), []),
           ipc.isSecondaryWindow()
             ? Promise.resolve(null)
-            : ipc.beginRecoverySession(),
+            : orDefault(ipc.beginRecoverySession(), null),
           ipc.isSecondaryWindow()
             ? Promise.resolve([])
-            : ipc.takeLaunchPaths(),
+            : orDefault(ipc.takeLaunchPaths(), []),
         ]);
       if (disposed) return;
       applyTheme(prefs.theme);
@@ -2007,7 +2054,10 @@
           await refreshRecent();
         }
       } else if (prefs.reopenLastSession && !ipc.isSecondaryWindow()) {
-        const session = await ipc.getSession();
+        const session = await orDefault(ipc.getSession(), {
+          openPaths: [],
+          activePath: null,
+        });
         if (disposed) return;
         let activeRestoredId: string | null = null;
         for (const path of session.openPaths) {
