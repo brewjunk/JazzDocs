@@ -115,11 +115,11 @@ fn tauri_conf_enforces_strict_csp_without_remote_scripts_or_fonts() {
         );
     }
 
-    // img-src must support bundled assets, Tauri asset protocol, data: PNG/SVG, blob:, and https:
+    // img-src must support bundled assets, the local image protocol, data: PNG/SVG, blob:, and https:
     let img_src = directives
         .get("img-src")
         .expect("CSP must declare img-src");
-    for required in ["'self'", "asset:", "http://asset.localhost", "data:"] {
+    for required in ["'self'", "localimage:", "http://localimage.localhost", "data:"] {
         assert!(
             img_src.iter().any(|s| s == required),
             "img-src must include {required}"
@@ -141,6 +141,16 @@ fn tauri_conf_enforces_strict_csp_without_remote_scripts_or_fonts() {
         directives.get("form-action").map(Vec::as_slice),
         Some(&["'self'".to_string()][..]),
         "form-action must be 'self'"
+    );
+}
+
+#[test]
+fn tauri_conf_keeps_the_asset_protocol_disabled() {
+    let conf = load_tauri_conf();
+    assert_eq!(
+        conf.pointer("/app/security/assetProtocol"),
+        None,
+        "the asset protocol opens any path before checking its scope; use the localimage protocol"
     );
 }
 
