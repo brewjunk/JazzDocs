@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { stripSlide } from "../lib/motion";
   import {
     HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
     HIGHLIGHT_PALETTE,
@@ -187,6 +188,7 @@
 {/snippet}
 
 <div
+  transition:stripSlide
   data-testid="pdf-annotation-strip"
   role="toolbar"
   tabindex="-1"

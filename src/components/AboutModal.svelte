@@ -1,5 +1,6 @@
 <script lang="ts">
   import jazzIcon from "../assets/jazz.png";
+  import { modalBackdrop, modalPop } from "../lib/motion";
 
   interface Props {
     version: string;
@@ -14,6 +15,7 @@
 </script>
 
 <div
+  transition:modalBackdrop
   role="presentation"
   class="absolute inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
   onclick={(e) => {
@@ -21,6 +23,7 @@
   }}
 >
   <div
+    transition:modalPop
     role="dialog"
     aria-modal="true"
     aria-label="About JazzDocs"

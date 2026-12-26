@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { floatingPop } from "../lib/motion";
+
   interface Props {
     zoom: number;
     min: number;
@@ -12,6 +14,7 @@
 </script>
 
 <div
+  transition:floatingPop={{ y: 6 }}
   data-testid="floating-zoom-slider"
   role="region"
   aria-label="Zoom controls"

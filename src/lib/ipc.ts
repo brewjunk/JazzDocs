@@ -388,5 +388,8 @@ export interface JazzDocsIpc {
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
   setFullscreen(fullscreen: boolean): Promise<void>;
+  onWindowCloseRequested(
+    handler: () => Promise<boolean> | boolean,
+  ): Promise<() => void>;
   closeWindow(): Promise<void>;
 }

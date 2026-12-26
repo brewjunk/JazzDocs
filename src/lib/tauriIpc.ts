@@ -331,6 +331,17 @@ export function createTauriIpc(): JazzDocsIpc {
     async setFullscreen(fullscreen: boolean) {
       await getCurrentWindow().setFullscreen(fullscreen);
     },
+    async onWindowCloseRequested(handler: () => Promise<boolean> | boolean) {
+      const unlisten = await getCurrentWindow().onCloseRequested(
+        async (event) => {
+          const allowClose = await handler();
+          if (!allowClose) {
+            event.preventDefault();
+          }
+        },
+      );
+      return unlisten;
+    },
     async closeWindow() {
       await getCurrentWindow().close();
     },

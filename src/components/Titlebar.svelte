@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { DocumentKind, Theme } from "../lib/ipc";
+  import { menuPop } from "../lib/motion";
   import jazzIcon from "../assets/jazz.png";
   import jazzPdfIcon from "../assets/jazz-pdf.png";
   import jazzMdIcon from "../assets/jazz-md.png";
@@ -216,6 +217,7 @@
       </button>
       {#if openMenu === "file"}
         <div
+          transition:menuPop
           role="menu"
           class="absolute left-0 top-full mt-1 w-56 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
@@ -391,6 +393,7 @@
       </button>
       {#if openMenu === "edit"}
         <div
+          transition:menuPop
           role="menu"
           class="absolute left-0 top-full mt-1 w-52 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
@@ -456,6 +459,7 @@
       </button>
       {#if openMenu === "view"}
         <div
+          transition:menuPop
           role="menu"
           class="absolute left-0 top-full mt-1 w-56 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
@@ -634,6 +638,7 @@
       </button>
       {#if openMenu === "help"}
         <div
+          transition:menuPop
           role="menu"
           class="absolute left-0 top-full mt-1 w-56 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
@@ -684,6 +689,7 @@
       </button>
       {#if openMenu === "share"}
         <div
+          transition:menuPop
           role="menu"
           class="absolute left-0 top-full mt-1 w-52 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >

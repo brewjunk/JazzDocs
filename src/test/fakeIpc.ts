@@ -168,6 +168,7 @@ export interface FakeIpcController {
   setNextOpenImagePath(path: string | null): void;
   setNextSavePath(path: string | null): void;
   setNextSavePdfPath(path: string | null): void;
+  triggerWindowCloseRequest(): Promise<boolean>;
   windowActions: Array<"minimize" | "toggleMaximize" | "close">;
   fullscreenStates: boolean[];
 }
@@ -251,6 +252,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const openDocumentHandlers: Array<(paths: string[]) => void> = [];
   const externalChangeHandlers: Array<(change: ExternalMarkdownChange) => void> = [];
   const externalPdfChangeHandlers: Array<(change: ExternalPdfChange) => void> = [];
+  const windowCloseRequestHandlers: Array<() => Promise<boolean> | boolean> = [];
   const themeChanges: Theme[] = [];
   const reopenLastSessionChanges: boolean[] = [];
   const autoSaveChanges: boolean[] = [];
@@ -490,6 +492,16 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     setNextSavePdfPath(path: string | null) {
       nextSavePdfPath = path;
+    },
+    async triggerWindowCloseRequest(): Promise<boolean> {
+      for (const handler of windowCloseRequestHandlers) {
+        const allow = await handler();
+        if (!allow) {
+          return false;
+        }
+      }
+      windowActions.push("close");
+      return true;
     },
   };
 
@@ -1214,6 +1226,15 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async setFullscreen(fullscreen: boolean): Promise<void> {
       fullscreenStates.push(fullscreen);
+    },
+    async onWindowCloseRequested(
+      handler: () => Promise<boolean> | boolean,
+    ): Promise<() => void> {
+      windowCloseRequestHandlers.push(handler);
+      return () => {
+        const idx = windowCloseRequestHandlers.indexOf(handler);
+        if (idx >= 0) windowCloseRequestHandlers.splice(idx, 1);
+      };
     },
     async closeWindow(): Promise<void> {
       windowActions.push("close");

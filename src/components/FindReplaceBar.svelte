@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { floatingPop } from "../lib/motion";
 
   interface Props {
     mode: "find" | "replace";
@@ -80,6 +81,7 @@
 </script>
 
 <div
+  transition:floatingPop
   role="region"
   aria-label="Find and Replace"
   class="absolute right-4 top-3 z-20 flex w-80 flex-col gap-1.5 rounded-lg border border-zinc-200 bg-white/95 p-2 shadow-lg backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/95"

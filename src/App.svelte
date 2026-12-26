@@ -14,10 +14,19 @@
     type TemplateCollisionState,
   } from "./components/TemplatePickerModal.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
+  import UnsavedChangesModal from "./components/UnsavedChangesModal.svelte";
   import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
+  import { floatingPop, modalBackdrop, modalPop } from "./lib/motion";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
+  import {
+    defaultCopyMarkdownFileName,
+    evaluateCloseRequest,
+    selectTargetTabs,
+    type CloseCandidateTab,
+    type CloseTarget,
+  } from "./lib/unsavedCloseGuard";
   import type {
     ExternalMarkdownChange,
     ExternalPdfChange,
@@ -67,7 +76,7 @@
 
   let { ipc }: Props = $props();
 
-  const APP_VERSION = "0.1.1";
+  const APP_VERSION = "0.1.2";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
   let nextTabSeq = 1;
@@ -77,7 +86,9 @@
   let startupReady = $state(false);
   let autoSaveRevision = $state(0);
   let closingCleanly = false;
-  const autoSaveInFlight = new Set<string>();
+  const autoSaveInFlight = new Map<string, Promise<void>>();
+  let unsavedCloseTarget = $state<CloseTarget | null>(null);
+  let unsavedCloseBusy = $state(false);
   let recentDocuments = $state<RecentDocument[]>([]);
   let openTabs = $state<OpenDocumentTab[]>([]);
   let activeTabId = $state<string | null>(null);
@@ -283,15 +294,22 @@
     return tab;
   });
 
+  function isTabDirty(tab: OpenDocumentTab): boolean {
+    if (tab.kind === "markdown") {
+      return tab.content !== tab.diskContent;
+    }
+    return (
+      tab.session.isDirty ||
+      (tab.session.locked && tab.session.deferredRecoveryOverlay !== null)
+    );
+  }
+
   const titlebarTabs = $derived<TitlebarTab[]>(
     openTabs.map((t) => ({
       id: t.id,
       title: tabTitle(t),
       kind: t.kind,
-      isDirty:
-        t.kind === "markdown"
-          ? t.content !== t.diskContent
-          : t.session.isDirty,
+      isDirty: isTabDirty(t),
     })),
   );
 
@@ -795,7 +813,7 @@
       pdfEditChoiceByTab[openedCopyTab.id] = "copy";
     }
     if (openedCopyTab && openedCopyTab.id !== originalTabId) {
-      handleCloseTab(originalTabId);
+      closeTabImmediately(originalTabId);
     } else {
       pdfEditChoiceByTab[originalTabId] = "copy";
     }
@@ -1027,12 +1045,18 @@
     persistSession();
   }
 
-  function handleCloseTab(id: string) {
+  function closeTabImmediately(id: string) {
     openMenu = null;
     const idx = openTabs.findIndex((t) => t.id === id);
     if (idx < 0) return;
     const [closed] = openTabs.splice(idx, 1);
     delete pdfEditChoiceByTab[id];
+    if (
+      unsavedCloseTarget?.kind === "tab" &&
+      unsavedCloseTarget.tabId === id
+    ) {
+      unsavedCloseTarget = null;
+    }
     if (closed.kind === "markdown") {
       unwatchIfUnused(closed.path);
     } else {
@@ -1050,6 +1074,234 @@
       findBarMode = "closed";
     }
     persistSession();
+  }
+
+  function performWindowClose() {
+    if (closingCleanly) return;
+    closingCleanly = true;
+    unsavedCloseTarget = null;
+    persistSession();
+    for (const tab of openTabs) {
+      if (tab.kind === "markdown" && tab.path) {
+        void ipc.unwatchMarkdownDocument(tab.path);
+      } else if (tab.kind === "pdf") {
+        tab.session.dispose();
+        if (tab.session.docId) {
+          void ipc.closePdfDocument(tab.session.docId);
+        }
+      }
+    }
+    void ipc.markCleanShutdown().finally(() => {
+      void ipc.closeWindow();
+    });
+  }
+
+  function executeImmediateClose(target: CloseTarget) {
+    if (target.kind === "tab") {
+      closeTabImmediately(target.tabId);
+    } else {
+      performWindowClose();
+    }
+  }
+
+  function buildCloseCandidates(): CloseCandidateTab[] {
+    return openTabs.map((tab) => ({
+      id: tab.id,
+      kind: tab.kind,
+      title: tabTitle(tab),
+      path: tabPath(tab),
+      isDirty: isTabDirty(tab),
+      canAutoSave:
+        tab.kind === "markdown"
+          ? canAutoSaveMarkdown(tab)
+          : canAutoSavePdf(tab),
+    }));
+  }
+
+  const unsavedCloseTabs = $derived.by<CloseCandidateTab[]>(() => {
+    if (!unsavedCloseTarget) return [];
+    return selectTargetTabs(buildCloseCandidates(), unsavedCloseTarget).filter(
+      (t) => t.isDirty,
+    );
+  });
+
+  function getDirtyTargetTabs(target: CloseTarget): OpenDocumentTab[] {
+    if (target.kind === "tab") {
+      const found = openTabs.find((t) => t.id === target.tabId);
+      return found && isTabDirty(found) ? [found] : [];
+    }
+    return openTabs.filter((t) => isTabDirty(t));
+  }
+
+  async function flushAutoSaveForTab(tabId: string): Promise<void> {
+    const inFlight = autoSaveInFlight.get(tabId);
+    if (inFlight) {
+      await inFlight;
+    }
+    const tab = openTabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    if (tab.kind === "markdown" && canAutoSaveMarkdown(tab) && tab.path) {
+      await saveMarkdownTab(tab, tab.path);
+    } else if (tab.kind === "pdf" && canAutoSavePdf(tab)) {
+      await tab.session.saveToOverlay();
+    }
+  }
+
+  async function requestClose(target: CloseTarget) {
+    openMenu = null;
+    if (unsavedCloseBusy) return;
+
+    if (
+      activePdfTab &&
+      !activePdfTab.session.locked &&
+      (target.kind === "window" || target.tabId === activePdfTab.id)
+    ) {
+      await pdfViewerRef?.commitPendingEdits();
+    }
+
+    const initial = evaluateCloseRequest(
+      buildCloseCandidates(),
+      target,
+      autoSave,
+    );
+    for (const tabId of initial.tabsToAutoSave) {
+      await flushAutoSaveForTab(tabId);
+    }
+
+    const remaining = evaluateCloseRequest(
+      buildCloseCandidates(),
+      target,
+      false,
+    );
+    if (remaining.tabsRequiringPrompt.length === 0) {
+      unsavedCloseTarget = null;
+      executeImmediateClose(target);
+      return;
+    }
+
+    unsavedCloseTarget = target;
+  }
+
+  function handleCloseTab(id: string) {
+    void requestClose({ kind: "tab", tabId: id });
+  }
+
+  function handleCancelUnsavedClose() {
+    if (unsavedCloseBusy) return;
+    unsavedCloseTarget = null;
+  }
+
+  function handleUnsavedIgnoreChanges() {
+    const target = unsavedCloseTarget;
+    if (!target || unsavedCloseBusy) return;
+    unsavedCloseTarget = null;
+    executeImmediateClose(target);
+  }
+
+  async function handleUnsavedSaveNow() {
+    const target = unsavedCloseTarget;
+    if (!target || unsavedCloseBusy) return;
+    const tabsToSave = getDirtyTargetTabs(target);
+    unsavedCloseBusy = true;
+    try {
+      for (const tab of tabsToSave) {
+        if (!openTabs.some((t) => t.id === tab.id)) continue;
+        if (tab.kind === "markdown") {
+          let targetPath = tab.path;
+          if (!targetPath) {
+            targetPath = await ipc.pickSaveMarkdownPath(tab.title);
+            if (!targetPath) {
+              unsavedCloseTarget = null;
+              return;
+            }
+          }
+          await saveMarkdownTab(tab, targetPath);
+          if (isTabDirty(tab)) {
+            unsavedCloseTarget = null;
+            return;
+          }
+        } else {
+          if (tab.session.locked || !tab.session.docId) {
+            errorMessage = `Unlock ${tab.session.title} before saving, or choose Ignore Changes.`;
+            unsavedCloseTarget = null;
+            return;
+          }
+          if (activePdfTab?.id === tab.id) {
+            await pdfViewerRef?.commitPendingEdits();
+          }
+          await tab.session.save();
+          if (isTabDirty(tab)) {
+            unsavedCloseTarget = null;
+            return;
+          }
+        }
+      }
+      unsavedCloseTarget = null;
+      executeImmediateClose(target);
+    } finally {
+      unsavedCloseBusy = false;
+    }
+  }
+
+  async function handleUnsavedSaveCopy() {
+    const target = unsavedCloseTarget;
+    if (!target || unsavedCloseBusy) return;
+    const tabsToCopy = getDirtyTargetTabs(target);
+    unsavedCloseBusy = true;
+    try {
+      for (const tab of tabsToCopy) {
+        if (!openTabs.some((t) => t.id === tab.id)) continue;
+        if (tab.kind === "markdown") {
+          const defaultName = defaultCopyMarkdownFileName(
+            tab.title,
+            tab.path !== null,
+          );
+          const copyPath = await ipc.pickSaveMarkdownPath(defaultName);
+          if (!copyPath) {
+            unsavedCloseTarget = null;
+            return;
+          }
+          if (tab.path !== null && pathsEqual(tab.path, copyPath)) {
+            errorMessage =
+              "Choose a different path for Save a Copy, or use Save Now to update the original Document.";
+            unsavedCloseTarget = null;
+            return;
+          }
+          try {
+            errorMessage = null;
+            const savedCopy = await ipc.saveMarkdownDocument(
+              copyPath,
+              tab.content,
+            );
+            unwatchIfUnused(savedCopy.path);
+            await refreshRecent();
+          } catch (err) {
+            errorMessage = formatError(err);
+            unsavedCloseTarget = null;
+            return;
+          }
+        } else {
+          if (tab.session.locked || !tab.session.docId) {
+            errorMessage = `Unlock ${tab.session.title} before saving a copy, or choose Ignore Changes.`;
+            unsavedCloseTarget = null;
+            return;
+          }
+          if (activePdfTab?.id === tab.id) {
+            await pdfViewerRef?.commitPendingEdits();
+          }
+          const copyPath = await tab.session.saveCopy();
+          if (!copyPath) {
+            unsavedCloseTarget = null;
+            return;
+          }
+          await refreshRecent();
+        }
+      }
+      unsavedCloseTarget = null;
+      executeImmediateClose(target);
+    } finally {
+      unsavedCloseBusy = false;
+    }
   }
 
   function handleExternalChange(change: ExternalMarkdownChange) {
@@ -1089,21 +1341,7 @@
   }
 
   function handleCloseWindow() {
-    closingCleanly = true;
-    persistSession();
-    for (const tab of openTabs) {
-      if (tab.kind === "markdown" && tab.path) {
-        void ipc.unwatchMarkdownDocument(tab.path);
-      } else if (tab.kind === "pdf") {
-        tab.session.dispose();
-        if (tab.session.docId) {
-          void ipc.closePdfDocument(tab.session.docId);
-        }
-      }
-    }
-    void ipc.markCleanShutdown().finally(() => {
-      void ipc.closeWindow();
-    });
+    void requestClose({ kind: "window" });
   }
 
   function buildRecoverySnapshot(): RecoverySnapshot {
@@ -1189,7 +1427,7 @@
   async function discardRecoveredTab(tab: OpenDocumentTab) {
     if (tab.kind === "markdown") {
       if (tab.path === null) {
-        handleCloseTab(tab.id);
+        closeTabImmediately(tab.id);
       } else {
         tab.content = tab.diskContent;
         tab.recovered = false;
@@ -1250,21 +1488,21 @@
         if (!canAutoSaveMarkdown(tab) || !tab.path || autoSaveInFlight.has(tab.id)) {
           continue;
         }
-        autoSaveInFlight.add(tab.id);
-        void saveMarkdownTab(tab, tab.path).finally(() => {
+        const promise = saveMarkdownTab(tab, tab.path).finally(() => {
           autoSaveInFlight.delete(tab.id);
           autoSaveRevision += 1;
         });
+        autoSaveInFlight.set(tab.id, promise);
       }
       for (const tab of dirtyPdfTabs) {
         if (!canAutoSavePdf(tab) || autoSaveInFlight.has(tab.id)) {
           continue;
         }
-        autoSaveInFlight.add(tab.id);
-        void tab.session.saveToOverlay().finally(() => {
+        const promise = tab.session.saveToOverlay().finally(() => {
           autoSaveInFlight.delete(tab.id);
           autoSaveRevision += 1;
         });
+        autoSaveInFlight.set(tab.id, promise);
       }
     }, 450);
 
@@ -1444,6 +1682,12 @@
       return;
     }
     if (event.key === "Escape") {
+      if (unsavedCloseTarget !== null) {
+        if (!unsavedCloseBusy) {
+          unsavedCloseTarget = null;
+        }
+        return;
+      }
       if (shareDialog) {
         shareDialog = null;
         return;
@@ -1566,6 +1810,7 @@
     let unlistenOpenDocuments: (() => void) | null = null;
     let unlistenExternal: (() => void) | null = null;
     let unlistenExternalPdf: (() => void) | null = null;
+    let unlistenWindowClose: (() => void) | null = null;
     let disposed = false;
 
     let openQueue: Promise<void> = Promise.resolve();
@@ -1583,6 +1828,20 @@
         }
       });
     }
+
+    void ipc
+      .onWindowCloseRequested(() => {
+        if (closingCleanly) return true;
+        void requestClose({ kind: "window" });
+        return false;
+      })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenWindowClose = unlisten;
+        }
+      });
 
     void ipc
       .onFileDrop((paths) => {
@@ -1773,6 +2032,7 @@
       unlistenOpenDocuments?.();
       unlistenExternal?.();
       unlistenExternalPdf?.();
+      unlistenWindowClose?.();
     };
   });
 </script>
@@ -2227,6 +2487,7 @@
 
   {#if pdfFirstTimeTipOpen}
     <div
+      transition:floatingPop={{ y: 6 }}
       data-testid="pdf-first-time-tip"
       role="status"
       aria-live="polite"
@@ -2247,6 +2508,7 @@
 
   {#if shareDialog}
     <div
+      transition:modalBackdrop
       role="presentation"
       class="absolute inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
       onclick={(e) => {
@@ -2254,6 +2516,7 @@
       }}
     >
       <div
+        transition:modalPop
         role="dialog"
         aria-modal="true"
         aria-label={shareDialog.mode === "confirmGmail"
@@ -2357,6 +2620,17 @@
       currentVersion={APP_VERSION}
       onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
       onClose={() => (updateModalOpen = false)}
+    />
+  {/if}
+
+  {#if unsavedCloseTarget !== null && unsavedCloseTabs.length > 0}
+    <UnsavedChangesModal
+      tabs={unsavedCloseTabs}
+      busy={unsavedCloseBusy}
+      onSaveNow={() => void handleUnsavedSaveNow()}
+      onSaveCopy={() => void handleUnsavedSaveCopy()}
+      onIgnoreChanges={handleUnsavedIgnoreChanges}
+      onCancel={handleCancelUnsavedClose}
     />
   {/if}
 

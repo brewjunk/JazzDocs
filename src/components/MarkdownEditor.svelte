@@ -9,6 +9,7 @@
   import { TextSelection } from "@tiptap/pm/state";
   import { onDestroy, onMount } from "svelte";
   import type { Theme } from "../lib/ipc";
+  import { drawerSlide } from "../lib/motion";
   import {
     createMarkdownExtensions,
     searchHighlightPluginKey,
@@ -344,13 +345,20 @@
     }}
     role="presentation"
   >
-    <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col px-8 py-6">
+    <div
+      data-testid="markdown-editor-canvas"
+      style="max-width: calc(54rem * var(--md-zoom, 1));"
+      class="mx-auto flex min-h-full w-full flex-col px-6 py-6"
+    >
       <div bind:this={inlineContainer} class="flex flex-1 flex-col"></div>
     </div>
   </div>
 
   {#if splitPaneOpen}
-    <div class="flex w-1/2 min-w-[280px] shrink-0 flex-col overflow-hidden">
+    <div
+      transition:drawerSlide={{ side: "right" }}
+      class="flex w-1/2 min-w-[280px] shrink-0 flex-col overflow-hidden"
+    >
       <RawMarkdownPane
         {content}
         {theme}

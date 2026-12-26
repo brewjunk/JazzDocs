@@ -302,6 +302,8 @@ describe("Live Inline GFM Markdown Editor", () => {
 
     await user.click(screen.getByRole("button", { name: "Open Document" }));
     const editorRegion = await screen.findByTestId("markdown-editor-viewport");
+    const editorCanvas = screen.getByTestId("markdown-editor-canvas");
+    expect(editorCanvas.style.maxWidth).toBe("calc(54rem * var(--md-zoom, 1))");
 
     // No zoom pill popup and no permanent status bar
     expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();

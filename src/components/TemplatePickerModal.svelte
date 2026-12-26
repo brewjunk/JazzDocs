@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { MarkdownTemplateInfo } from "../lib/ipc";
+  import { modalBackdrop, modalPop } from "../lib/motion";
   import {
     fileNameFromPath,
     groupTemplatesByCategory,
@@ -165,6 +166,7 @@
 </script>
 
 <div
+  transition:modalBackdrop
   role="presentation"
   class="absolute inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
   onclick={(e) => {
@@ -172,6 +174,7 @@
   }}
 >
   <div
+    transition:modalPop
     role="dialog"
     aria-modal="true"
     aria-label="New Markdown from Template"

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { PdfAnnotation, PdfBookmarkItem } from "../lib/ipc";
+  import { drawerSlide } from "../lib/motion";
   import { annotationDisplayLabel } from "../lib/pdfAnnotations";
 
   interface Props {
@@ -286,6 +287,7 @@
 {/snippet}
 
 <aside
+  transition:drawerSlide={{ side: "left" }}
   data-testid="pdf-bookmarks-drawer"
   aria-label="Bookmarks & Notes"
   style={`width: ${drawerWidth}px;`}

@@ -182,6 +182,17 @@ export class JazzDocsE2eWorkspace {
       closeCleanly: async (): Promise<void> => {
         try {
           await cdp.clickButton("Close", { exact: true, timeoutMs: 3_000 });
+          const hasUnsavedModal = await cdp
+            .evaluate<boolean>(
+              `Boolean(document.querySelector('[data-testid="unsaved-changes-modal"]'))`,
+            )
+            .catch(() => false);
+          if (hasUnsavedModal) {
+            await cdp.clickButton("Ignore Changes", {
+              exact: true,
+              timeoutMs: 2_000,
+            });
+          }
         } catch {
           try {
             await cdp.evaluate("window.close()");

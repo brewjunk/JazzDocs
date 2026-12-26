@@ -238,6 +238,13 @@ describe("Inline Tabs", () => {
     expect(fake.unwatchedPaths).toContain("C:/Docs/beta.md");
 
     await user.click(screen.getByRole("button", { name: "Close alpha.md" }));
+    const closePrompt = await screen.findByTestId("unsaved-changes-modal");
+    expect(closePrompt).toHaveTextContent(
+      "Wait! You have modified the opened document(s).",
+    );
+    await user.click(
+      within(closePrompt).getByRole("button", { name: "Ignore Changes" }),
+    );
     await waitFor(() => {
       expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     });
@@ -649,8 +656,12 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
       expect(fake.recoverySnapshots.length).toBeGreaterThan(0);
     });
 
-    // Cleanly close the window
+    // Cleanly close the window (ignoring unsaved changes in the prompt)
     await user.click(screen.getByRole("button", { name: "Close" }));
+    const closePrompt = await screen.findByTestId("unsaved-changes-modal");
+    await user.click(
+      within(closePrompt).getByRole("button", { name: "Ignore Changes" }),
+    );
     await waitFor(() => {
       expect(fake.cleanShutdowns).toBe(1);
       expect(fake.windowActions).toContain("close");
@@ -742,8 +753,12 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     // Source PDF binary was NOT rewritten
     expect(fake.embeddedPdfDocuments).toHaveLength(0);
 
-    // Cleanly close and relaunch: Auto-Save preference persists as ON
+    // Cleanly close and relaunch: untitled draft prompts on close; Auto-Save preference persists as ON
     await user.click(screen.getByRole("button", { name: "Close" }));
+    const untitledPrompt = await screen.findByTestId("unsaved-changes-modal");
+    await user.click(
+      within(untitledPrompt).getByRole("button", { name: "Ignore Changes" }),
+    );
     await waitFor(() => {
       expect(fake.cleanShutdowns).toBe(1);
     });
@@ -1316,5 +1331,201 @@ describe("New from Template (Markdown)", () => {
       expect(fake.lastSaveMarkdownDefaultName).toBe("C:/Projects/Alpha/AGENTS.md");
       expect(fake.savedFiles["C:/Projects/Alpha/AGENTS.md"]).toContain("# AGENTS.md");
     });
+  });
+});
+
+describe("Unsaved Changes Close Prompt", () => {
+  it("closes unmodified Markdown Documents, unmodified PDF Documents, blank untitled drafts, and already-saved Documents without prompting", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/clean.md": "# Untouched Markdown",
+      },
+      pdfs: {
+        "C:/Docs/clean.pdf": {
+          pages: [{ text: "Untouched PDF Page" }],
+        },
+      },
+      nextOpenPath: "C:/Docs/clean.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // 1. Unmodified Markdown Document closes without prompting
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await user.keyboard("{Control>}w{/Control}");
+    await waitFor(() => {
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument();
+
+    // 2. Unmodified blank Untitled.md closes without prompting
+    await user.click(screen.getByRole("button", { name: "New Markdown" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await user.click(screen.getByRole("button", { name: "Close Untitled.md" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument();
+
+    // 3. Unmodified PDF Document closes without prompting
+    fake.setNextOpenPath("C:/Docs/clean.pdf");
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+    await user.click(screen.getByRole("button", { name: "Close clean.pdf" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument();
+
+    // 4. Modified Markdown Document saved via Ctrl+S closes without prompting
+    fake.setNextOpenPath("C:/Docs/clean.md");
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await editViaSplitPane(user, "# Saved Before Close");
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/clean.md"]).toBe("# Saved Before Close");
+    });
+    await user.click(screen.getByRole("button", { name: "Close clean.md" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument();
+  });
+
+  it("prompts on closing a modified Markdown Document (Save Now, Save a Copy, Ignore Changes, and Escape to cancel)", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/draft.md": "# Original Draft",
+      },
+      nextOpenPath: "C:/Docs/draft.md",
+      nextSavePath: "C:/Docs/draft-copy.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await editViaSplitPane(user, "# Modified Draft");
+
+    // Attempt Ctrl+W -> prompt appears; Escape cancels and keeps Document open
+    await user.keyboard("{Control>}w{/Control}");
+    let modal = await screen.findByTestId("unsaved-changes-modal");
+    expect(modal).toHaveTextContent(
+      "Wait! You have modified the opened document(s).",
+    );
+    expect(within(modal).getByRole("button", { name: "Save Now" })).toBeInTheDocument();
+    expect(within(modal).getByRole("button", { name: "Save a Copy" })).toBeInTheDocument();
+    expect(within(modal).getByRole("button", { name: "Ignore Changes" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("tab", { name: /draft\.md/i })).toBeInTheDocument();
+
+    // Save a Copy writes copy without modifying original file, then closes the tab
+    await user.click(screen.getByRole("button", { name: "Close draft.md" }));
+    modal = await screen.findByTestId("unsaved-changes-modal");
+    await user.click(within(modal).getByRole("button", { name: "Save a Copy" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("tab", { name: /draft\.md/i })).not.toBeInTheDocument();
+    });
+    expect(fake.lastSaveMarkdownDefaultName).toBe("draft-copy.md");
+    expect(fake.savedFiles["C:/Docs/draft.md"]).toBe("# Original Draft");
+    expect(fake.savedFiles["C:/Docs/draft-copy.md"]).toBe("# Modified Draft");
+
+    // Reopen draft.md, modify again, and choose Save Now -> updates original file and closes
+    fake.setNextOpenPath("C:/Docs/draft.md");
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await editViaSplitPane(user, "# Saved Directly On Close");
+
+    await user.click(screen.getByRole("button", { name: "Close draft.md" }));
+    modal = await screen.findByTestId("unsaved-changes-modal");
+    await user.click(within(modal).getByRole("button", { name: "Save Now" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("tab", { name: /draft\.md/i })).not.toBeInTheDocument();
+    });
+    expect(fake.savedFiles["C:/Docs/draft.md"]).toBe("# Saved Directly On Close");
+  });
+
+  it("prompts on closing a modified PDF Document or OS window close request, supporting Save a Copy and Save Now", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/contract.pdf": {
+          pages: [{ text: "Clause 1" }],
+        },
+      },
+      nextOpenPath: "C:/Docs/contract.pdf",
+      nextSavePdfPath: "C:/Docs/contract-copy.pdf",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    // Modify PDF Document by adding a Bookmark (Auto-Save is OFF)
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /Bookmarks & Notes/i }),
+    );
+    await user.click(screen.getAllByRole("button", { name: /Add Bookmark/i })[0]);
+    expect(await screen.findByText("Page 1")).toBeInTheDocument();
+
+    // Simulate OS window close (e.g. Alt+F4) -> intercepted and shows prompt
+    const allowedImmediateClose = await fake.triggerWindowCloseRequest();
+    expect(allowedImmediateClose).toBe(false);
+    expect(fake.windowActions).not.toContain("close");
+
+    const modal = await screen.findByTestId("unsaved-changes-modal");
+    expect(modal).toHaveTextContent(
+      "Wait! You have modified the opened document(s).",
+    );
+    expect(within(modal).getByText("contract.pdf")).toBeInTheDocument();
+
+    // Choose Save a Copy -> writes copy PDF, leaves original un-embedded, and finishes closing window
+    await user.click(within(modal).getByRole("button", { name: "Save a Copy" }));
+
+    await waitFor(() => {
+      expect(fake.savedPdfCopies).toHaveLength(1);
+      expect(fake.savedPdfCopies[0].outputPath).toBe("C:/Docs/contract-copy.pdf");
+      expect(fake.embeddedPdfDocuments).toHaveLength(0);
+      expect(fake.cleanShutdowns).toBe(1);
+      expect(fake.windowActions).toContain("close");
+    });
+  });
+
+  it("flushes pending Auto-Save edits without prompting when closing a saved Document while Auto-Save is enabled", async () => {
+    const fake = createFakeIpc({
+      initialAutoSave: true,
+      files: {
+        "C:/Docs/instant-close.md": "# Before",
+      },
+      nextOpenPath: "C:/Docs/instant-close.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    // Edit and immediately close tab BEFORE the 450ms Auto-Save timer fires
+    await editViaSplitPane(user, "# Auto-flushed on immediate close");
+    await user.click(
+      screen.getByRole("button", { name: "Close instant-close.md" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument();
+    expect(fake.savedFiles["C:/Docs/instant-close.md"]).toBe(
+      "# Auto-flushed on immediate close",
+    );
   });
 });

@@ -187,6 +187,7 @@ fn capabilities_grant_only_minimal_least_privilege_permissions() {
         "core:window:allow-internal-toggle-maximize",
         "core:window:allow-set-fullscreen",
         "core:window:allow-close",
+        "core:window:allow-destroy",
         "core:window:allow-start-dragging",
         "dialog:allow-open",
         "dialog:allow-save",
