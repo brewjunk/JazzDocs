@@ -49,6 +49,47 @@ pub struct RecoverySnapshot {
     pub tabs: Vec<RecoveryTab>,
 }
 
+/// Snapshots from before this start that still need attention.
+#[derive(Debug, Default)]
+pub struct EarlierSnapshots {
+    /// Could not be read, so the author has not been offered these drafts. They are kept until
+    /// a later start can read them.
+    unread: Vec<PathBuf>,
+    /// Offered already, but could not be merged or deleted. They go once the main window has
+    /// saved a snapshot of its own.
+    obsolete: Vec<PathBuf>,
+}
+
+impl EarlierSnapshots {
+    /// Moves unread snapshots out of the way of the windows of this run, if they are free now.
+    fn set_aside_unread(&mut self) {
+        self.unread
+            .retain(|file| fs_util::rename_over(file, &set_aside_path(file)).is_err());
+    }
+
+    fn remove_obsolete(&mut self) {
+        self.obsolete
+            .retain(|file| fs_util::remove_if_exists(file).is_err());
+    }
+}
+
+const SET_ASIDE_PREFIX: &str = "snapshot.unread-";
+
+fn set_aside_path(file: &Path) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("snapshot.json");
+    file.with_file_name(format!("{SET_ASIDE_PREFIX}{nanos}-{name}"))
+}
+
+fn is_set_aside(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.starts_with(SET_ASIDE_PREFIX))
+}
+
 fn recovery_dir(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("recovery")
 }
@@ -115,10 +156,14 @@ fn list_snapshot_files(app_data_dir: &Path) -> Vec<PathBuf> {
     ordered
 }
 
-/// Deletes as many snapshots as possible, and then reports the first problem.
-fn remove_all_snapshots(app_data_dir: &Path) -> Result<(), CoreError> {
+/// Deletes as many snapshots as possible, except the unread ones, and then reports the first
+/// problem.
+fn remove_all_snapshots(app_data_dir: &Path, unread: &[PathBuf]) -> Result<(), CoreError> {
     let mut result = Ok(());
     for file in list_snapshot_files(app_data_dir) {
+        if is_set_aside(&file) || unread.contains(&file) {
+            continue;
+        }
         result = result.and(fs_util::remove_if_exists(&file));
     }
     Ok(result?)
@@ -131,13 +176,16 @@ fn write_running_marker(app_data_dir: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
-pub fn begin_session(app_data_dir: &Path) -> Result<Option<RecoverySnapshot>, CoreError> {
-    let recovered = if marker_path(app_data_dir).exists() {
-        take_over_snapshots(app_data_dir)
-    } else {
-        let _ = remove_all_snapshots(app_data_dir);
-        None
-    };
+pub fn begin_session(
+    app_data_dir: &Path,
+    earlier: &mut EarlierSnapshots,
+) -> Result<Option<RecoverySnapshot>, CoreError> {
+    let mut files = list_snapshot_files(app_data_dir);
+    if !marker_path(app_data_dir).exists() {
+        let _ = remove_all_snapshots(app_data_dir, &[]);
+        files.retain(|file| is_set_aside(file));
+    }
+    let recovered = take_over_snapshots(app_data_dir, files, earlier);
     // Recovered drafts matter more than the marker, which is written again with each snapshot.
     let _ = write_running_marker(app_data_dir);
     Ok(recovered)
@@ -146,13 +194,18 @@ pub fn begin_session(app_data_dir: &Path) -> Result<Option<RecoverySnapshot>, Co
 /// Merges the drafts of all windows into the snapshot of the main window, which is where they
 /// are restored. The other windows are gone, so nothing would ever update their snapshots, and
 /// a later crash would bring back old text.
-fn take_over_snapshots(app_data_dir: &Path) -> Option<RecoverySnapshot> {
+fn take_over_snapshots(
+    app_data_dir: &Path,
+    files: Vec<PathBuf>,
+    earlier: &mut EarlierSnapshots,
+) -> Option<RecoverySnapshot> {
+    *earlier = EarlierSnapshots::default();
     let mut merged = RecoverySnapshot {
         version: RECOVERY_FORMAT_VERSION,
         ..RecoverySnapshot::default()
     };
-    let mut merged_files: Vec<PathBuf> = Vec::new();
-    for file in list_snapshot_files(app_data_dir) {
+    let main_file = snapshot_path(app_data_dir);
+    for file in files {
         match fs_util::read_json::<RecoverySnapshot>(&file) {
             Ok(Some(snapshot)) if !snapshot.tabs.is_empty() => {
                 merged.active_tab_id = merged.active_tab_id.or(snapshot.active_tab_id);
@@ -162,25 +215,26 @@ fn take_over_snapshots(app_data_dir: &Path) -> Option<RecoverySnapshot> {
                         merged.tabs.push(tab);
                     }
                 }
-                merged_files.push(file);
+                if file != main_file {
+                    earlier.obsolete.push(file);
+                }
             }
             Ok(_) => {
                 let _ = fs_util::remove_if_exists(&file);
             }
-            // Another program is using it. The drafts in it may be fine, so it stays.
-            Err(_) => {}
+            // Another program is using it. The drafts in it may be fine.
+            Err(_) => earlier.unread.push(file),
         }
     }
     if merged.tabs.is_empty() {
         return None;
     }
-    let main_file = snapshot_path(app_data_dir);
-    if merged_files.iter().any(|file| *file != main_file)
+    earlier.set_aside_unread();
+    if !earlier.obsolete.is_empty()
+        && !earlier.unread.contains(&main_file)
         && write_snapshot(&main_file, &merged).is_ok()
     {
-        for file in merged_files.iter().filter(|file| **file != main_file) {
-            let _ = fs_util::remove_if_exists(file);
-        }
+        earlier.remove_obsolete();
     }
     Some(merged)
 }
@@ -191,46 +245,68 @@ fn write_snapshot(file: &Path, snapshot: &RecoverySnapshot) -> Result<(), CoreEr
     Ok(())
 }
 
-pub fn save_snapshot(
-    app_data_dir: &Path,
-    snapshot: RecoverySnapshot,
-) -> Result<(), CoreError> {
-    save_snapshot_for_window(app_data_dir, "main", snapshot)
-}
-
 pub fn save_snapshot_for_window(
     app_data_dir: &Path,
+    earlier: &mut EarlierSnapshots,
     window_label: &str,
     mut snapshot: RecoverySnapshot,
 ) -> Result<(), CoreError> {
+    earlier.set_aside_unread();
     if !marker_path(app_data_dir).exists() {
         write_running_marker(app_data_dir)?;
     }
     let snapshot_file = snapshot_path_for_window(app_data_dir, window_label);
-    if snapshot.tabs.is_empty() {
-        return Ok(fs_util::remove_if_exists(&snapshot_file)?);
+    if earlier.unread.contains(&snapshot_file) {
+        return Err(CoreError::InvalidInput(
+            "Another program is using the Recovery Cache.".to_string(),
+        ));
     }
-    snapshot.version = RECOVERY_FORMAT_VERSION;
-    write_snapshot(&snapshot_file, &snapshot)
+    if snapshot.tabs.is_empty() {
+        fs_util::remove_if_exists(&snapshot_file)?;
+    } else {
+        snapshot.version = RECOVERY_FORMAT_VERSION;
+        write_snapshot(&snapshot_file, &snapshot)?;
+    }
+    // A new window can have the same label as one from before, and then owns the file now.
+    earlier.obsolete.retain(|file| *file != snapshot_file);
+    if snapshot_file == snapshot_path(app_data_dir) {
+        earlier.remove_obsolete();
+    }
+    Ok(())
 }
 
 pub fn clear_snapshot_for_window(
     app_data_dir: &Path,
+    earlier: &mut EarlierSnapshots,
     window_label: &str,
 ) -> Result<(), CoreError> {
-    Ok(fs_util::remove_if_exists(&snapshot_path_for_window(
-        app_data_dir,
-        window_label,
-    ))?)
+    earlier.set_aside_unread();
+    let snapshot_file = snapshot_path_for_window(app_data_dir, window_label);
+    if earlier.unread.contains(&snapshot_file) {
+        return Ok(());
+    }
+    Ok(fs_util::remove_if_exists(&snapshot_file)?)
 }
 
-pub fn clear_snapshot(app_data_dir: &Path) -> Result<(), CoreError> {
-    remove_all_snapshots(app_data_dir)
+pub fn clear_snapshot(
+    app_data_dir: &Path,
+    earlier: &mut EarlierSnapshots,
+) -> Result<(), CoreError> {
+    earlier.set_aside_unread();
+    remove_all_snapshots(app_data_dir, &earlier.unread)
 }
 
-pub fn mark_clean_shutdown(app_data_dir: &Path) -> Result<(), CoreError> {
+pub fn mark_clean_shutdown(
+    app_data_dir: &Path,
+    earlier: &mut EarlierSnapshots,
+) -> Result<(), CoreError> {
+    earlier.set_aside_unread();
     // Without the marker, a snapshot that could not be deleted is not offered either.
-    let snapshots = remove_all_snapshots(app_data_dir);
+    let snapshots = remove_all_snapshots(app_data_dir, &earlier.unread);
+    if !earlier.unread.is_empty() {
+        // Still locked. Only the marker makes the next start look at them.
+        return snapshots;
+    }
     fs_util::remove_if_exists(&marker_path(app_data_dir))?;
     snapshots
 }

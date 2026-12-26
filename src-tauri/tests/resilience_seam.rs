@@ -188,13 +188,7 @@ fn a_locked_recovery_cache_file_is_not_deleted_as_damaged() {
 
     let file = data_dir.path().join("recovery/snapshot.window-2.json");
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_DELETE: u32 = 4;
-        let _lock = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_DELETE)
-            .open(&file)
-            .expect("lock file");
+        let _lock = lock_against_reading(&file);
         assert!(new_core(&data_dir).begin_recovery_session().expect("begin").is_none());
     }
     assert_eq!(
@@ -224,6 +218,100 @@ fn drafts_of_a_second_window_are_not_offered_again_after_a_later_crash() {
         draft_texts(new_core(&data_dir).begin_recovery_session().expect("begin")),
         ["new"]
     );
+}
+
+/// Lets others rename or delete the file, but not read it.
+#[cfg(windows)]
+fn lock_against_reading(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_DELETE: u32 = 4;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(path)
+        .expect("lock file")
+}
+
+#[cfg(windows)]
+#[test]
+fn drafts_that_were_locked_at_startup_are_offered_on_the_next_start_whatever_happens_in_between() {
+    type Lock = fn(&Path) -> fs::File;
+    for lock in [lock_exclusively as Lock, lock_against_reading as Lock] {
+        for (main_file, others) in [(true, vec![]), (true, vec!["other"]), (false, vec![])] {
+            for is_clean_exit in [false, true] {
+                let data_dir = TempDir::new().expect("temp dir");
+                let core = new_core(&data_dir);
+                core.begin_recovery_session().expect("begin");
+                let label = if main_file { "main" } else { "window-2" };
+                core.save_recovery_snapshot_for_window(label, snapshot(vec![draft("a", "locked")]))
+                    .expect("save");
+                for text in &others {
+                    core.save_recovery_snapshot_for_window(
+                        "window-3",
+                        snapshot(vec![draft("a", text)]),
+                    )
+                    .expect("save");
+                }
+
+                let core = new_core(&data_dir);
+                let name = if main_file { "snapshot.json" } else { "snapshot.window-2.json" };
+                let locked = lock(&data_dir.path().join("recovery").join(name));
+                assert_eq!(draft_texts(core.begin_recovery_session().expect("begin")), others);
+                drop(locked);
+
+                // The windows of this run save their own snapshots, and may have none.
+                core.save_recovery_snapshot(snapshot(vec![])).expect("save");
+                core.save_recovery_snapshot_for_window("window-2", snapshot(vec![draft("b", "")]))
+                    .expect("save");
+                core.clear_recovery_snapshot_for_window("window-2").expect("close window");
+                core.clear_recovery_cache().expect("discard all");
+                if is_clean_exit {
+                    core.mark_clean_shutdown().expect("exit");
+                }
+
+                let core = new_core(&data_dir);
+                assert_eq!(draft_texts(core.begin_recovery_session().expect("begin")), ["locked"]);
+                core.mark_clean_shutdown().expect("exit");
+                let core = new_core(&data_dir);
+                assert!(core.begin_recovery_session().expect("begin").is_none());
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_second_window_draft_that_could_not_be_deleted_at_startup_is_deleted_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    for is_label_reused in [false, true] {
+        let data_dir = TempDir::new().expect("temp dir");
+        let core = new_core(&data_dir);
+        core.begin_recovery_session().expect("begin");
+        core.save_recovery_snapshot_for_window("window-2", snapshot(vec![draft("a", "old")]))
+            .expect("save");
+
+        let core = new_core(&data_dir);
+        let undeletable = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(data_dir.path().join("recovery/snapshot.window-2.json"))
+            .expect("open");
+        assert_eq!(draft_texts(core.begin_recovery_session().expect("begin")), ["old"]);
+        drop(undeletable);
+
+        let mut expected = vec!["new"];
+        if is_label_reused {
+            core.save_recovery_snapshot_for_window("window-2", snapshot(vec![draft("c", "live")]))
+                .expect("save");
+            expected.push("live");
+        }
+        core.save_recovery_snapshot(snapshot(vec![draft("a", "new")])).expect("save");
+        assert_eq!(
+            draft_texts(new_core(&data_dir).begin_recovery_session().expect("begin")),
+            expected
+        );
+    }
 }
 
 /// Tells the test that the first change is being reported, and takes its time to do so.

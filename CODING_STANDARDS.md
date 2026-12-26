@@ -16,7 +16,7 @@ Judgement-call standards and cross-file invariants enforced during `/code-review
 - **Path equality**: Compare and key file paths through `fs_util::normalize_path_key` / `fs_util::paths_equal` so Windows `/` vs `\` and case differences never split state or duplicate tabs.
 - **Self-write suppression**: Update file-watcher / hash baselines (or hold the poll guard) before writing to disk so JazzDocs never flags its own save as an external modification.
 - **Multi-window isolation**: Scope **Recovery Cache** snapshots and clean-shutdown markers per window label so closing a secondary window never clears crash recovery for other open windows.
-- **Support files are best effort**: Read preferences, **Session**, the recent list and the **Recovery Cache** with `fs_util::read_json`. A damaged file counts as missing. A file that is only locked must not be replaced with defaults or deleted. The recent list never makes opening or saving a **Document** fail.
+- **Support files are best effort**: Read preferences, **Session**, the recent list and the **Recovery Cache** with `fs_util::read_json`. A damaged file counts as missing. Preferences, the recent list and drafts in a file that is only locked must not be replaced with defaults or deleted. The recent list never makes opening or saving a **Document** fail.
 - **Nothing slow on the UI thread**: Make every Tauri command that reads or writes files `async` and run it through `run_blocking_core`.
 - **Writes stay in order**: Background commands can overtake each other. Give each new command that writes a file a queue in `src/lib/orderedWrites.ts`, which also makes the window wait for it before closing.
 

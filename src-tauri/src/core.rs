@@ -6,7 +6,7 @@ use crate::ipc_validation::{
 use crate::launch::InstanceWindowAdapter;
 use crate::markdown_pdf;
 use crate::pdf::PdfStore;
-use crate::recovery;
+use crate::recovery::{self, EarlierSnapshots};
 use crate::templates;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -190,7 +190,7 @@ pub struct AppCore {
     /// Held while preferences or the recent list are read, changed and written back.
     support_files_io: Mutex<()>,
     /// Held while the **Recovery Cache** changes.
-    recovery_io: Mutex<()>,
+    recovery_io: Mutex<EarlierSnapshots>,
     pdf_store: PdfStore,
 }
 
@@ -211,7 +211,7 @@ impl AppCore {
             watched_markdown: Mutex::new(HashMap::new()),
             markdown_io: Mutex::new(()),
             support_files_io: Mutex::new(()),
-            recovery_io: Mutex::new(()),
+            recovery_io: Mutex::new(EarlierSnapshots::default()),
             pdf_store,
         })
     }
@@ -280,13 +280,13 @@ impl AppCore {
     }
 
     pub fn begin_recovery_session(&self) -> Result<Option<RecoverySnapshot>, CoreError> {
-        let _io = lock(&self.recovery_io);
-        recovery::begin_session(&self.app_data_dir)
+        let mut earlier = lock(&self.recovery_io);
+        recovery::begin_session(&self.app_data_dir, &mut earlier)
     }
 
     pub fn save_recovery_snapshot(&self, snapshot: RecoverySnapshot) -> Result<(), CoreError> {
-        let _io = lock(&self.recovery_io);
-        recovery::save_snapshot(&self.app_data_dir, snapshot)
+        let mut earlier = lock(&self.recovery_io);
+        recovery::save_snapshot_for_window(&self.app_data_dir, &mut earlier, "main", snapshot)
     }
 
     pub fn save_recovery_snapshot_for_window(
@@ -304,26 +304,26 @@ impl AppCore {
                 *edited_version = self.pdf_store.edited_version(doc_id);
             }
         }
-        let _io = lock(&self.recovery_io);
-        recovery::save_snapshot_for_window(&self.app_data_dir, window_label, snapshot)
+        let mut earlier = lock(&self.recovery_io);
+        recovery::save_snapshot_for_window(&self.app_data_dir, &mut earlier, window_label, snapshot)
     }
 
     pub fn clear_recovery_snapshot_for_window(
         &self,
         window_label: &str,
     ) -> Result<(), CoreError> {
-        let _io = lock(&self.recovery_io);
-        recovery::clear_snapshot_for_window(&self.app_data_dir, window_label)
+        let mut earlier = lock(&self.recovery_io);
+        recovery::clear_snapshot_for_window(&self.app_data_dir, &mut earlier, window_label)
     }
 
     pub fn clear_recovery_cache(&self) -> Result<(), CoreError> {
-        let _io = lock(&self.recovery_io);
-        recovery::clear_snapshot(&self.app_data_dir)
+        let mut earlier = lock(&self.recovery_io);
+        recovery::clear_snapshot(&self.app_data_dir, &mut earlier)
     }
 
     pub fn mark_clean_shutdown(&self) -> Result<(), CoreError> {
-        let _io = lock(&self.recovery_io);
-        recovery::mark_clean_shutdown(&self.app_data_dir)
+        let mut earlier = lock(&self.recovery_io);
+        recovery::mark_clean_shutdown(&self.app_data_dir, &mut earlier)
     }
 
     pub fn list_recent_documents(&self) -> Result<Vec<RecentDocument>, CoreError> {
@@ -785,8 +785,8 @@ impl AppCore {
     }
 }
 
-/// Locks a mutex that guards files rather than data, so a panic elsewhere leaves nothing behind.
-fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
+/// Locks a mutex that guards files, which stay usable after a panic elsewhere.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

@@ -28,6 +28,7 @@
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
   import { floatingPop, modalBackdrop, modalPop } from "./lib/motion";
   import { withOrderedWrites } from "./lib/orderedWrites";
+  import { pathsEqual } from "./lib/paths";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
   import {
     defaultCopyMarkdownFileName,
@@ -93,7 +94,8 @@
   let autoSave = $state(false);
   let startupReady = $state(false);
   let autoSaveRevision = $state(0);
-  let closingCleanly = false;
+  /** The window takes no input any more, because nothing typed from now on would be saved. */
+  let closingCleanly = $state(false);
   let isReadyToClose = false;
   const autoSaveInFlight = new Map<string, Promise<void>>();
   let unsavedCloseTarget = $state<CloseTarget | null>(null);
@@ -321,13 +323,6 @@
       isDirty: isTabDirty(t),
     })),
   );
-
-  function pathsEqual(a: string, b: string): boolean {
-    return (
-      a.replaceAll("\\", "/").toLowerCase() ===
-      b.replaceAll("\\", "/").toLowerCase()
-    );
-  }
 
   function isPdfPath(path: string): boolean {
     return path.toLowerCase().endsWith(".pdf");
@@ -1134,12 +1129,12 @@
         }
       }
     }
-    await Promise.all(markdownSaves.values());
+    await savesInProgress({ kind: "window" });
     await ipc.writesFinished();
     try {
       await ipc.markCleanShutdown();
     } catch {
-      // The unsaved changes are offered again on the next start, which loses nothing.
+      // The app tries once more when it exits.
     }
     isReadyToClose = true;
     void ipc.closeWindow();
@@ -1725,7 +1720,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || closingCleanly) return;
     if (event.key === "F1") {
       event.preventDefault();
       openMenu = null;
@@ -2112,7 +2107,17 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
+{#if closingCleanly}
+  <div
+    role="status"
+    class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md bg-zinc-900 px-3 py-1.5 text-xs text-white dark:bg-zinc-100 dark:text-zinc-900"
+  >
+    Finishing saves before closing…
+  </div>
+{/if}
+
 <div
+  inert={closingCleanly}
   class={`relative flex h-screen flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 ${
     isFullscreen
       ? "rounded-none border-0"
