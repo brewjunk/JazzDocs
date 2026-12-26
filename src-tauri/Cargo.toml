@@ -1,6 +1,6 @@
 [package]
 name = "jazzdocs"
-version = "0.1.0"
+version = "0.1.1"
 description = "Minimalist Windows PDF & Markdown Viewer/Editor"
 authors = ["JazzDocs"]
 license = "MIT"
