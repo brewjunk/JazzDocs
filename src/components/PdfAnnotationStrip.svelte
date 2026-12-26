@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
     HIGHLIGHT_PALETTE,
     INK_PALETTE,
     INK_THICKNESS_OPTIONS,
@@ -10,6 +11,7 @@
   export type PdfAnnotationTool =
     | "select"
     | "highlight"
+    | "highlightBrush"
     | "underline"
     | "strikethrough"
     | "note"
@@ -20,11 +22,14 @@
   interface Props {
     activeTool: PdfAnnotationTool;
     activeHighlightColor: string;
+    activeHighlightBrushWidth: number;
     activeInkColor: string;
     activeInkWidth: number;
     hasTextSelection: boolean;
     onSelectHighlight: (colorHex?: string) => void;
+    onToggleHighlightBrush: () => void;
     onSelectHighlightColor: (colorHex: string) => void;
+    onSelectHighlightBrushWidth: (widthPt: number) => void;
     onSelectUnderline: () => void;
     onSelectStrikethrough: () => void;
     onTogglePinNote: () => void;
@@ -40,11 +45,14 @@
   let {
     activeTool,
     activeHighlightColor,
+    activeHighlightBrushWidth,
     activeInkColor,
     activeInkWidth,
     hasTextSelection,
     onSelectHighlight,
+    onToggleHighlightBrush,
     onSelectHighlightColor,
+    onSelectHighlightBrushWidth,
     onSelectUnderline,
     onSelectStrikethrough,
     onTogglePinNote,
@@ -88,6 +96,31 @@
     Highlight
   </button>
 
+  <button
+    type="button"
+    aria-pressed={activeTool === "highlightBrush"}
+    title="Highlight Brush: brush transparent color over anything"
+    onclick={onToggleHighlightBrush}
+    class={toolButtonClass(activeTool === "highlightBrush", "inline-flex items-center gap-1.5")}
+  >
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class="h-3.5 w-3.5 shrink-0"
+    >
+      <path d="M12.5 3.5l4 4-7.5 7.5-4.5 1 1-4.5 7-8z" />
+      <path d="M10.5 5.5l4 4" />
+      <path d="M3 17.5h14" stroke-opacity="0.45" />
+    </svg>
+    <span>Brush</span>
+  </button>
+
   <div
     role="group"
     aria-label="Highlight colors"
@@ -109,6 +142,30 @@
       ></button>
     {/each}
   </div>
+
+  {#if activeTool === "highlightBrush"}
+    <div
+      role="group"
+      aria-label="Highlight brush thickness"
+      class="flex items-center gap-0.5 rounded-md border border-zinc-200 bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-950"
+    >
+      {#each HIGHLIGHT_BRUSH_THICKNESS_OPTIONS as opt (opt.id)}
+        <button
+          type="button"
+          aria-label={`Brush thickness ${opt.label}`}
+          aria-pressed={Math.abs(activeHighlightBrushWidth - opt.widthPt) < 0.01}
+          title={`${opt.label} (${opt.widthPt}pt)`}
+          onclick={() => onSelectHighlightBrushWidth(opt.widthPt)}
+          class={toolButtonClass(
+            Math.abs(activeHighlightBrushWidth - opt.widthPt) < 0.01,
+            "px-1.5 py-0.5 text-[11px]",
+          )}
+        >
+          {opt.label}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800"></div>
 
@@ -154,9 +211,25 @@
     type="button"
     aria-pressed={activeTool === "ink"}
     onclick={onToggleInk}
-    class={toolButtonClass(activeTool === "ink")}
+    class={toolButtonClass(activeTool === "ink", "inline-flex items-center gap-1.5")}
   >
-    Freehand Ink
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class="h-3.5 w-3.5 shrink-0"
+    >
+      <path d="M10 2.5L14.5 9.5L12.5 14H7.5L5.5 9.5L10 2.5Z" />
+      <path d="M10 2.5V9.5" />
+      <circle cx="10" cy="10.2" r="1" fill="currentColor" stroke="none" />
+      <path d="M7 14h6v2.5H7z" />
+    </svg>
+    <span>Freehand Ink</span>
   </button>
 
   <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800"></div>
@@ -237,6 +310,10 @@
   {:else if activeTool === "textBox"}
     <span class="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
       Click page to place Text Box
+    </span>
+  {:else if activeTool === "highlightBrush"}
+    <span class="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+      Brush over page to highlight
     </span>
   {:else if activeTool === "ink"}
     <span class="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">

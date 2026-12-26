@@ -614,6 +614,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             note: "Key thesis â€” verify citation.".to_string(),
             ink_strokes: Vec::new(),
             stroke_width: None,
+            opacity: None,
             font_size: None,
         },
         PdfAnnotation {
@@ -626,6 +627,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             note: String::new(),
             ink_strokes: Vec::new(),
             stroke_width: None,
+            opacity: None,
             font_size: None,
         },
         PdfAnnotation {
@@ -638,6 +640,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             note: String::new(),
             ink_strokes: Vec::new(),
             stroke_width: None,
+            opacity: None,
             font_size: None,
         },
         PdfAnnotation {
@@ -655,6 +658,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             note: "Standalone margin note â€” check figure 2.".to_string(),
             ink_strokes: Vec::new(),
             stroke_width: None,
+            opacity: None,
             font_size: None,
         },
     ];
@@ -803,6 +807,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
             note: "Callout â€” check latency budget".to_string(),
             ink_strokes: Vec::new(),
             stroke_width: None,
+            opacity: None,
             font_size: Some(14.0),
         },
         PdfAnnotation {
@@ -824,6 +829,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
                 PdfNormalizedPoint { x: 0.60, y: 0.55 },
             ]],
             stroke_width: Some(3.5),
+            opacity: None,
             font_size: None,
         },
     ];
@@ -1599,6 +1605,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
             note: "Review with legal".to_string(),
             ink_strokes: vec![],
             stroke_width: None,
+            opacity: None,
             font_size: None,
         },
         PdfAnnotation {
@@ -1616,6 +1623,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
             note: "Standalone margin note".to_string(),
             ink_strokes: vec![],
             stroke_width: None,
+            opacity: None,
             font_size: None,
         },
     ];
@@ -1767,6 +1775,7 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
             note: "Ready to embed".to_string(),
             ink_strokes: vec![],
             stroke_width: None,
+            opacity: None,
             font_size: None,
         }],
         page_specs: Some(vec![
@@ -1922,6 +1931,7 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
             note: "Important external-conflict note".to_string(),
             ink_strokes: vec![],
             stroke_width: None,
+            opacity: None,
             font_size: None,
         }],
         page_specs: None,

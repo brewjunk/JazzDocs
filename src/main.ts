@@ -1,5 +1,5 @@
 import "@fontsource-variable/plus-jakarta-sans";
-import "@fontsource-variable/newsreader";
+import "@fontsource-variable/lora";
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";

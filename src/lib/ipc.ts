@@ -202,6 +202,7 @@ export interface PdfAnnotation {
   note: string;
   inkStrokes?: PdfNormalizedPoint[][];
   strokeWidth?: number;
+  opacity?: number;
   fontSize?: number;
 }
 

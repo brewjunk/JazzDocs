@@ -25,12 +25,12 @@
 }
 
 .font-editorial {
-  font-family: "Newsreader Variable", Georgia, Cambria, "Times New Roman", serif;
+  font-family: "Lora Variable", Georgia, Cambria, "Times New Roman", serif;
 }
 
 /* Live inline GFM Markdown typography */
 .jazz-prose {
-  font-family: "Newsreader Variable", Georgia, Cambria, "Times New Roman", serif;
+  font-family: "Lora Variable", Georgia, Cambria, "Times New Roman", serif;
   font-size: calc(1rem * var(--md-zoom, 1));
   line-height: 1.7;
   color: #18181b;

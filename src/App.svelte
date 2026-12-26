@@ -1638,7 +1638,6 @@
         onSaveAs={() => void handleSaveAs()}
         onSaveAsPdf={() => void handleSaveAsPdf()}
         onPrint={() => void handlePrint()}
-        onShareOutlook={() => void handleShare("outlook")}
         onShareGmail={() => void handleShare("gmail")}
         onOpenHelp={() => {
           openMenu = null;

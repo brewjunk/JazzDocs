@@ -51,7 +51,6 @@
     onSaveAs: () => void;
     onSaveAsPdf: () => void;
     onPrint: () => void;
-    onShareOutlook: () => void;
     onShareGmail: () => void;
     onOpenHelp: () => void;
     onCheckForUpdates: () => void;
@@ -119,7 +118,6 @@
     onSaveAs,
     onSaveAsPdf,
     onPrint,
-    onShareOutlook,
     onShareGmail,
     onOpenHelp,
     onCheckForUpdates,
@@ -681,17 +679,8 @@
       {#if openMenu === "share"}
         <div
           role="menu"
-          class="absolute left-0 top-full mt-1 w-60 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+          class="absolute left-0 top-full mt-1 w-52 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
         >
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!canShare}
-            onclick={onShareOutlook}
-            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <span>Email via Outlook / Default Mail</span>
-          </button>
           <button
             type="button"
             role="menuitem"

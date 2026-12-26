@@ -828,11 +828,11 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     render(App, { props: { ipc: fake.ipc } });
     const user = userEvent.setup();
 
-    // No open Document: Share menu items are disabled
+    // No open Document: Share menu item is disabled (Gmail only)
     await user.click(screen.getByRole("button", { name: "Share" }));
     expect(
-      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
-    ).toBeDisabled();
+      screen.queryByRole("menuitem", { name: /Outlook/i }),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByRole("menuitem", { name: /Email via Gmail/i }),
     ).toBeDisabled();
@@ -840,25 +840,6 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     // Open saved Markdown Document
     await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
-
-    // Share -> Email via Outlook / Default Mail
-    await user.click(screen.getByRole("button", { name: "Share" }));
-    await user.click(
-      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
-    );
-
-    await waitFor(() => {
-      expect(fake.sharedDocuments).toHaveLength(1);
-    });
-    expect(fake.sharedDocuments[0].request).toEqual({
-      channel: "outlook",
-      kind: "markdown",
-      path: "C:/Docs/brief.md",
-      hasUnsavedChanges: false,
-      hasUnembeddedOverlay: false,
-    });
-    expect(fake.sharedDocuments[0].response.status).toBe("shared");
-    expect(screen.queryByTestId("share-dialog")).not.toBeInTheDocument();
 
     // Share -> Email via Gmail shows explicit confirmation dialog before opening Gmail
     await user.click(screen.getByRole("button", { name: "Share" }));
@@ -871,10 +852,10 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     await user.click(within(dialog).getByRole("button", { name: /Copy & Open Gmail/i }));
 
     await waitFor(() => {
-      expect(fake.sharedDocuments).toHaveLength(2);
+      expect(fake.sharedDocuments).toHaveLength(1);
     });
-    expect(fake.sharedDocuments[1].request.channel).toBe("gmail");
-    expect(fake.sharedDocuments[1].request.path).toBe("C:/Docs/brief.md");
+    expect(fake.sharedDocuments[0].request.channel).toBe("gmail");
+    expect(fake.sharedDocuments[0].request.path).toBe("C:/Docs/brief.md");
     expect(screen.queryByTestId("share-dialog")).not.toBeInTheDocument();
   });
 
@@ -892,7 +873,7 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     // Attempt to share untitled Document
     await user.click(screen.getByRole("button", { name: "Share" }));
     await user.click(
-      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+      screen.getByRole("menuitem", { name: /Email via Gmail/i }),
     );
 
     const promptBanner = await screen.findByTestId("share-blocked-banner");
@@ -963,7 +944,7 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     // Attempt to share while PDF Overlay is un-embedded
     await user.click(screen.getByRole("button", { name: "Share" }));
     await user.click(
-      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+      screen.getByRole("menuitem", { name: /Email via Gmail/i }),
     );
 
     const promptBanner = await screen.findByTestId("share-blocked-banner");
@@ -979,21 +960,21 @@ describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
     });
     expect(screen.queryByTestId("share-blocked-banner")).not.toBeInTheDocument();
 
-    // Sharing now succeeds
+    // Sharing now succeeds after confirming Gmail dialog
     await user.click(screen.getByRole("button", { name: "Share" }));
     await user.click(
-      screen.getByRole("menuitem", { name: /Email via Outlook \/ Default Mail/i }),
+      screen.getByRole("menuitem", { name: /Email via Gmail/i }),
+    );
+    const gmailDialog = await screen.findByTestId("share-dialog");
+    await user.click(
+      within(gmailDialog).getByRole("button", { name: /Copy & Open Gmail/i }),
     );
     await waitFor(() => {
       expect(fake.sharedDocuments).toHaveLength(2);
     });
-    expect(fake.sharedDocuments[1].response).toEqual({
-      status: "shared",
-      channel: "outlook",
-      path: "C:/Docs/spec.pdf",
-      fileName: "spec.pdf",
-      hint: null,
-    });
+    expect(fake.sharedDocuments[1].response.status).toBe("shared");
+    expect(fake.sharedDocuments[1].request.channel).toBe("gmail");
+    expect(fake.sharedDocuments[1].request.path).toBe("C:/Docs/spec.pdf");
   });
 });
 

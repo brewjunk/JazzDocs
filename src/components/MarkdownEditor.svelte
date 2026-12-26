@@ -26,9 +26,6 @@
   } from "../lib/markdownSearch";
   import FindReplaceBar from "./FindReplaceBar.svelte";
   import RawMarkdownPane from "./RawMarkdownPane.svelte";
-  import ZoomPill from "./ZoomPill.svelte";
-
-  const ZOOM_PILL_HIDE_MS = 1500;
 
   interface Props {
     documentId: string;
@@ -68,8 +65,6 @@
   let activeMatchIndex = $state(0);
 
   let zoom = $state(100);
-  let zoomPillVisible = $state(false);
-  let zoomPillTimer: ReturnType<typeof setTimeout> | null = null;
 
   const histories = new Map<string, MarkdownHistory>();
 
@@ -82,15 +77,6 @@
   const clampedMatchIndex = $derived(
     matches.length === 0 ? 0 : activeMatchIndex % matches.length,
   );
-
-  function showZoomPill() {
-    zoomPillVisible = true;
-    if (zoomPillTimer) clearTimeout(zoomPillTimer);
-    zoomPillTimer = setTimeout(() => {
-      zoomPillVisible = false;
-      zoomPillTimer = null;
-    }, ZOOM_PILL_HIDE_MS);
-  }
 
   function adjustZoom(deltaPercent: number) {
     setZoom(zoom + deltaPercent);
@@ -106,12 +92,10 @@
 
   export function resetZoom() {
     zoom = 100;
-    showZoomPill();
   }
 
   export function setZoom(percent: number) {
     zoom = Math.min(MARKDOWN_MAX_ZOOM, Math.max(MARKDOWN_MIN_ZOOM, Math.round(percent)));
-    showZoomPill();
   }
 
   $effect(() => {
@@ -257,7 +241,6 @@
   });
 
   onDestroy(() => {
-    if (zoomPillTimer) clearTimeout(zoomPillTimer);
     editor?.destroy();
     editor = null;
   });
@@ -341,8 +324,6 @@
       onClose={onCloseFindBar}
     />
   {/if}
-
-  <ZoomPill {zoom} visible={zoomPillVisible} />
 
   <div class="flex-1 overflow-auto">
     <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col px-8 py-6">

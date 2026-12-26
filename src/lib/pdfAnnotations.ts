@@ -60,6 +60,16 @@ export const INK_THICKNESS_OPTIONS: readonly InkThicknessOption[] = [
 export const DEFAULT_INK_COLOR = INK_PALETTE[0].hex;
 export const DEFAULT_INK_STROKE_WIDTH = INK_THICKNESS_OPTIONS[1].widthPt;
 
+export const HIGHLIGHT_BRUSH_THICKNESS_OPTIONS: readonly InkThicknessOption[] = [
+  { id: "thin", label: "Thin", widthPt: 10 },
+  { id: "medium", label: "Medium", widthPt: 16 },
+  { id: "thick", label: "Thick", widthPt: 24 },
+] as const;
+
+export const DEFAULT_HIGHLIGHT_BRUSH_WIDTH =
+  HIGHLIGHT_BRUSH_THICKNESS_OPTIONS[1].widthPt;
+export const HIGHLIGHT_BRUSH_OPACITY = 0.42;
+
 export const NOTE_PIN_SIZE_NORM = 0.032;
 
 const RECT_EPSILON = 1e-4;
@@ -109,6 +119,7 @@ export function annotationsEqual(
       x.rects.length !== y.rects.length ||
       xStrokes.length !== yStrokes.length ||
       Math.abs((x.strokeWidth ?? 0) - (y.strokeWidth ?? 0)) > RECT_EPSILON ||
+      Math.abs((x.opacity ?? 1) - (y.opacity ?? 1)) > RECT_EPSILON ||
       Math.abs((x.fontSize ?? 0) - (y.fontSize ?? 0)) > RECT_EPSILON
     ) {
       return false;

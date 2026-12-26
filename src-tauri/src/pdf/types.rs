@@ -168,6 +168,8 @@ pub struct PdfAnnotation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_width: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
 }
 

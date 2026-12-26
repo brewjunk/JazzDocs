@@ -303,37 +303,26 @@ describe("Live Inline GFM Markdown Editor", () => {
     await user.click(screen.getByRole("button", { name: "Open Document" }));
     const editorRegion = await screen.findByTestId("markdown-editor-viewport");
 
-    // No zoom pill and no permanent status bar initially
+    // No zoom pill popup and no permanent status bar
     expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     // Ctrl + Wheel up zooms in smoothly
     await fireEvent.wheel(editorRegion, { ctrlKey: true, deltaY: -200 });
-    expect(await screen.findByTestId("zoom-pill")).toHaveTextContent("120%");
     expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("1.2");
+    expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
 
     // Clamps at 250% maximum
     await fireEvent.wheel(editorRegion, { ctrlKey: true, deltaY: -2000 });
-    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("250%");
     expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("2.5");
 
     // Clamps at 50% minimum
     await fireEvent.wheel(editorRegion, { ctrlKey: true, deltaY: 3000 });
-    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("50%");
     expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("0.5");
 
     // Ctrl+0 resets to 100%
     await user.keyboard("{Control>}0{/Control}");
-    expect(screen.getByTestId("zoom-pill")).toHaveTextContent("100%");
     expect(editorRegion.style.getPropertyValue("--md-zoom")).toBe("1");
-
-    // Zoom pill auto-fades away without leaving a permanent status bar
-    await waitFor(
-      () => {
-        expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
-      },
-      { timeout: 3000 },
-    );
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 

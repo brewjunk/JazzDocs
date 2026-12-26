@@ -28,6 +28,7 @@
     clampTextBoxRect,
     clampTextBoxResizeRect,
     computeInkBounds,
+    DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
     DEFAULT_HIGHLIGHT_COLOR,
     DEFAULT_INK_COLOR,
     DEFAULT_INK_STROKE_WIDTH,
@@ -39,6 +40,7 @@
     DEFAULT_TEXT_BOX_WIDTH_NORM,
     DEFAULT_UNDERLINE_COLOR,
     extractSelectionFromPdfPages,
+    HIGHLIGHT_BRUSH_OPACITY,
     HIGHLIGHT_PALETTE,
     INK_PALETTE,
     INK_THICKNESS_OPTIONS,
@@ -74,9 +76,8 @@
     type PdfAnnotationTool,
   } from "./PdfAnnotationStrip.svelte";
   import PdfPageManager from "./PdfPageManager.svelte";
-  import ZoomPill from "./ZoomPill.svelte";
+  import PdfPageNavigator from "./PdfPageNavigator.svelte";
 
-  const ZOOM_PILL_HIDE_MS = 1500;
   const ZOOM_RENDER_DEBOUNCE_MS = 90;
   const SEARCH_DEBOUNCE_MS = 120;
 
@@ -177,8 +178,6 @@
   let unlocking = $state(false);
 
   let zoom = $state(100);
-  let zoomPillVisible = $state(false);
-  let zoomPillTimer: ReturnType<typeof setTimeout> | null = null;
   let renderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -195,8 +194,12 @@
 
   let activeTool = $state<PdfAnnotationTool>("select");
   let activeHighlightColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
+  let activeHighlightBrushWidth = $state<number>(DEFAULT_HIGHLIGHT_BRUSH_WIDTH);
   let activeInkColor = $state<string>(DEFAULT_INK_COLOR);
   let activeInkWidth = $state<number>(DEFAULT_INK_STROKE_WIDTH);
+  const isFreehandTool = $derived(
+    activeTool === "ink" || activeTool === "highlightBrush",
+  );
   let pendingSelection = $state<PdfTextSelectionResult | null>(null);
   let selectedAnnotationId = $state<string | null>(null);
   let textDraft = $state("");
@@ -252,6 +255,12 @@
   let nextUserBookmarkSeq = 1;
 
   const docLayout = $derived(computePageLayout(pages, zoom));
+  const currentPageNumber = $derived(
+    pages.length === 0
+      ? 0
+      : (scrollTopToBookmarkLocation(docLayout.layouts, pages, scrollTop)
+          ?.pageIndex ?? 0) + 1,
+  );
   const stageWidth = $derived(
     computeStageWidth(docLayout.maxPageWidth, viewportWidth),
   );
@@ -349,15 +358,6 @@
     });
   });
 
-  function showZoomPill() {
-    zoomPillVisible = true;
-    if (zoomPillTimer) clearTimeout(zoomPillTimer);
-    zoomPillTimer = setTimeout(() => {
-      zoomPillVisible = false;
-      zoomPillTimer = null;
-    }, ZOOM_PILL_HIDE_MS);
-  }
-
   function applyZoom(
     nextZoomRaw: number,
     anchor?: { cursorX: number; cursorY: number },
@@ -383,7 +383,6 @@
     // so WebView2 does not clamp scrollLeft/scrollTop against pre-zoom dimensions.
     flushSync(() => {
       zoom = nextZoom;
-      showZoomPill();
     });
 
     if (effectiveAnchor && container && nextZoom !== prevZoom) {
@@ -477,6 +476,16 @@
       bookmark.yPt,
     );
     if (targetTop === null) return;
+    scrollContainer.scrollTop = targetTop;
+    scrollTop = targetTop;
+  }
+
+  function handleGoToPage(pageNumber: number) {
+    if (!scrollContainer || pages.length === 0) return;
+    const targetIndex = Math.max(0, Math.min(pages.length - 1, pageNumber - 1));
+    const layout = docLayout.layouts[targetIndex];
+    if (!layout) return;
+    const targetTop = Math.max(0, Math.round(layout.top - 16));
     scrollContainer.scrollTop = targetTop;
     scrollTop = targetTop;
   }
@@ -604,6 +613,19 @@
   function handleToggleTextBox() {
     pendingSelection = null;
     activeTool = activeTool === "textBox" ? "select" : "textBox";
+  }
+
+  function handleToggleHighlightBrush() {
+    commitAnnotationText();
+    commitTextBlockEdit();
+    pendingSelection = null;
+    selectedAnnotationId = null;
+    selectedImageId = null;
+    activeTool = activeTool === "highlightBrush" ? "select" : "highlightBrush";
+  }
+
+  function handleSelectHighlightBrushWidth(widthPt: number) {
+    activeHighlightBrushWidth = widthPt;
   }
 
   function handleToggleInk() {
@@ -892,7 +914,7 @@
     if (
       activeTool === "note" ||
       activeTool === "textBox" ||
-      activeTool === "ink" ||
+      isFreehandTool ||
       activeTool === "editText" ||
       textBoxDrag !== null ||
       imageDrag !== null ||
@@ -939,10 +961,15 @@
   }
 
   function handlePageMouseDown(event: MouseEvent, pageIndex: number) {
-    if (locked || !docId || activeTool !== "ink" || event.button !== 0) return;
+    if (locked || !docId || !isFreehandTool || event.button !== 0) return;
     const pageEl = event.currentTarget as HTMLElement | null;
     if (!pageEl) return;
     event.preventDefault();
+
+    const brushMode = activeTool === "highlightBrush";
+    const strokeColor = brushMode ? activeHighlightColor : activeInkColor;
+    const strokeWidth = brushMode ? activeHighlightBrushWidth : activeInkWidth;
+    const strokeOpacity = brushMode ? HIGHLIGHT_BRUSH_OPACITY : undefined;
 
     const startPt = clientToNormalizedPoint(event.clientX, event.clientY, pageEl);
     drawingInk = { pageIndex, pageEl, points: [startPt] };
@@ -978,11 +1005,12 @@
           kind: "ink",
           pageIndex: finished.pageIndex,
           rects: [bounds],
-          color: activeInkColor,
+          color: strokeColor,
           quotedText: "",
           note: "",
           inkStrokes: strokes,
-          strokeWidth: activeInkWidth,
+          strokeWidth,
+          ...(strokeOpacity !== undefined ? { opacity: strokeOpacity } : {}),
         };
         onAnnotationsChange([...annotations, created]);
       },
@@ -1546,7 +1574,6 @@
   });
 
   onDestroy(() => {
-    if (zoomPillTimer) clearTimeout(zoomPillTimer);
     if (renderDebounceTimer) clearTimeout(renderDebounceTimer);
     if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     activeWindowDragCleanup?.();
@@ -1656,17 +1683,26 @@
       />
     {/if}
 
-    <ZoomPill {zoom} visible={zoomPillVisible} />
+    {#if !pageManagerOpen && pages.length > 0}
+      <PdfPageNavigator
+        currentPage={currentPageNumber}
+        pageCount={pages.length}
+        onGoToPage={handleGoToPage}
+      />
+    {/if}
 
     {#if annotationStripOpen}
       <PdfAnnotationStrip
         {activeTool}
         {activeHighlightColor}
+        {activeHighlightBrushWidth}
         {activeInkColor}
         {activeInkWidth}
         hasTextSelection={pendingSelection !== null}
         onSelectHighlight={handleSelectHighlight}
+        onToggleHighlightBrush={handleToggleHighlightBrush}
         onSelectHighlightColor={handleSelectHighlightColor}
+        onSelectHighlightBrushWidth={handleSelectHighlightBrushWidth}
         onSelectUnderline={handleSelectUnderline}
         onSelectStrikethrough={handleSelectStrikethrough}
         onTogglePinNote={handleTogglePinNote}
@@ -1720,7 +1756,7 @@
             role="presentation"
             style={`top: ${item.layout.top}px; left: 50%; transform: translateX(-50%); width: ${item.layout.width}px; height: ${item.layout.height}px;`}
             class={`absolute overflow-visible bg-white shadow-sm ring-1 ring-black/10 dark:ring-black/40 ${
-              activeTool === "note" || activeTool === "textBox" || activeTool === "ink"
+              activeTool === "note" || activeTool === "textBox" || isFreehandTool
                 ? "cursor-crosshair select-none"
                 : ""
             }`}
@@ -1766,20 +1802,21 @@
                   {#if annot.kind === "ink" && annot.inkStrokes}
                     <g
                       role="button"
-                      tabindex={activeTool === "ink" ? -1 : 0}
+                      tabindex={isFreehandTool ? -1 : 0}
                       data-testid="pdf-annotation"
                       data-annotation-id={annot.id}
                       data-annotation-kind="ink"
                       data-annotation-color={annot.color}
                       data-stroke-width={annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH}
                       aria-label={`Freehand Ink on page ${annot.pageIndex + 1}`}
+                      style={annot.opacity !== undefined && annot.opacity < 0.99 ? "mix-blend-mode: multiply;" : undefined}
                       onclick={(e) => {
-                        if (activeTool === "ink") return;
+                        if (isFreehandTool) return;
                         e.stopPropagation();
                         selectAnnotation(annot, false);
                       }}
                       onkeydown={(e) => {
-                        if (activeTool === "ink") return;
+                        if (isFreehandTool) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           e.stopPropagation();
@@ -1795,13 +1832,14 @@
                           stroke-width={Math.max(14, (annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * pageScale(item.layout) + 10)}
                           stroke-linecap="round"
                           stroke-linejoin="round"
-                          pointer-events={activeTool === "ink" ? "none" : "stroke"}
+                          pointer-events={isFreehandTool ? "none" : "stroke"}
                           class="cursor-pointer"
                         />
                         <path
                           d={buildSmoothSvgPath(stroke, item.layout.width, item.layout.height)}
                           fill="none"
                           stroke={annot.color}
+                          stroke-opacity={annot.opacity ?? 1}
                           stroke-width={(annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * pageScale(item.layout)}
                           stroke-linecap="round"
                           stroke-linejoin="round"
@@ -1829,10 +1867,12 @@
                     data-testid="pdf-ink-preview"
                     d={buildSmoothSvgPath(drawingInk.points, item.layout.width, item.layout.height)}
                     fill="none"
-                    stroke={activeInkColor}
-                    stroke-width={activeInkWidth * pageScale(item.layout)}
+                    stroke={activeTool === "highlightBrush" ? activeHighlightColor : activeInkColor}
+                    stroke-opacity={activeTool === "highlightBrush" ? HIGHLIGHT_BRUSH_OPACITY : 1}
+                    stroke-width={(activeTool === "highlightBrush" ? activeHighlightBrushWidth : activeInkWidth) * pageScale(item.layout)}
                     stroke-linecap="round"
                     stroke-linejoin="round"
+                    style={activeTool === "highlightBrush" ? "mix-blend-mode: multiply;" : undefined}
                     pointer-events="none"
                   />
                 {/if}
@@ -1884,7 +1924,7 @@
                         }}
                         role="presentation"
                         style={`left: ${(effectiveTextBoxRect(annot)!.left) * 100}%; top: ${(effectiveTextBoxRect(annot)!.top) * 100}%; width: ${(effectiveTextBoxRect(annot)!.width) * 100}%; height: ${(effectiveTextBoxRect(annot)!.height) * 100}%; color: ${annot.color};`}
-                        class={`${activeTool === "ink" ? "pointer-events-none" : "pointer-events-auto"} absolute flex flex-col rounded border bg-white/90 shadow-xs ${
+                        class={`${isFreehandTool ? "pointer-events-none" : "pointer-events-auto"} absolute flex flex-col rounded border bg-white/90 shadow-xs ${
                           selectedAnnotationId === annot.id
                             ? "z-20 border-zinc-900 ring-1 ring-zinc-900/40"
                             : "border-zinc-400/70 hover:border-zinc-600"

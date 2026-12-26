@@ -271,6 +271,7 @@ fn recovery_cache_restores_markdown_untitled_and_pdf_edits_after_simulated_crash
                             note: "Check before publishing".to_string(),
                             ink_strokes: vec![],
                             stroke_width: None,
+                            opacity: None,
                             font_size: None,
                         }],
                         page_specs: None,

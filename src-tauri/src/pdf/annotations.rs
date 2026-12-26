@@ -116,6 +116,7 @@ pub(super) fn read_page_text_spans(
 struct LopdfAnnotationExtra {
     ink_strokes: Vec<Vec<PdfNormalizedPoint>>,
     stroke_width: Option<f32>,
+    opacity: Option<f32>,
     font_size: Option<f32>,
     da_color: Option<String>,
 }
@@ -232,6 +233,11 @@ fn read_lopdf_annotation_extras(
             }
 
             if subtype == b"Ink" {
+                if let Some(ca) = dict.get(b"CA").ok().and_then(lopdf_object_to_f64) {
+                    if ca.is_finite() && ca > 0.0 && ca < 0.99 {
+                        extra.opacity = Some(ca as f32);
+                    }
+                }
                 if let Some(ink_list_obj) = dict.get(b"InkList").ok() {
                     if let Some(paths) = resolve_lopdf_array(&doc, ink_list_obj) {
                         for path_obj in paths {
@@ -373,6 +379,11 @@ pub(super) fn read_annotations(doc: &PdfDocument<'_>, path: &Path) -> Vec<PdfAnn
                     Vec::new()
                 },
                 stroke_width,
+                opacity: if kind == PdfAnnotationKind::Ink {
+                    extra.opacity
+                } else {
+                    None
+                },
                 font_size,
             });
         }
@@ -658,6 +669,12 @@ pub(super) fn embed_annotations_in_pdf(
                 }
                 let opacity = if annot.kind == PdfAnnotationKind::Highlight {
                     0.4_f64
+                } else if annot.kind == PdfAnnotationKind::Ink {
+                    annot
+                        .opacity
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .map(|v| f64::from(v).clamp(0.05, 1.0))
+                        .unwrap_or(1.0_f64)
                 } else {
                     1.0_f64
                 };
