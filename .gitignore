@@ -15,3 +15,6 @@ src-tauri/resources/pdfium.dll
 .DS_Store
 Thumbs.db
 *.log
+
+# .claude stuff
+.claude/
