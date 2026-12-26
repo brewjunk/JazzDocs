@@ -346,7 +346,7 @@ export function createTauriIpc(): JazzDocsIpc {
       return new URLSearchParams(window.location.search).get("newWindow") === "1";
     },
     resolveAssetUrl(path: string) {
-      return convertFileSrc(path);
+      return convertFileSrc(path, "localimage");
     },
     async minimizeWindow() {
       await getCurrentWindow().minimize();

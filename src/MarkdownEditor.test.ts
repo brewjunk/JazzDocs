@@ -77,7 +77,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     const img = screen.getByAltText("Diagram") as HTMLImageElement;
     expect(img).toBeInTheDocument();
     expect(img.getAttribute("src")).toBe(
-      `asset://localhost/${encodeURIComponent("C:/Docs/images/diagram.png")}`,
+      `http://localimage.localhost/${encodeURIComponent("C:/Docs/images/diagram.png")}`,
     );
 
     // Toggling a task checklist item updates the serialized Markdown cleanly on save

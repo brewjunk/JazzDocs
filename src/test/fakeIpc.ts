@@ -1216,7 +1216,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       return isSecondary;
     },
     resolveAssetUrl(path: string): string {
-      return `asset://localhost/${encodeURIComponent(path)}`;
+      return `http://localimage.localhost/${encodeURIComponent(path)}`;
     },
     async minimizeWindow(): Promise<void> {
       windowActions.push("minimize");

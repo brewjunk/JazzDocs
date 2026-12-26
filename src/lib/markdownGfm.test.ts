@@ -102,6 +102,24 @@ describe("GFM Markdown Round-Trip", () => {
     ).toBe("https://example.com/pic.png");
   });
 
+  it("never shows an image from a network path but keeps its address when saving", () => {
+    const toAsset = (absPath: string) => `asset://local/${absPath}`;
+
+    for (const src of [
+      "\\\\server\\share\\a.png",
+      "//server/share/a.png",
+      "/\\server/share/a.png",
+      "\\/server/share/a.png",
+      "/\t/server/share/a.png",
+    ]) {
+      expect(resolveMarkdownImageUrl(src, "C:/Docs/notes.md", toAsset)).toBe("");
+      expect(resolveMarkdownImageUrl(src, null, toAsset)).toBe("");
+    }
+
+    const saved = roundTripMarkdown('<img src="\\\\server\\share\\a.png" alt="Plan">');
+    expect(saved).toBe("![Plan](\\\\server\\share\\a.png)");
+  });
+
   it("strips dangerous image URLs in resolveMarkdownImageUrl", () => {
     const toAsset = (absPath: string) => `asset://local/${absPath}`;
 
