@@ -953,7 +953,7 @@ pub fn render_markdown_to_pdf_bytes(
     Ok(layout.into_pdf_bytes())
 }
 
-fn percent_decode_path(input: &str) -> String {
+pub(crate) fn percent_decode_path(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -993,8 +993,9 @@ fn resolve_local_image_path(src: &str, base_dir: Option<&Path>) -> Option<PathBu
     } else {
         base_dir?.join(candidate)
     };
-    crate::ipc_validation::validate_existing_file_path(
+    crate::ipc_validation::validate_document_image_path(
         &full_path,
+        base_dir,
         crate::ipc_validation::IMAGE_EXTENSIONS,
     )
     .ok()

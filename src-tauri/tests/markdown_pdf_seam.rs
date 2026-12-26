@@ -299,3 +299,55 @@ fn prints_active_markdown_document_as_light_paper_pdf_via_desktop_adapter() {
     core.pdf().close_pdf_document(&doc.doc_id);
 }
 
+
+/// The same file as `path`, addressed through this machine's own network share.
+#[cfg(windows)]
+fn as_network_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let (drive, rest) = raw.split_once(':').expect("temp path has a drive letter");
+    format!(r"\\localhost\{drive}${rest}")
+}
+
+#[cfg(windows)]
+#[test]
+fn exporting_never_reads_images_from_network_locations() {
+    let dir = TempDir::new().expect("docs dir");
+    let core = AppCore::new(dir.path().join("appdata")).expect("init core");
+    let image = dir.path().join("chart.png");
+    write_solid_png(&image, 20, 20, [0, 0, 255, 255]);
+    let source = dir.path().join("report.md");
+    fs::write(&source, "# Report").expect("write source");
+
+    let contains_image = |image_src: &str| {
+        let output = dir.path().join("out.pdf");
+        core.export_markdown_to_pdf(&format!("![chart]({image_src})"), Some(&source), &output)
+            .expect("export Markdown Document");
+        String::from_utf8_lossy(&fs::read(&output).expect("read export")).contains("/Subtype /Image")
+    };
+
+    assert!(contains_image("chart.png"), "a local image must be exported");
+
+    let network = as_network_path(&image);
+    for image_src in [
+        network.clone(),
+        network.replace('\\', "/"),
+        network.replacen(r"\\", r"/\", 1),
+        network.replacen(r"\\", r"\/", 1),
+        network.replacen(r"\\", "%5C%5C", 1),
+        network.replacen(r"\\", "%2F%2F", 1),
+        network.replacen(r"\\", r"\\?\UNC\", 1),
+        format!("<{network}>"),
+    ] {
+        assert!(!contains_image(&image_src), "read an image over the network: {image_src}");
+    }
+
+    // A Document the user opened from a share may still use images beside it.
+    let output = dir.path().join("from-share.pdf");
+    core.export_markdown_to_pdf(
+        "![chart](chart.png)",
+        Some(Path::new(&as_network_path(&source))),
+        &output,
+    )
+    .expect("export a Markdown Document opened from a share");
+    assert!(String::from_utf8_lossy(&fs::read(&output).unwrap()).contains("/Subtype /Image"));
+}

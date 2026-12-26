@@ -1,6 +1,7 @@
 import type { Mark, Node as PMNode } from "@tiptap/pm/model";
 import { Marked } from "marked";
 import {
+  isNetworkImagePath,
   isSafeMarkdownImageUrl,
   sanitizeMarkdownHtml,
 } from "./markdownSanitize";
@@ -434,9 +435,9 @@ export function resolveMarkdownImageUrl(
   resolveAssetUrl: (absPath: string) => string,
 ): string {
   const trimmed = src.trim();
-  if (!trimmed || !isSafeMarkdownImageUrl(trimmed)) return "";
+  if (!trimmed || !isSafeMarkdownImageUrl(trimmed) || isNetworkImagePath(trimmed)) return "";
 
-  if (/^(https?:|data:|asset:)/i.test(trimmed)) {
+  if (/^(https?:|data:)/i.test(trimmed)) {
     return trimmed;
   }
 

@@ -3,6 +3,7 @@ pub mod desktop;
 pub mod fs_util;
 pub mod ipc_validation;
 pub mod launch;
+pub mod local_image;
 pub mod markdown_pdf;
 mod overlay;
 pub mod pdf;
@@ -552,6 +553,14 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(
+            local_image::LOCAL_IMAGE_SCHEME,
+            |_context, request, responder| {
+                tauri::async_runtime::spawn_blocking(move || {
+                    responder.respond(local_image::local_image_response(request.uri().path()));
+                });
+            },
+        )
         .setup(move |app| {
             app.manage(Arc::clone(&launch_router));
             let app_data_dir = match std::env::var_os("JAZZDOCS_APP_DATA_DIR") {

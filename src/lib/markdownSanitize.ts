@@ -2,7 +2,7 @@ import DOMPurify from "dompurify";
 
 const SAFE_LINK_PROTOCOL_RE = /^(https?:|mailto:)/i;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i;
-const SAFE_IMAGE_SCHEME_RE = /^(https?:|asset:)/i;
+const SAFE_IMAGE_SCHEME_RE = /^https?:/i;
 const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
 const ANY_URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
@@ -17,6 +17,14 @@ export function isSafeMarkdownLinkUrl(rawUrl: string): boolean {
   const normalized = normalizeUrlForSchemeCheck(rawUrl);
   if (!normalized) return false;
   return SAFE_LINK_PROTOCOL_RE.test(normalized);
+}
+
+/**
+ * True for paths such as `\\server\share\a.png`. Windows and browsers both accept any mix
+ * of two leading slashes, and loading one sends the user's credentials to that server.
+ */
+export function isNetworkImagePath(rawUrl: string): boolean {
+  return /^[\\/]{2}/.test(normalizeUrlForSchemeCheck(rawUrl));
 }
 
 export function isSafeMarkdownImageUrl(rawUrl: string): boolean {
@@ -113,8 +121,8 @@ function getPurifier(): ReturnType<typeof DOMPurify> | null {
       }
       if (attr === "src") {
         if (node.tagName === "IMG" && isSafeMarkdownImageUrl(data.attrValue)) {
-          // Allow validated Windows drive paths (C:\...) and Tauri asset: URLs
-          // that DOMPurify's default URI regex otherwise treats as unknown schemes.
+          // Allow validated Windows drive paths (C:\...) that
+          // DOMPurify's default URI regex otherwise treats as unknown schemes.
           data.forceKeepAttr = true;
         } else {
           data.keepAttr = false;
