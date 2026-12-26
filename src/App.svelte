@@ -1400,6 +1400,7 @@
         title: s.title,
         pendingOverlay: s.buildRecoveryOverlay(),
         hasUnsavedChanges: s.isDirty,
+        docId: s.docId,
       };
     });
     return {
@@ -1988,6 +1989,7 @@
                     await pdfTab.session.applyRecoveredOverlay(
                       rTab.pendingOverlay,
                       () => disposed,
+                      rTab.editedVersion,
                     );
                   } else if (pdfTab.session.locked) {
                     pdfTab.session.deferredRecoveryOverlay = rTab.pendingOverlay;

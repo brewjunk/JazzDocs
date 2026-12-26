@@ -797,6 +797,7 @@
       pageIndex: current.pageIndex,
       objectIndex: current.objectIndex,
       text: editingTextDraft,
+      originalText: current.text,
     });
     await onTextEditsChange(next);
   }

@@ -402,7 +402,12 @@ fn embed_document_and_reload<'a>(
         &tmp_path,
     )
     .and_then(|()| {
-        let embedded = load_pdf_from_disk(pdfium, &tmp_path, None)?;
+        let embedded = load_pdf_from_disk(pdfium, &tmp_path, None).map_err(|_| {
+            CoreError::Pdf(format!(
+                "Your edits could not be saved into '{}'. The PDF Document was not changed.",
+                path.display()
+            ))
+        })?;
         let mut document = read_document_info(doc_id.clone(), &tmp_path, None, &embedded)?;
         document.path = path.to_string_lossy().to_string();
         document.title = super::document_title(&path);
@@ -416,19 +421,20 @@ fn embed_document_and_reload<'a>(
         }
     };
 
-    if read_file_stamp(&path) != expected_stamp {
-        drop(embedded);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Ok(EmbedOutcome::ChangedOnDisk);
-    }
-
     let stamp = read_file_stamp(&tmp_path);
     // Release the handles on the old document, because Windows does not let us replace it
     // otherwise.
     let previous = open_docs
         .remove(&doc_id)
         .map(|entry| (entry.page_specs, entry.text_edits));
-    if let Err(err) = crate::fs_util::rename_over(&tmp_path, &path) {
+    // Checked in every attempt: whoever has the document locked may be writing it.
+    let is_replaced = crate::fs_util::retry_while_locked(|| {
+        if read_file_stamp(&path) != expected_stamp {
+            return Ok(false);
+        }
+        std::fs::rename(&tmp_path, &path).map(|()| true)
+    });
+    if !matches!(is_replaced, Ok(true)) {
         drop(embedded);
         let _ = std::fs::remove_file(&tmp_path);
         if let Ok(reopened) = load_pdf_from_disk(pdfium, &path, None) {
@@ -442,7 +448,8 @@ fn embed_document_and_reload<'a>(
             }
             open_docs.insert(doc_id, entry);
         }
-        return Err(CoreError::Io(err));
+        is_replaced?;
+        return Ok(EmbedOutcome::ChangedOnDisk);
     }
 
     open_docs.insert(doc_id, OpenPdfEntry::new(embedded, path, None));
@@ -457,7 +464,7 @@ fn load_pdf_from_disk<'a>(
     validate_pdf_file_on_disk(path)?;
     pdfium.load_pdf_from_file(path, password).map_err(|e| {
         CoreError::Pdf(format!(
-            "Failed to reload PDF Document '{}': {e}",
+            "Failed to load PDF Document '{}': {e}",
             path.display()
         ))
     })

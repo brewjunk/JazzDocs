@@ -343,7 +343,7 @@ fn editing_page_text_keeps_annotations_and_the_form() {
     let before = load(&fx.path);
     let doc = fx.open();
     let mut data = unedited(&doc);
-    data.text_edits = vec![PdfTextEdit { page_index: 1, object_index: 0, text: "Rewritten".to_string() }];
+    data.text_edits = vec![PdfTextEdit { page_index: 1, object_index: 0, text: "Rewritten".to_string(), original_text: None }];
     fx.embed(&doc, data);
 
     let after = load(&fx.path);
@@ -561,4 +561,100 @@ fn saving_an_overlay_for_a_document_that_just_changed_reports_the_mismatch() {
     change_externally(&fx.path);
     let saved = fx.core.pdf().save_pdf_overlay(&doc.doc_id, my_edits(&doc)).expect("save overlay");
     assert!(saved.hash_mismatch);
+}
+
+/// Another program puts a cover page in front.
+fn insert_cover_page(path: &Path) {
+    let mut doc = load(path);
+    let first = doc.get_dictionary(page_id(&doc, 0)).unwrap().clone();
+    let root = first.get(b"Parent").unwrap().as_reference().unwrap();
+    let cover = doc.add_object(dictionary! { "Type" => "Page", "Parent" => root });
+    let pages = doc.get_dictionary_mut(root).unwrap();
+    pages.get_mut(b"Kids").unwrap().as_array_mut().unwrap().insert(0, cover.into());
+    pages.set("Count", 4);
+    doc.save(path).expect("save external change");
+}
+
+#[test]
+fn page_operations_are_not_carried_over_to_other_pages() {
+    let fx = Fixture::new();
+    let doc = fx.open();
+    insert_cover_page(&fx.path);
+    let plan = vec![original(2, 0), original(1, 0)];
+    let mut data = with_page_plan(unedited(&doc), plan);
+    data.annotations.push(new_note(1, "Mine"));
+
+    let copy = fx.path.with_file_name("copy.pdf");
+    fx.core.pdf().save_pdf_copy(&doc.doc_id, &copy, data.clone()).expect_err("cannot fit");
+    assert!(!copy.exists());
+
+    let kept = fx.core.pdf().keep_pdf_overlay(&doc.doc_id, data).expect("keep");
+    assert_eq!(kept.page_count, 4);
+    let overlay = kept.overlay.clone().expect("overlay");
+    assert_eq!(overlay.data.page_specs, None);
+    let before = load(&fx.path);
+    fx.embed(&kept, overlay.data);
+    let after = load(&fx.path);
+    for name in ["grace-1", "alan-1"] {
+        let id = find_object(&before, "NM", name);
+        assert_eq!(after.objects.get(&id), before.objects.get(&id), "{name}");
+    }
+    let saved = fx.open();
+    assert_eq!(saved.page_count, 4);
+    assert!(notes(&saved).contains(&"Mine"));
+    assert_eq!(field(&saved, "applicant.city").value, "Paris");
+}
+
+#[test]
+fn an_overlay_whose_merged_document_has_moved_keeps_the_other_annotations() {
+    let fx = Fixture::new();
+    let other = fx.path.with_file_name("other.pdf");
+    std::fs::copy(&fx.path, &other).expect("copy");
+    let doc = fx.open();
+    let mut plan: Vec<_> = (0..3).map(|page| original(page, 0)).collect();
+    plan.insert(0, PdfPageSpec {
+        source: PdfPageSource::External { path: other.to_string_lossy().to_string(), page_index: 0 },
+        rotation_delta: 0,
+    });
+    fx.core.pdf().save_pdf_overlay(&doc.doc_id, with_page_plan(unedited(&doc), plan)).expect("save");
+    fx.core.pdf().close_pdf_document(&doc.doc_id);
+    std::fs::remove_file(&other).expect("move away");
+
+    let before = load(&fx.path);
+    let reopened = fx.open();
+    let overlay = reopened.overlay.clone().expect("overlay");
+    fx.embed(&reopened, overlay.data);
+    assert!(changed_objects(&before, &load(&fx.path)).is_empty());
+}
+
+#[test]
+fn edits_recovered_after_a_crash_are_not_put_on_a_newer_document_unasked() {
+    let fx = Fixture::new();
+    let doc = fx.open();
+    fx.core.pdf().poll_external_pdf_changes();
+    let version = fx.core.pdf().edited_version(&doc.doc_id).expect("version");
+    fx.core.pdf().close_pdf_document(&doc.doc_id);
+
+    let unchanged = fx.open();
+    assert!(!fx.core.pdf().resume_pdf_edits(&unchanged.doc_id, version.clone()).expect("resume"));
+    fx.core.pdf().close_pdf_document(&unchanged.doc_id);
+
+    change_externally(&fx.path);
+    let reopened = fx.open();
+    assert!(fx.core.pdf().resume_pdf_edits(&reopened.doc_id, version).expect("resume"));
+    let refused = fx.core.pdf().embed_pdf_document(&reopened.doc_id, my_edits(&doc)).expect("embed");
+    assert_eq!(refused, EmbedPdfResult::Conflict);
+    let kept = fx.core.pdf().keep_pdf_overlay(&reopened.doc_id, my_edits(&doc)).expect("keep");
+    assert_has_both_edits(&kept);
+}
+
+#[test]
+fn a_change_that_saving_a_copy_finds_first_is_still_reported() {
+    let fx = Fixture::new();
+    let doc = fx.open();
+    change_externally(&fx.path);
+    let copy = fx.path.with_file_name("copy.pdf");
+    fx.core.pdf().save_pdf_copy(&doc.doc_id, &copy, unedited(&doc)).expect("copy");
+    assert_eq!(fx.core.pdf().poll_external_pdf_changes().len(), 1);
+    assert!(fx.core.pdf().poll_external_pdf_changes().is_empty());
 }

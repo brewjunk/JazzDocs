@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PDF_CHANGED_ON_DISK_MESSAGE,
+  PDF_EDITS_NOT_KEPT_MESSAGE,
   PdfDocumentSession,
 } from "./pdfSession.svelte";
 import { createFakeIpc } from "../test/fakeIpc";
@@ -129,6 +130,20 @@ describe("PdfDocumentSession (direct seam tests)", () => {
     expect(session.hasOverlay).toBe(false);
     expect(session.isDirty).toBe(true);
     expect(errors.at(-1)).toBe(PDF_CHANGED_ON_DISK_MESSAGE);
+  });
+
+  it("says so when page changes no longer fit the newer PDF Document", async () => {
+    const errors: Array<string | null> = [];
+    const { fake, session } = await openSampleSession({
+      onError: (msg) => errors.push(msg),
+    });
+    await session.deletePages([2]);
+    const keep = fake.ipc.keepPdfOverlay.bind(fake.ipc);
+    fake.ipc.keepPdfOverlay = (docId, data) => keep(docId, { ...data, pageSpecs: null });
+
+    await session.keepOverlay();
+    expect(session.pages).toHaveLength(3);
+    expect(errors.at(-1)).toBe(PDF_EDITS_NOT_KEPT_MESSAGE);
   });
 
   it("emits pageSpecs and persists deletion when deleting the trailing page", async () => {

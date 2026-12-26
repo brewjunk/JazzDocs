@@ -53,6 +53,14 @@ pub struct PdfSourceContent {
     pub form_fields: Vec<PdfFormFieldInfo>,
 }
 
+/// The version of a **PDF Document** that unsaved edits were made on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfEditedVersion {
+    pub sha256: String,
+    pub base: Option<PdfSourceContent>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfOverlaySnapshot {
@@ -67,7 +75,6 @@ pub struct PdfOverlaySnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct ExternalPdfChange {
     pub doc_id: String,
-    pub path: String,
 }
 
 impl PdfOverlaySnapshot {

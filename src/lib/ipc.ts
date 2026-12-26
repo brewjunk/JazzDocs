@@ -23,6 +23,15 @@ export interface RecoveryPdfTab {
   title: string;
   pendingOverlay: PdfOverlayData;
   hasUnsavedChanges: boolean;
+  docId?: string | null;
+  /** Filled in by the backend when the snapshot is saved. */
+  editedVersion?: PdfEditedVersion | null;
+}
+
+/** The version of a PDF Document that unsaved edits were made on. Only the backend reads `base`. */
+export interface PdfEditedVersion {
+  sha256: string;
+  base: unknown;
 }
 
 export type RecoveryTab = RecoveryMarkdownTab | RecoveryPdfTab;
@@ -120,7 +129,6 @@ export interface ExternalMarkdownChange {
 
 export interface ExternalPdfChange {
   docId: string;
-  path: string;
 }
 
 export type EmbedPdfResult =
@@ -189,6 +197,8 @@ export interface PdfTextEdit {
   pageIndex: number;
   objectIndex: number;
   text: string;
+  /** The text before the edit, to find it again after another program changed the page. */
+  originalText?: string;
 }
 
 export interface PdfImagePlacement {
@@ -364,6 +374,11 @@ export interface JazzDocsIpc {
     docId: string,
     data: PdfOverlayData,
   ): Promise<EmbedPdfResult>;
+  /** Resolves to whether the PDF Document has changed since the recovered edits were made. */
+  resumePdfEdits(
+    docId: string,
+    editedVersion: PdfEditedVersion,
+  ): Promise<boolean>;
   keepPdfOverlay(
     docId: string,
     data: PdfOverlayData,

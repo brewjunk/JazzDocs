@@ -1,6 +1,6 @@
 use crate::core::CoreError;
 use crate::fs_util;
-use crate::overlay::PdfOverlayData;
+use crate::overlay::{PdfEditedVersion, PdfOverlayData};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,11 @@ pub enum RecoveryTab {
         title: String,
         pending_overlay: PdfOverlayData,
         has_unsaved_changes: bool,
+        #[serde(default)]
+        doc_id: Option<String>,
+        /// Filled in when the snapshot is saved, from the open **PDF Document**.
+        #[serde(default)]
+        edited_version: Option<PdfEditedVersion>,
     },
 }
 

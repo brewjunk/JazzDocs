@@ -280,6 +280,8 @@ fn recovery_cache_restores_markdown_untitled_and_pdf_edits_after_simulated_crash
                         form_fields: vec![],
                     },
                     has_unsaved_changes: true,
+                    doc_id: None,
+                    edited_version: None,
                 },
             ],
         };

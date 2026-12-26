@@ -13,6 +13,7 @@ import type {
   PdfAnnotation,
   PdfBookmarkItem,
   PdfDocumentInfo,
+  PdfEditedVersion,
   PdfFormFieldInfo,
   PdfOverlayData,
   PdfOverlaySnapshot,
@@ -482,7 +483,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       }
       for (const [docId, entry] of openPdfMap) {
         if (entry.path !== path) continue;
-        for (const h of externalPdfChangeHandlers) h({ docId, path });
+        for (const h of externalPdfChangeHandlers) h({ docId });
       }
     },
     failNextPdfReload(message: string) {
@@ -548,6 +549,12 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     async saveRecoverySnapshot(snapshot: RecoverySnapshot): Promise<void> {
       runningMarker = true;
       const cloned = structuredClone(snapshot);
+      for (const tab of cloned.tabs) {
+        const entry = tab.kind === "pdf" && tab.docId ? openPdfMap.get(tab.docId) : null;
+        if (tab.kind === "pdf" && entry) {
+          tab.editedVersion = { sha256: entry.editedSha, base: null };
+        }
+      }
       recoverySnapshots.push(cloned);
       storedRecoverySnapshot = cloned.tabs.length > 0 ? cloned : null;
     },
@@ -1041,6 +1048,17 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         status: "embedded",
         document: makePdfDocumentInfo(docId, entry, null),
       };
+    },
+    async resumePdfEdits(
+      docId: string,
+      editedVersion: PdfEditedVersion,
+    ): Promise<boolean> {
+      const entry = openPdfMap.get(docId);
+      if (!entry) {
+        throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      entry.editedSha = editedVersion.sha256;
+      return getPdfSha256(entry.path) !== editedVersion.sha256;
     },
     async keepPdfOverlay(
       docId: string,

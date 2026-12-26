@@ -14,6 +14,7 @@ import type {
   MarkdownTemplateCatalog,
   OpenPdfResponse,
   PdfDocumentInfo,
+  PdfEditedVersion,
   PdfOverlayData,
   PdfOverlaySnapshot,
   PdfPageDimension,
@@ -225,6 +226,9 @@ export function createTauriIpc(): JazzDocsIpc {
     },
     embedPdfDocument(docId: string, data: PdfOverlayData) {
       return invoke<EmbedPdfResult>("embed_pdf_document", { docId, data });
+    },
+    resumePdfEdits(docId: string, editedVersion: PdfEditedVersion) {
+      return invoke<boolean>("resume_pdf_edits", { docId, editedVersion });
     },
     keepPdfOverlay(docId: string, data: PdfOverlayData) {
       return invoke<PdfDocumentInfo>("keep_pdf_overlay", { docId, data });

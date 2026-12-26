@@ -1264,11 +1264,13 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
             page_index: 0,
             object_index: std_block.object_index,
             text: "Updated Standard Heading".to_string(),
+            original_text: None,
         },
         PdfTextEdit {
             page_index: 0,
             object_index: sub_block.object_index,
             text: "Updated With Fallback Font".to_string(),
+            original_text: None,
         },
     ];
     core.pdf().apply_pdf_text_edits(&doc.doc_id, &edits)
@@ -1641,6 +1643,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
         page_index: 0,
         object_index: target_block.object_index,
         text: "Revised Clause Gamma".to_string(),
+        original_text: None,
     }];
     let overlay_images = vec![PdfImagePlacement {
         id: "img-1".to_string(),
@@ -1792,6 +1795,7 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
             page_index: 0,
             object_index: target_block.object_index,
             text: "Final Heading One".to_string(),
+            original_text: None,
         }],
         images: vec![PdfImagePlacement {
             id: "img-1".to_string(),
@@ -2086,6 +2090,7 @@ fn edits_text_inside_form_xobject_and_multiple_blocks_after_page_rotation() {
         page_index: 0,
         object_index: blocks[0].object_index,
         text: "Edited Form Heading".to_string(),
+        original_text: None,
     }];
     core.pdf()
         .apply_pdf_text_edits(&doc.doc_id, &edit)
@@ -2165,6 +2170,7 @@ fn edits_text_inside_form_xobject_and_multiple_blocks_after_page_rotation() {
         page_index: 0,
         object_index: rblocks1[1].object_index,
         text: "Subset Edited Once".to_string(),
+        original_text: None,
     }];
     core.pdf()
         .apply_pdf_text_edits(&rdoc.doc_id, &edit1)
@@ -2186,6 +2192,7 @@ fn edits_text_inside_form_xobject_and_multiple_blocks_after_page_rotation() {
             page_index: 0,
             object_index: rblocks2[0].object_index,
             text: "Standard Edited Twice".to_string(),
+            original_text: None,
         },
     ];
     core.pdf()

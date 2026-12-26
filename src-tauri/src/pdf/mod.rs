@@ -14,11 +14,11 @@ mod worker;
 
 use crate::core::CoreError;
 use crate::overlay::{
-    self, ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot, PdfSourceContent,
+    self, ExternalPdfChange, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfSourceContent,
 };
 use disk_state::{read_file_stamp, DiskState};
-use merge::{merge_edits, MergeBase};
-use std::collections::HashMap;
+use merge::{locate_text_edits, merge_edits, undo_page_plan, MergeBase};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -50,6 +50,8 @@ struct OpenPdfTrack {
     /// Another program has changed the document on disk since, and the user has not chosen yet
     /// what to do about it. Until then nothing may be embedded into it.
     changed_on_disk: bool,
+    /// Whether the app has been told about the change.
+    change_reported: bool,
     /// The content of the document in that state, or `None` if an old overlay does not tell.
     base: Option<PdfSourceContent>,
     suppress_poll: bool,
@@ -136,15 +138,18 @@ impl PdfStore {
             let mut track = OpenPdfTrack {
                 path,
                 changed_on_disk: false,
+                change_reported: false,
                 base: Some(PdfSourceContent::of_document(document)),
                 disk,
                 suppress_poll: false,
             };
             if let (Some(record), Some(sha)) = (overlay_record, track.disk.sha256.clone()) {
                 let mut snapshot = PdfOverlaySnapshot::from_record(&record, &sha);
-                apply_overlay_to_opened_pdf(&doc_id, document, &mut snapshot.data);
+                apply_page_plan_of_overlay(&doc_id, document, &mut snapshot.data);
+                apply_edits_of_overlay(&doc_id, document, &snapshot.data);
                 if snapshot.hash_mismatch {
                     track.changed_on_disk = true;
+                    track.change_reported = true;
                     track.disk.sha256 = Some(record.source_sha256);
                     track.base = record.base;
                 }
@@ -184,6 +189,7 @@ impl PdfStore {
         self.update_track(doc_id, |track| {
             track.disk = disk;
             track.changed_on_disk = false;
+            track.change_reported = false;
             track.base = Some(base);
         });
     }
@@ -208,6 +214,9 @@ impl PdfStore {
         Ok(is_changed)
     }
 
+    /// Saves the edits without touching the **PDF Document**. If that has just changed on disk,
+    /// they are saved all the same and the result reports the mismatch, so that nothing is lost.
+    /// The app does not call this while the conflict banner is open.
     pub fn save_pdf_overlay(
         &self,
         doc_id: &str,
@@ -220,7 +229,8 @@ impl PdfStore {
             let track = find_track(&open_pdfs, doc_id)?;
             (track.path.clone(), track.disk.clone(), track.base.clone())
         };
-        // The overlay belongs to the version the user was editing, whatever is on disk now.
+        // The overlay belongs to the version the user was editing, whatever is on disk now. If
+        // that was replaced before it was hashed, the empty hash matches no document.
         let edited_sha256 = disk.sha256.unwrap_or_default();
         let current_sha256 = if is_changed {
             overlay::sha256_file(&path)?
@@ -284,8 +294,14 @@ impl PdfStore {
         let theirs = PdfSourceContent::of_document(&reloaded);
         if let Some(merge) = merge {
             data = merge_edits(data, &merge, &theirs);
+            apply_page_plan_of_overlay(doc_id, &mut reloaded, &mut data);
+            data.text_edits = locate_text_edits(&data.text_edits, |page_index| {
+                worker::get_pdf_page_text_blocks(doc_id, page_index).unwrap_or_default()
+            });
+        } else {
+            apply_page_plan_of_overlay(doc_id, &mut reloaded, &mut data);
         }
-        apply_overlay_to_opened_pdf(doc_id, &mut reloaded, &mut data);
+        apply_edits_of_overlay(doc_id, &mut reloaded, &data);
         let sha256 = disk.sha256.clone().unwrap_or_default();
         let record = overlay::write_overlay(
             &self.app_data_dir,
@@ -342,8 +358,8 @@ impl PdfStore {
         let _guard = PdfPollGuard::new(self, doc_id);
         let disk = DiskState::of_stamp(read_file_stamp(&path));
         let reloaded = worker::reload_pdf_from_disk(doc_id, &path)?;
+        overlay::delete_overlay(&self.app_data_dir, &path)?;
         self.set_in_sync(doc_id, disk, PdfSourceContent::of_document(&reloaded));
-        let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
         Ok(reloaded)
     }
 
@@ -357,8 +373,6 @@ impl PdfStore {
                 .collect(),
             Err(_) => return Vec::new(),
         };
-
-        let mut changes = Vec::new();
         for (doc_id, path, disk) in candidates {
             // A document that is missing or locked right now is looked at again next time.
             let Ok(current) = disk.check(&path) else {
@@ -371,17 +385,59 @@ impl PdfStore {
                 }
                 match current {
                     Some(current) => track.disk = current,
-                    None => {
-                        track.changed_on_disk = true;
-                        changes.push(ExternalPdfChange {
-                            doc_id: doc_id.clone(),
-                            path: path.to_string_lossy().to_string(),
-                        });
-                    }
+                    None => track.changed_on_disk = true,
                 }
             });
         }
-        changes
+
+        // Includes changes that were found by saving a copy or an overlay in the meantime.
+        let Ok(mut open_pdfs) = self.open_pdfs.lock() else {
+            return Vec::new();
+        };
+        open_pdfs
+            .iter_mut()
+            .filter(|(_, track)| {
+                !track.suppress_poll && track.changed_on_disk && !track.change_reported
+            })
+            .map(|(doc_id, track)| {
+                track.change_reported = true;
+                ExternalPdfChange {
+                    doc_id: doc_id.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// The version that the edits in the open **PDF Document** are made on, for the **Recovery
+    /// Cache**. `None` until the document has been hashed, which the poll does soon after opening.
+    pub fn edited_version(&self, doc_id: &str) -> Option<PdfEditedVersion> {
+        let open_pdfs = self.lock_open_pdfs().ok()?;
+        let track = open_pdfs.get(doc_id)?;
+        Some(PdfEditedVersion {
+            sha256: track.disk.sha256.clone()?,
+            base: track.base.clone(),
+        })
+    }
+
+    /// Continues edits that were recovered after a crash. Returns whether another program has
+    /// changed the **PDF Document** since they were made. The user then has to choose, just as
+    /// if the document had stayed open.
+    pub fn resume_pdf_edits(
+        &self,
+        doc_id: &str,
+        edited: PdfEditedVersion,
+    ) -> Result<bool, CoreError> {
+        let path = self.open_pdf_path(doc_id)?;
+        if overlay::sha256_file(&path)? == edited.sha256 {
+            return Ok(false);
+        }
+        self.update_track(doc_id, |track| {
+            track.disk.sha256 = Some(edited.sha256);
+            track.base = edited.base;
+            track.changed_on_disk = true;
+            track.change_reported = true;
+        });
+        Ok(true)
     }
 
     pub fn render_pdf_page(
@@ -507,11 +563,17 @@ fn validate_overlay_data(data: &mut PdfOverlayData) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn apply_overlay_to_opened_pdf(
+/// Has to come before [`apply_edits_of_overlay`], because the edits are on the planned pages.
+fn apply_page_plan_of_overlay(
     doc_id: &str,
     document: &mut PdfDocumentInfo,
     data: &mut PdfOverlayData,
 ) {
+    // Overlays from older versions can hold the same id twice.
+    let mut used_ids = HashSet::new();
+    for annotation in &mut data.annotations {
+        annotation.id = annotations::unused_id(std::mem::take(&mut annotation.id), &mut used_ids);
+    }
     if let Some(specs) = data.page_specs.as_deref() {
         match validate_page_specs(specs)
             .and_then(|validated| worker::apply_pdf_page_plan(doc_id, &validated))
@@ -521,12 +583,15 @@ fn apply_overlay_to_opened_pdf(
                 document.pages = updated_pages;
             }
             Err(_) => {
-                // External modification or invalid external path invalidated saved page specs;
-                // drop stale page_specs while preserving annotations, bookmarks, and other overlay data.
-                data.page_specs = None;
+                // Pages are missing, here or in a merged document that has moved. The other
+                // edits go back to the pages they were made on.
+                undo_page_plan(data, &PdfSourceContent::of_document(document));
             }
         }
     }
+}
+
+fn apply_edits_of_overlay(doc_id: &str, document: &mut PdfDocumentInfo, data: &PdfOverlayData) {
     if !data.text_edits.is_empty() {
         let _ = worker::apply_pdf_text_edits(doc_id, &data.text_edits);
     }

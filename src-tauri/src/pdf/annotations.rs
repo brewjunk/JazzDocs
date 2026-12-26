@@ -319,12 +319,7 @@ pub(super) fn read_annotations(
                 .name()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("annot-p{page_index}-{annot_idx}"));
-            let mut id = name.clone();
-            let mut copy = 2;
-            while !used_ids.insert(id.clone()) {
-                id = format!("{name}-{copy}");
-                copy += 1;
-            }
+            let id = unused_id(name, &mut used_ids);
 
             let quoted_text = if kind.is_text_markup() {
                 let text_ref = page_text_opt.get_or_insert_with(|| page.text().ok());
@@ -421,6 +416,22 @@ fn same_style(a: &PdfAnnotation, b: &PdfAnnotation) -> bool {
         && same_amount(a.stroke_width, b.stroke_width, DEFAULT_INK_STROKE_WIDTH)
         && same_amount(a.opacity, b.opacity, 1.0)
         && same_amount(a.font_size, b.font_size, DEFAULT_TEXT_BOX_FONT_SIZE)
+}
+
+/// Returns `id`, with a number added if it is taken, and marks the result as taken.
+pub(super) fn unused_id(id: String, used_ids: &mut HashSet<String>) -> String {
+    let mut candidate = id.clone();
+    let mut copy = 2;
+    while !used_ids.insert(candidate.clone()) {
+        candidate = format!("{id}-{copy}");
+        copy += 1;
+    }
+    candidate
+}
+
+/// Whether two **Annotations** stand for the same entry, whatever was edited in it.
+pub(super) fn is_same_entry(a: &PdfAnnotation, b: &PdfAnnotation) -> bool {
+    a.id == b.id && a.kind == b.kind && a.page_index == b.page_index
 }
 
 /// Whether two **Annotations** have the same content, whatever their ids are.
@@ -615,9 +626,6 @@ pub(super) fn write_annotations(
     stored: &[StoredAnnotation],
     edited: &[PdfAnnotation],
 ) -> bool {
-    let is_same_entry = |a: &PdfAnnotation, b: &PdfAnnotation| {
-        a.id == b.id && a.kind == b.kind && a.page_index == b.page_index
-    };
     let mut has_changes = false;
     let pages: Vec<lopdf::ObjectId> = doc.page_iter().collect();
     for (page_index, page_id) in pages.into_iter().enumerate() {
