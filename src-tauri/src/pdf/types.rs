@@ -82,6 +82,10 @@ pub struct PdfTextEdit {
     pub page_index: usize,
     pub object_index: usize,
     pub text: String,
+    /// What the text was before the edit. It finds the text again after another program has
+    /// changed the page. Edits saved by older versions do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -12,7 +12,7 @@ pub mod templates;
 
 use core::{
     AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownTemplateCatalog,
-    ExternalMarkdownChange, EmbedPdfResult, OpenPdfResponse, PdfDocumentInfo, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
+    ExternalMarkdownChange, EmbedPdfResult, OpenPdfResponse, PdfDocumentInfo, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
     PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument,
     RecoverySnapshot, SaveMarkdownResult, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
@@ -316,6 +316,20 @@ async fn embed_pdf_document(
     run_blocking_core(core, "PDF embed document", move |core| {
         core.pdf()
             .embed_pdf_document(&doc_id, data)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn resume_pdf_edits(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    edited_version: PdfEditedVersion,
+) -> Result<bool, String> {
+    run_blocking_core(core, "PDF resume edits", move |core| {
+        core.pdf()
+            .resume_pdf_edits(&doc_id, edited_version)
             .map_err(|e| e.to_string())
     })
     .await
@@ -632,6 +646,7 @@ pub fn run() {
             apply_pdf_text_edits,
             save_pdf_overlay,
             embed_pdf_document,
+            resume_pdf_edits,
             keep_pdf_overlay,
             save_pdf_copy,
             clear_pdf_overlay,

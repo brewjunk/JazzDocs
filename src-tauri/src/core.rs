@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 
-pub use crate::overlay::{ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot};
+pub use crate::overlay::{
+    ExternalPdfChange, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot,
+};
 pub use crate::recovery::{RecoverySnapshot, RecoveryTab};
 pub use crate::templates::{
     MarkdownTemplateCatalog, MarkdownTemplateInfo, MarkdownTemplateSource,
@@ -284,8 +286,18 @@ impl AppCore {
     pub fn save_recovery_snapshot_for_window(
         &self,
         window_label: &str,
-        snapshot: RecoverySnapshot,
+        mut snapshot: RecoverySnapshot,
     ) -> Result<(), CoreError> {
+        for tab in &mut snapshot.tabs {
+            if let RecoveryTab::Pdf {
+                doc_id: Some(doc_id),
+                edited_version,
+                ..
+            } = tab
+            {
+                *edited_version = self.pdf_store.edited_version(doc_id);
+            }
+        }
         recovery::save_snapshot_for_window(&self.app_data_dir, window_label, snapshot)
     }
 

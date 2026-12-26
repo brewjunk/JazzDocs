@@ -45,7 +45,8 @@ export function upsertTextEdit(
   );
   if (existingIdx >= 0) {
     const copy = cloneTextEdits(edits);
-    copy[existingIdx] = { ...next };
+    // The first edit knows the text that is in the PDF Document.
+    copy[existingIdx] = { ...next, originalText: edits[existingIdx].originalText };
     return copy;
   }
   return [...cloneTextEdits(edits), { ...next }];

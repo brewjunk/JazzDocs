@@ -1,7 +1,7 @@
 //! Brings the user's edits together with a **PDF Document** that is not as it was when they were
 //! made: its pages have moved, or another program has changed it.
 
-use super::annotations::same_annotation;
+use super::annotations::{is_same_entry, same_annotation, unused_id};
 use super::form_fields::{find_stored_field, form_field_id, parse_form_field_id};
 use super::types::*;
 use crate::overlay::{PdfOverlayData, PdfSourceContent};
@@ -86,12 +86,12 @@ pub(super) fn merge_edits(
 ) -> PdfOverlayData {
     let mut theirs = theirs.clone();
     let mut base = merge.base.clone();
+    let made_on = base.as_ref().unwrap_or(&theirs);
+    if !can_apply_page_plan(&mine, made_on.page_count, theirs.page_count) {
+        let made_on = made_on.clone();
+        undo_page_plan(&mut mine, &made_on);
+    }
     if let Some(specs) = &mut mine.page_specs {
-        let known_pages = base.as_ref().map_or(theirs.page_count, |b| b.page_count);
-        specs.extend((known_pages..theirs.page_count).map(|page_index| PdfPageSpec {
-            source: PdfPageSource::Original { page_index },
-            rotation_delta: 0,
-        }));
         theirs.move_to_planned_pages(specs);
         if let Some(base) = &mut base {
             base.move_to_planned_pages(specs);
@@ -116,18 +116,124 @@ pub(super) fn merge_edits(
     mine
 }
 
+/// A page plan refers to pages by position. Once another program has added or removed pages, it
+/// could delete or turn the wrong one.
+pub(super) fn can_apply_page_plan(
+    data: &PdfOverlayData,
+    made_on_page_count: usize,
+    page_count: usize,
+) -> bool {
+    let is_known = |spec: &PdfPageSpec| match spec.source {
+        PdfPageSource::Original { page_index } => page_index < page_count,
+        _ => true,
+    };
+    data.page_specs
+        .as_ref()
+        .is_none_or(|specs| made_on_page_count == page_count && specs.iter().all(is_known))
+}
+
+/// Takes the page operations out of `data` and moves the other edits back to the pages they were
+/// made on. `made_on` provides what was on the pages that the plan had deleted.
+pub(super) fn undo_page_plan(data: &mut PdfOverlayData, made_on: &PdfSourceContent) {
+    let Some(specs) = data.page_specs.take() else {
+        return;
+    };
+    let source_of = |planned: usize| match specs.get(planned)?.source {
+        PdfPageSource::Original { page_index } => Some(page_index),
+        _ => None,
+    };
+    let move_back = |page_index: &mut usize| {
+        let source = source_of(*page_index);
+        *page_index = source.unwrap_or(*page_index);
+        source.is_some()
+    };
+    let is_deleted = |page_index: usize| {
+        !specs.iter().any(|spec| {
+            matches!(spec.source, PdfPageSource::Original { page_index: kept } if kept == page_index)
+        })
+    };
+
+    data.text_edits.retain_mut(|edit| move_back(&mut edit.page_index));
+    data.images.retain_mut(|image| move_back(&mut image.page_index));
+    data.annotations.retain_mut(|a| move_back(&mut a.page_index));
+    data.annotations.extend(
+        made_on.annotations.iter().filter(|a| is_deleted(a.page_index)).cloned(),
+    );
+    data.form_fields.retain_mut(|field| {
+        let is_kept = move_back(&mut field.page_index);
+        if let Some((_, annot_index)) = parse_form_field_id(&field.id) {
+            field.id = form_field_id(field.page_index, annot_index);
+        }
+        is_kept
+    });
+    data.form_fields.extend(
+        made_on.form_fields.iter().filter(|f| is_deleted(f.page_index)).cloned(),
+    );
+
+    let mut stored = Vec::new();
+    collect_bookmarks(&made_on.bookmarks, &mut stored);
+    move_bookmarks_back(&mut data.bookmarks, &stored, &source_of);
+}
+
+fn move_bookmarks_back(
+    items: &mut [PdfBookmarkItem],
+    stored: &[&PdfBookmarkItem],
+    source_of: &dyn Fn(usize) -> Option<usize>,
+) {
+    for item in items {
+        if let Some(planned) = item.page_index {
+            item.page_index = source_of(planned);
+        } else if let Some(stored) = stored.iter().find(|s| s.id == item.id) {
+            // Its page was deleted by the plan, and is there again now.
+            item.page_index = stored.page_index;
+            item.y_pt = stored.y_pt;
+        }
+        move_bookmarks_back(&mut item.children, stored, source_of);
+    }
+}
+
+/// Finds the text that each edit was made on, by its content. `blocks_of` gives the text on a
+/// page as it is now. An edit whose text is gone, or is there several times, is left out: it
+/// would replace something else. Edits that do not tell their original text are kept as they are.
+pub(super) fn locate_text_edits(
+    edits: &[PdfTextEdit],
+    mut blocks_of: impl FnMut(usize) -> Vec<PdfTextBlock>,
+) -> Vec<PdfTextEdit> {
+    let mut pages: HashMap<usize, Vec<PdfTextBlock>> = HashMap::new();
+    edits
+        .iter()
+        .filter_map(|edit| {
+            let Some(original) = &edit.original_text else {
+                return Some(edit.clone());
+            };
+            let blocks = pages
+                .entry(edit.page_index)
+                .or_insert_with(|| blocks_of(edit.page_index));
+            let mut same_text = blocks.iter().filter(|block| &block.text == original);
+            let is_in_place = same_text.clone().any(|b| b.object_index == edit.object_index);
+            let object_index = if is_in_place {
+                edit.object_index
+            } else {
+                let only = same_text.next().filter(|_| same_text.next().is_none())?;
+                only.object_index
+            };
+            Some(PdfTextEdit {
+                object_index,
+                ..edit.clone()
+            })
+        })
+        .collect()
+}
+
 /// Finds for each of `items` its counterpart in `candidates`. Content is compared first, because
 /// ids made from a position change when an **Annotation** is added or deleted before it.
 fn pair_annotations(items: &[PdfAnnotation], candidates: &[PdfAnnotation]) -> Vec<Option<usize>> {
     let mut pairs = vec![None; items.len()];
     let mut taken = vec![false; candidates.len()];
-    let same_entry = |a: &PdfAnnotation, b: &PdfAnnotation| {
-        a.id == b.id && a.kind == b.kind && a.page_index == b.page_index
-    };
     let passes: [&dyn Fn(&PdfAnnotation, &PdfAnnotation) -> bool; 3] = [
-        &|a, b| same_entry(a, b) && same_annotation(a, b),
+        &|a, b| is_same_entry(a, b) && same_annotation(a, b),
         &|a, b| same_annotation(a, b),
-        &|a, b| same_entry(a, b),
+        &|a, b| is_same_entry(a, b),
     ];
     for is_match in passes {
         for (item, pair) in items.iter().zip(&mut pairs) {
@@ -149,11 +255,7 @@ fn merge_annotations(
     theirs: Vec<PdfAnnotation>,
 ) -> Vec<PdfAnnotation> {
     // The app keeps the ids of the content it edits, so the user's entries pair up by id.
-    let find_mine = |stored: &PdfAnnotation| {
-        mine.iter().position(|m| {
-            m.id == stored.id && m.kind == stored.kind && m.page_index == stored.page_index
-        })
-    };
+    let find_mine = |stored: &PdfAnnotation| mine.iter().position(|m| is_same_entry(m, stored));
     let (base_of_theirs, mine_of_base): (Vec<Option<usize>>, Vec<Option<usize>>) = match base {
         Some(base) => (
             pair_annotations(&theirs, base),
@@ -201,12 +303,7 @@ fn merge_annotations(
 
     let mut used_ids: HashSet<String> = merged.iter().map(|a| a.id.clone()).collect();
     for (mut added, _) in mine.into_iter().zip(handled).filter(|(_, handled)| !handled) {
-        let id = added.id.clone();
-        let mut copy = 2;
-        while !used_ids.insert(added.id.clone()) {
-            added.id = format!("{id}-{copy}");
-            copy += 1;
-        }
+        added.id = unused_id(added.id, &mut used_ids);
         merged.push(added);
     }
     merged
@@ -292,5 +389,47 @@ fn take_over_bookmark_ids(
             }
         };
         take_over_bookmark_ids(&mut item.children, stored, theirs, new_ids);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(object_index: usize, text: &str) -> PdfTextBlock {
+        PdfTextBlock {
+            object_index,
+            page_index: 0,
+            text: text.to_string(),
+            rect: PdfNormalizedRect { left: 0.0, top: 0.0, width: 1.0, height: 1.0 },
+            font_name: String::new(),
+            font_size_pt: 12.0,
+            is_subset_font: false,
+            fallback_font: String::new(),
+            color: String::new(),
+        }
+    }
+
+    fn located(original: Option<&str>, blocks: &[PdfTextBlock]) -> Option<usize> {
+        let edit = PdfTextEdit {
+            page_index: 0,
+            object_index: 1,
+            text: "New".to_string(),
+            original_text: original.map(str::to_string),
+        };
+        locate_text_edits(&[edit], |_| blocks.to_vec())
+            .first()
+            .map(|edit| edit.object_index)
+    }
+
+    #[test]
+    fn a_text_edit_follows_its_text_and_never_lands_on_another() {
+        let moved = [block(0, "Inserted"), block(1, "Title"), block(2, "Total")];
+        assert_eq!(located(Some("Title"), &moved), Some(1));
+        assert_eq!(located(Some("Total"), &moved), Some(2));
+        assert_eq!(located(Some("Gone"), &moved), None);
+        let repeated = [block(0, "Total"), block(1, "Title"), block(2, "Total")];
+        assert_eq!(located(Some("Total"), &repeated), None);
+        assert_eq!(located(None, &moved), Some(1));
     }
 }

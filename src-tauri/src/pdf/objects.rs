@@ -169,12 +169,10 @@ pub(super) fn lopdf_rect_from_dict(
 
 pub(super) fn resolve_lopdf_page_box(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> PageBox {
     let mut current = Some(page_id);
-    let mut depth = 0;
-    while let Some(obj_id) = current {
-        if depth > 32 {
+    for _ in 0..MAX_TREE_DEPTH {
+        let Some(obj_id) = current else {
             break;
-        }
-        depth += 1;
+        };
         let Ok(dict) = doc.get_object(obj_id).and_then(lopdf::Object::as_dict) else {
             break;
         };

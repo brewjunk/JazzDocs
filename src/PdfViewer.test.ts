@@ -1149,7 +1149,7 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
       expect(fake.appliedPdfTextEdits).toHaveLength(1);
     });
     expect(fake.appliedPdfTextEdits[0].textEdits).toEqual([
-      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text" },
+      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text", originalText: "Subsetted Clause" },
     ]);
 
     // Undo restores empty text edits; Redo reapplies the edit
@@ -1164,7 +1164,7 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
       expect(fake.appliedPdfTextEdits).toHaveLength(3);
     });
     expect(fake.appliedPdfTextEdits[2].textEdits).toEqual([
-      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text" },
+      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text", originalText: "Subsetted Clause" },
     ]);
 
     // Ctrl+S persists the modified text object
@@ -1173,7 +1173,7 @@ describe("PDF Document Viewer — In-Place Content Editing, Images & AcroForm Fi
       expect(fake.embeddedPdfDocuments).toHaveLength(1);
     });
     expect(fake.embeddedPdfDocuments[0].data.textEdits).toEqual([
-      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text" },
+      { pageIndex: 0, objectIndex: 1, text: "Revised Clause Text", originalText: "Subsetted Clause" },
     ]);
   });
 
@@ -1669,10 +1669,10 @@ describe("PDF Document Viewer — external changes without a PDF Overlay", () =>
       },
       nextOpenPath: "C:/Docs/report.pdf",
     });
-    render(App, { props: { ipc: fake.ipc } });
+    const view = render(App, { props: { ipc: fake.ipc } });
     await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByTestId("pdf-viewer-viewport");
-    return { user, fake };
+    return { user, fake, view };
   }
 
   async function addBookmark(user: ReturnType<typeof userEvent.setup>) {
@@ -1692,6 +1692,26 @@ describe("PDF Document Viewer — external changes without a PDF Overlay", () =>
 
     await user.click(screen.getByRole("button", { name: "Reload PDF" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("asks before edits recovered after an unclean exit are saved into a newer PDF Document", async () => {
+    const { user, fake, view } = await openReport();
+    await addBookmark(user);
+    await waitFor(() => {
+      const tab = fake.recoverySnapshots.at(-1)?.tabs[0];
+      expect(tab?.kind === "pdf" && tab.hasUnsavedChanges).toBe(true);
+    });
+    view.unmount();
+    fake.triggerExternalPdfChange("C:/Docs/report.pdf");
+
+    render(App, { props: { ipc: fake.ipc } });
+    await screen.findByText(/report\.pdf was modified outside JazzDocs/i);
+    await user.keyboard("{Control>}s{/Control}");
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Keep as Overlay" }));
+    await waitFor(() => expect(fake.keptPdfOverlays).toHaveLength(1));
+    expect(fake.keptPdfOverlays[0].data.bookmarks).toHaveLength(1);
   });
 
   it("refuses to embed until the user chooses, and can retry a failed reload with the edits kept", async () => {
@@ -1780,7 +1800,7 @@ describe("PDF Document Viewer — Editing Robustness Regressions", () => {
     await waitFor(() => {
       expect(fake.appliedPdfTextEdits).toHaveLength(1);
       expect(fake.appliedPdfTextEdits[0].textEdits).toEqual([
-        { pageIndex: 0, objectIndex: 0, text: "Alpha Updated" },
+        { pageIndex: 0, objectIndex: 0, text: "Alpha Updated", originalText: "Block Alpha" },
       ]);
       expect(screen.getByTestId("pdf-text-block-editor")).toHaveValue("Block Beta");
     });

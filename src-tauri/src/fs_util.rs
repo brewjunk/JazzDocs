@@ -96,7 +96,8 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
     retry_while_locked(|| fs::read_to_string(path))
 }
 
-fn retry_while_locked<T>(attempt: impl Fn() -> io::Result<T>) -> io::Result<T> {
+/// Repeats `attempt` while another program has the file open for a moment.
+pub fn retry_while_locked<T>(attempt: impl Fn() -> io::Result<T>) -> io::Result<T> {
     for delay in LOCK_RETRY_DELAYS_MS {
         match attempt() {
             Err(err) if is_transient_lock(&err) => {

@@ -2,9 +2,11 @@
 
 use super::annotations::{read_annotations, write_annotations, StoredAnnotation};
 use super::bookmarks::{read_bookmarks, write_bookmarks};
-use super::content::{apply_image_placements_to_doc, apply_text_edits_to_doc};
+use super::content::{
+    apply_image_placements_to_doc, apply_text_edits_to_doc, read_page_text_blocks,
+};
 use super::form_fields::{read_form_fields, write_form_fields};
-use super::merge::{merge_edits, MergeBase, PlannedPages};
+use super::merge::{locate_text_edits, merge_edits, MergeBase, PlannedPages};
 use super::objects::SourceObjects;
 use super::page_tree::apply_page_plan;
 use super::pages::{build_pdf_from_page_specs, is_identity_page_specs, read_page_dimensions};
@@ -17,6 +19,8 @@ use std::path::Path;
 
 const ENCRYPTED_MESSAGE: &str = "Saving edits into encrypted PDF Documents is not supported yet.";
 
+const NOT_MERGEABLE_MESSAGE: &str = "The PDF Document changed outside JazzDocs, and some of your page or text changes no longer fit it. Keep your edits in a PDF Overlay first, then save a copy.";
+
 /// What JazzDocs can edit in a **PDF Document**, as it is on disk.
 struct StoredContent {
     annotations: Vec<StoredAnnotation>,
@@ -25,6 +29,15 @@ struct StoredContent {
 }
 
 impl StoredContent {
+    fn to_source_content(&self, page_count: usize) -> PdfSourceContent {
+        PdfSourceContent {
+            page_count,
+            annotations: self.annotations.iter().map(|s| s.annotation.clone()).collect(),
+            bookmarks: self.bookmarks.clone(),
+            form_fields: self.form_fields.clone(),
+        }
+    }
+
     /// Follows the pages to where `specs` puts them, and forgets what was on deleted pages.
     fn move_to_planned_pages(&mut self, specs: &[PdfPageSpec]) {
         let planned = PlannedPages::new(specs);
@@ -88,19 +101,17 @@ pub(super) fn write_embedded_document_to_temp_file(
         ))
     })?;
     let mut stored = read_stored_content(&base_doc, source_path, None);
-    let merged = merge.map(|merge| {
-        let theirs = PdfSourceContent {
-            page_count: base_doc.pages().len() as usize,
-            annotations: stored
-                .annotations
-                .iter()
-                .map(|stored| stored.annotation.clone())
-                .collect(),
-            bookmarks: stored.bookmarks.clone(),
-            form_fields: stored.form_fields.clone(),
-        };
-        merge_edits(data.clone(), merge, &theirs)
-    });
+    let merged = match merge {
+        Some(merge) => {
+            let theirs = stored.to_source_content(base_doc.pages().len() as usize);
+            let merged = merge_edits(data.clone(), merge, &theirs);
+            if data.page_specs.is_some() && merged.page_specs.is_none() {
+                return Err(CoreError::Pdf(NOT_MERGEABLE_MESSAGE.to_string()));
+            }
+            Some(merged)
+        }
+        None => None,
+    };
     let data = merged.as_ref().unwrap_or(data);
     let mut doc = load_objects(source_path, &base_doc)?;
     let mut has_changes = false;
@@ -123,7 +134,17 @@ pub(super) fn write_embedded_document_to_temp_file(
         } else {
             base_doc
         };
-        apply_text_edits_to_doc(&mut working, &data.text_edits)?;
+        if merge.is_some() {
+            let located = locate_text_edits(&data.text_edits, |page_index| {
+                read_page_text_blocks(&working, page_index, &[]).unwrap_or_default()
+            });
+            if located.len() != data.text_edits.len() {
+                return Err(CoreError::Pdf(NOT_MERGEABLE_MESSAGE.to_string()));
+            }
+            apply_text_edits_to_doc(&mut working, &located)?;
+        } else {
+            apply_text_edits_to_doc(&mut working, &data.text_edits)?;
+        }
         apply_image_placements_to_doc(&mut working, &data.images)?;
         doc = reload_objects(&working)?;
         has_changes = true;

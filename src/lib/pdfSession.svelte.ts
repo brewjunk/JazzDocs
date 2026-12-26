@@ -3,6 +3,7 @@ import type {
   PdfAnnotation,
   PdfBookmarkItem,
   PdfDocumentInfo,
+  PdfEditedVersion,
   PdfFormFieldInfo,
   PdfImagePlacement,
   PdfOverlayData,
@@ -39,6 +40,10 @@ import {
   type PagePlanMutationResult,
   type PdfEditSnapshot,
 } from "./pdfPages";
+import { storedIdsMoved } from "./pdfStoredIds";
+
+export const PDF_EDITS_NOT_KEPT_MESSAGE =
+  "Some page or text changes no longer fit the new version of the PDF Document and were not kept.";
 
 export const PDF_CHANGED_ON_DISK_MESSAGE =
   "The PDF Document changed outside JazzDocs. Choose what to do in the banner before saving.";
@@ -596,28 +601,6 @@ export class PdfDocumentSession {
     }
   }
 
-  /**
-   * Whether an id now stands for something else, because ids can be positions in the PDF Document.
-   * Undoing to a state with the old ids would then edit the wrong Annotation, form field or Bookmark.
-   */
-  private storedIdsMoved(sent: PdfOverlayData, saved: PdfDocumentInfo): boolean {
-    const sameIds = (a: { id: string }[], b: { id: string }[]) => {
-      const ids = new Set(a.map((item) => item.id));
-      return ids.size === b.length && b.every((item) => ids.has(item.id));
-    };
-    const flatIds = (items: PdfBookmarkItem[]): string[] =>
-      items.flatMap((item) => [item.id, ...flatIds(item.children)]);
-    const storedBookmarks = new Set(flatIds(this.savedBookmarks));
-    const savedBookmarks = flatIds(saved.bookmarks);
-    return (
-      !sameIds(sent.annotations, saved.annotations ?? []) ||
-      !sameIds(sent.formFields, saved.formFields ?? []) ||
-      flatIds(sent.bookmarks).some(
-        (id, index) => storedBookmarks.has(id) && savedBookmarks[index] !== id,
-      )
-    );
-  }
-
   async embed(): Promise<void> {
     if (this.locked || !this.docId || this.pageOperationBusy) return;
     if (this.changedOnDisk) {
@@ -640,7 +623,11 @@ export class PdfDocumentSession {
         this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
         return;
       }
-      const idsMoved = this.storedIdsMoved(payload, result.document);
+      const idsMoved = storedIdsMoved(
+        this.savedBookmarks,
+        payload,
+        result.document,
+      );
       this.applyOpenedDocument(result.document, shouldClearHistory || idsMoved);
       this.recovered = false;
     } catch (err) {
@@ -697,9 +684,18 @@ export class PdfDocumentSession {
     this.pageOperationBusy = true;
     try {
       this.clearError();
-      const keptDoc = await this.ipc.keepPdfOverlay(docId, this.buildOverlayData());
+      const sent = this.buildOverlayData();
+      const keptDoc = await this.ipc.keepPdfOverlay(docId, sent);
       if (this.disposed) return;
       this.resetFromDocumentInfo(keptDoc);
+      const kept = keptDoc.overlay;
+      if (
+        kept &&
+        ((sent.pageSpecs && !kept.pageSpecs) ||
+          kept.textEdits.length < sent.textEdits.length)
+      ) {
+        this.onError?.(PDF_EDITS_NOT_KEPT_MESSAGE);
+      }
     } catch (err) {
       this.reportError(err);
     } finally {
@@ -726,8 +722,14 @@ export class PdfDocumentSession {
   async applyRecoveredOverlay(
     pending: PdfOverlayData,
     isDisposed?: () => boolean,
+    editedVersion?: PdfEditedVersion | null,
   ): Promise<void> {
     if (!this.docId) return;
+    if (editedVersion) {
+      const hasChanged = await this.ipc.resumePdfEdits(this.docId, editedVersion);
+      if (this.disposed || isDisposed?.()) return;
+      if (hasChanged) this.markExternalChange();
+    }
     if (pending.pageSpecs && pending.pageSpecs.length > 0) {
       try {
         const updatedPages = await this.ipc.applyPdfPagePlan(
@@ -739,7 +741,8 @@ export class PdfDocumentSession {
         this.pageSpecs = clonePageSpecs(pending.pageSpecs);
         this.pagesVersion += 1;
       } catch {
-        // Skip stale page specs if source PDF changed externally
+        // The recovered edits are on the pages of this plan, which Keep Overlay needs to know.
+        if (this.changedOnDisk) this.pageSpecs = clonePageSpecs(pending.pageSpecs);
       }
     }
     if (pending.textEdits.length > 0) {
