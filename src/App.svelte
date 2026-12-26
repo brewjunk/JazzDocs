@@ -76,7 +76,7 @@
 
   let { ipc }: Props = $props();
 
-  const APP_VERSION = "0.1.2";
+  const APP_VERSION = "0.1.3";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
   let nextTabSeq = 1;
