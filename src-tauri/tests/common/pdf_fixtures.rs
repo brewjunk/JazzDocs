@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use jazzdocs_lib::core::{CoreError, EmbedPdfResult, PdfDocumentInfo};
 use lopdf::dictionary;
 use std::fmt::Write as _;
 use std::fs;
@@ -793,4 +794,244 @@ pub fn write_test_pdf_with_form_xobject_text(path: &Path, form_line: &str) {
     });
     doc.trailer.set("Root", catalog_id);
     doc.save(path).expect("save Form XObject PDF fixture");
+}
+
+fn literal(text: &str) -> lopdf::Object {
+    lopdf::Object::String(text.as_bytes().to_vec(), lopdf::StringFormat::Literal)
+}
+
+fn rect(left: i64, bottom: i64, right: i64, top: i64) -> lopdf::Object {
+    lopdf::Object::Array(vec![left.into(), bottom.into(), right.into(), top.into()])
+}
+
+fn appearance(doc: &mut lopdf::Document, draw: &str) -> lopdf::ObjectId {
+    doc.add_object(lopdf::Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => rect(0, 0, 18, 18),
+        },
+        draw.as_bytes().to_vec(),
+    ))
+}
+
+/// Writes a three-page PDF as other programs produce it, for tests of what a save keeps.
+///
+/// - Page 1 has the field group `applicant` with `name` (`Ada`), `city` (`Paris`), the
+///   checkbox `consent` (off, on-state `On`) and the dropdown `country` (`US`, shown as
+///   `United States`), plus the first box of `initials` (`AL`).
+/// - Page 2 has a Highlight by `Grace Reviewer` with a pop-up window, a reply to it by
+///   `Alan Author`, a Note by `Grace Reviewer` without a name, a link to page 3 and the
+///   text field `remarks` (`None yet`).
+/// - Page 3 has the second box of `initials`.
+/// - The outline has a red web link and a closed chapter with one entry.
+pub fn write_test_reviewed_form_pdf(path: &Path) {
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let page_ids = [doc.new_object_id(), doc.new_object_id(), doc.new_object_id()];
+    let helv_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let da = || literal("/Helv 12 Tf 0 0 0 rg");
+
+    let group_id = doc.new_object_id();
+    let name_ap = appearance(&mut doc, "BT (Ada) Tj ET");
+    let name_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "Parent" => group_id,
+        "T" => literal("name"), "V" => literal("Ada"), "DA" => da(),
+        "Rect" => rect(72, 660, 300, 686), "F" => 4, "P" => page_ids[0],
+        "AP" => dictionary! { "N" => name_ap },
+    });
+    let city_ap = appearance(&mut doc, "BT (Paris) Tj ET");
+    let city_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "Parent" => group_id,
+        "T" => literal("city"), "V" => literal("Paris"), "DA" => da(),
+        "Rect" => rect(72, 620, 300, 646), "F" => 4, "P" => page_ids[0],
+        "AP" => dictionary! { "N" => city_ap },
+    });
+    let consent_on = appearance(&mut doc, "4 9 m 8 4 l 14 14 l S");
+    let consent_off = appearance(&mut doc, "2 2 14 14 re S");
+    let consent_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Btn", "Parent" => group_id,
+        "T" => literal("consent"), "V" => "Off", "AS" => "Off",
+        "Rect" => rect(72, 580, 90, 598), "F" => 4, "P" => page_ids[0],
+        "AP" => dictionary! { "N" => dictionary! { "Off" => consent_off, "On" => consent_on } },
+    });
+    let country_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Ch", "Ff" => 131072,
+        "Parent" => group_id, "T" => literal("country"), "V" => literal("US"), "DA" => da(),
+        "Opt" => vec![
+            lopdf::Object::Array(vec![literal("US"), literal("United States")]),
+            lopdf::Object::Array(vec![literal("JP"), literal("Japan")]),
+        ],
+        "Rect" => rect(72, 540, 260, 566), "F" => 4, "P" => page_ids[0],
+    });
+    doc.set_object(
+        group_id,
+        dictionary! {
+            "T" => literal("applicant"),
+            "Kids" => vec![name_id.into(), city_id.into(), consent_id.into(), country_id.into()],
+        },
+    );
+
+    let initials_id = doc.new_object_id();
+    let mut initials_box = |page_id: lopdf::ObjectId| {
+        let ap = appearance(&mut doc, "BT (AL) Tj ET");
+        doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "Parent" => initials_id,
+            "Rect" => rect(400, 60, 480, 86), "F" => 4, "P" => page_id,
+            "AP" => dictionary! { "N" => ap },
+        })
+    };
+    let initials_first = initials_box(page_ids[0]);
+    let initials_last = initials_box(page_ids[2]);
+    doc.set_object(
+        initials_id,
+        dictionary! {
+            "FT" => "Tx", "T" => literal("initials"), "V" => literal("AL"), "DA" => da(),
+            "Kids" => vec![initials_first.into(), initials_last.into()],
+        },
+    );
+
+    let remarks_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx",
+        "T" => literal("remarks"), "V" => literal("None yet"), "DA" => da(),
+        "Rect" => rect(72, 60, 300, 86), "F" => 4, "P" => page_ids[1],
+    });
+
+    let highlight_ap = appearance(&mut doc, "1 0.9 0 rg 0 0 18 18 re f");
+    let popup_id = doc.new_object_id();
+    let highlight_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Highlight",
+        "Rect" => rect(72, 686, 260, 706),
+        "QuadPoints" => vec![
+            72.into(), 706.into(), 260.into(), 706.into(),
+            72.into(), 686.into(), 260.into(), 686.into(),
+        ],
+        "C" => vec![1.into(), 0.9.into(), 0.into()], "CA" => 0.5, "F" => 4,
+        "NM" => literal("grace-1"), "T" => literal("Grace Reviewer"),
+        "Subj" => literal("Highlight"), "Contents" => literal("Please check this figure"),
+        "CreationDate" => literal("D:20240102030405Z"), "M" => literal("D:20240203040506Z"),
+        "Popup" => popup_id, "P" => page_ids[1],
+        "AP" => dictionary! { "N" => highlight_ap },
+    });
+    doc.set_object(
+        popup_id,
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Popup", "Parent" => highlight_id,
+            "Rect" => rect(400, 600, 560, 700), "Open" => false,
+        },
+    );
+    let reply_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(72, 700, 92, 720), "F" => 4,
+        "NM" => literal("alan-1"), "T" => literal("Alan Author"),
+        "Contents" => literal("Fixed in the next draft"), "IRT" => highlight_id, "RT" => "R",
+        "M" => literal("D:20240304050607Z"), "P" => page_ids[1],
+    });
+    let unnamed_ap = appearance(&mut doc, "0 0.5 1 rg 0 0 18 18 re f");
+    let unnamed_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "Rect" => rect(300, 500, 320, 520), "F" => 28,
+        "T" => literal("Grace Reviewer"), "Contents" => literal("Cite the source"),
+        "M" => literal("D:20240405060708Z"), "Name" => "Help", "P" => page_ids[1],
+        "AP" => dictionary! { "N" => unnamed_ap },
+    });
+    let link_id = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Link", "Rect" => rect(72, 400, 200, 420),
+        "Dest" => vec![page_ids[2].into(), "Fit".into()],
+    });
+
+    let annots: [Vec<lopdf::Object>; 3] = [
+        vec![
+            name_id.into(), city_id.into(), consent_id.into(), country_id.into(),
+            initials_first.into(),
+        ],
+        vec![
+            link_id.into(), highlight_id.into(), popup_id.into(), reply_id.into(),
+            unnamed_id.into(), remarks_id.into(),
+        ],
+        vec![initials_last.into()],
+    ];
+    for ((page_id, annots), text) in page_ids.iter().zip(annots).zip(["First", "Second", "Third"]) {
+        let content_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            format!("BT /F1 18 Tf 1 0 0 1 72 690 Tm ({text} page of the form) Tj ET\n").into_bytes(),
+        ));
+        doc.set_object(
+            *page_id,
+            dictionary! {
+                "Type" => "Page", "Parent" => pages_id, "Contents" => content_id, "Annots" => annots,
+            },
+        );
+    }
+    // The pages inherit their size and fonts, which is legal and common.
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages", "Count" => 3,
+            "Kids" => page_ids.iter().map(|id| (*id).into()).collect::<Vec<lopdf::Object>>(),
+            "MediaBox" => rect(0, 0, 612, 792),
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => helv_id } },
+        },
+    );
+
+    let acroform_id = doc.add_object(dictionary! {
+        "Fields" => vec![group_id.into(), initials_id.into(), remarks_id.into()],
+        "DR" => dictionary! { "Font" => dictionary! { "Helv" => helv_id } },
+    });
+
+    let outlines_id = doc.new_object_id();
+    let web_id = doc.new_object_id();
+    let chapter_id = doc.new_object_id();
+    let section_id = doc.add_object(dictionary! {
+        "Title" => literal("Section"), "Parent" => chapter_id,
+        "Dest" => vec![page_ids[2].into(), "Fit".into()],
+    });
+    doc.set_object(
+        web_id,
+        dictionary! {
+            "Title" => literal("Publisher"), "Parent" => outlines_id, "Next" => chapter_id,
+            "C" => vec![1.into(), 0.into(), 0.into()], "F" => 2,
+            "A" => dictionary! { "S" => "URI", "URI" => literal("https://example.com/") },
+        },
+    );
+    doc.set_object(
+        chapter_id,
+        dictionary! {
+            "Title" => literal("Chapter"), "Parent" => outlines_id, "Prev" => web_id,
+            "First" => section_id, "Last" => section_id, "Count" => -1,
+            "Dest" => vec![page_ids[1].into(), "XYZ".into(), 72.into(), 700.into(), 2.into()],
+        },
+    );
+    doc.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines", "First" => web_id, "Last" => chapter_id, "Count" => 2,
+        },
+    );
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages_id, "AcroForm" => acroform_id,
+        "Outlines" => outlines_id, "Lang" => literal("en-GB"),
+    });
+    let info_id = doc.add_object(dictionary! {
+        "Title" => literal("Application form"), "Author" => literal("Grace Reviewer"),
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.trailer.set("Info", info_id);
+    doc.save(path).expect("save reviewed form PDF fixture");
+}
+
+pub trait ExpectEmbedded {
+    fn expect_embedded(self, message: &str) -> PdfDocumentInfo;
+}
+
+impl ExpectEmbedded for Result<EmbedPdfResult, CoreError> {
+    fn expect_embedded(self, message: &str) -> PdfDocumentInfo {
+        match self.expect(message) {
+            EmbedPdfResult::Embedded { document } => document,
+            EmbedPdfResult::Conflict => panic!("{message}: the PDF Document changed on disk"),
+        }
+    }
 }

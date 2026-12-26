@@ -3,6 +3,7 @@ import type {
   CreateFromTemplateResult,
   DocumentKind,
   ExternalMarkdownChange,
+  EmbedPdfResult,
   ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
@@ -164,6 +165,8 @@ export interface FakeIpcController {
   triggerOpenDocuments(paths: string[]): void;
   triggerExternalChange(path: string, content: string): void;
   triggerExternalPdfChange(path: string, newSha256?: string): void;
+  /** Makes the next Reload PDF, Clear Overlay or Keep Overlay fail. */
+  failNextPdfReload(message: string): void;
   setNextOpenPath(path: string | null): void;
   setNextOpenPdfPath(path: string | null): void;
   setNextOpenImagePath(path: string | null): void;
@@ -271,6 +274,12 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     { savedSha256: string; data: PdfOverlayData }
   >();
   let shaSeq = 1;
+  let nextPdfReloadError: string | null = null;
+  function throwPdfReloadError(): void {
+    const message = nextPdfReloadError;
+    nextPdfReloadError = null;
+    if (message !== null) throw new Error(message);
+  }
   const pdfSha256Map = new Map<string, string>();
   function getPdfSha256(path: string): string {
     const fixture = pdfs[path];
@@ -354,6 +363,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       basePages: FakePdfPage[];
       livePages: FakePdfPage[];
       textEdits: PdfTextEdit[];
+      /** The version on disk that the open PDF Document was loaded from. */
+      editedSha: string;
     }
   >();
 
@@ -469,15 +480,13 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (pdfs[path]) {
         pdfs[path].sourceSha256 = nextSha;
       }
-      const saved = pdfOverlays.get(path);
-      if (saved && saved.savedSha256 !== nextSha) {
-        const change: ExternalPdfChange = {
-          path,
-          sourceSha256: nextSha,
-          savedSha256: saved.savedSha256,
-        };
-        for (const h of externalPdfChangeHandlers) h(change);
+      for (const [docId, entry] of openPdfMap) {
+        if (entry.path !== path) continue;
+        for (const h of externalPdfChangeHandlers) h({ docId, path });
       }
+    },
+    failNextPdfReload(message: string) {
+      nextPdfReloadError = message;
     },
     setNextOpenPath(path: string | null) {
       nextOpenPath = path;
@@ -719,6 +728,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         basePages,
         livePages,
         textEdits: [],
+        editedSha: pdfOverlays.get(path)?.savedSha256 ?? getPdfSha256(path),
       });
       recordRecent(path, "pdf");
 
@@ -973,21 +983,24 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       }
       const cloned = cloneOverlayData(data);
       const currentSha = getPdfSha256(entry.path);
-      pdfOverlays.set(entry.path, { savedSha256: currentSha, data: cloned });
+      pdfOverlays.set(entry.path, { savedSha256: entry.editedSha, data: cloned });
       savedPdfOverlays.push({
         docId,
         path: entry.path,
         data: cloneOverlayData(cloned),
       });
-      return makeOverlaySnapshot(cloned, currentSha, currentSha);
+      return makeOverlaySnapshot(cloned, currentSha, entry.editedSha);
     },
     async embedPdfDocument(
       docId: string,
       data: PdfOverlayData,
-    ): Promise<PdfDocumentInfo> {
+    ): Promise<EmbedPdfResult> {
       const entry = openPdfMap.get(docId);
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
+      }
+      if (getPdfSha256(entry.path) !== entry.editedSha) {
+        return { status: "conflict" };
       }
       const cloned = cloneOverlayData(data);
       if (cloned.pageSpecs && cloned.pageSpecs.length > 0) {
@@ -1016,6 +1029,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       const nextSha = `sha256-embedded-${String(shaSeq++).padStart(4, "0")}`;
       pdfSha256Map.set(entry.path, nextSha);
       entry.fixture.sourceSha256 = nextSha;
+      entry.editedSha = nextSha;
       pdfOverlays.delete(entry.path);
       embeddedPdfDocuments.push({
         docId,
@@ -1023,7 +1037,10 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         data: cloneOverlayData(cloned),
         pages: cloneFakePages(entry.livePages),
       });
-      return makePdfDocumentInfo(docId, entry, null);
+      return {
+        status: "embedded",
+        document: makePdfDocumentInfo(docId, entry, null),
+      };
     },
     async keepPdfOverlay(
       docId: string,
@@ -1033,6 +1050,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
+      throwPdfReloadError();
       const cloned = cloneOverlayData(data);
       entry.basePages = cloneFakePages(entry.fixture.pages);
       entry.livePages = cloneFakePages(entry.fixture.pages);
@@ -1045,6 +1063,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       }
       entry.textEdits = cloneTextEdits(cloned.textEdits);
       const currentSha = getPdfSha256(entry.path);
+      entry.editedSha = currentSha;
       pdfOverlays.set(entry.path, { savedSha256: currentSha, data: cloned });
       keptPdfOverlays.push({
         docId,
@@ -1101,6 +1120,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
+      throwPdfReloadError();
+      entry.editedSha = getPdfSha256(entry.path);
       pdfOverlays.delete(entry.path);
       clearedPdfOverlays.push(entry.path);
       entry.basePages = cloneFakePages(entry.fixture.pages);

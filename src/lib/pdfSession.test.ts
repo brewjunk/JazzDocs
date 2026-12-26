@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  PDF_HASH_MISMATCH_GUARD_MESSAGE,
+  PDF_CHANGED_ON_DISK_MESSAGE,
   PdfDocumentSession,
 } from "./pdfSession.svelte";
 import { createFakeIpc } from "../test/fakeIpc";
@@ -105,12 +105,30 @@ describe("PdfDocumentSession (direct seam tests)", () => {
     expect(session.isDirty).toBe(false);
 
     // Simulate external hash mismatch: save, saveToOverlay, and embed are all guarded
-    session.overlayHashMismatch = true;
+    session.changedOnDisk = true;
     await session.save();
     await session.embed();
     expect(fake.savedPdfOverlays).toHaveLength(1);
     expect(fake.embeddedPdfDocuments).toHaveLength(0);
-    expect(errors.at(-1)).toBe(PDF_HASH_MISMATCH_GUARD_MESSAGE);
+    expect(errors.at(-1)).toBe(PDF_CHANGED_ON_DISK_MESSAGE);
+  });
+
+  it("keeps the edits and asks for a choice when embedding finds a newer PDF Document on disk", async () => {
+    const errors: Array<string | null> = [];
+    const { fake, session } = await openSampleSession({
+      onError: (msg) => errors.push(msg),
+    });
+    session.setBookmarks([]);
+    // The change is newer than the last check, so no event has arrived yet.
+    fake.triggerExternalPdfChange(session.path);
+    expect(session.changedOnDisk).toBe(false);
+
+    await session.save();
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
+    expect(session.changedOnDisk).toBe(true);
+    expect(session.hasOverlay).toBe(false);
+    expect(session.isDirty).toBe(true);
+    expect(errors.at(-1)).toBe(PDF_CHANGED_ON_DISK_MESSAGE);
   });
 
   it("emits pageSpecs and persists deletion when deleting the trailing page", async () => {

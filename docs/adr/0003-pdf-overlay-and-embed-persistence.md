@@ -9,5 +9,8 @@ JazzDocs supports saving **Annotations**, **Bookmarks**, and **PDF Content Edits
 
 ## Consequences
 
-- Opening a **PDF Document** whose source file changed externally (content-hash mismatch against an existing **PDF Overlay**) surfaces a non-blocking conflict banner rather than silently discarding or misaligning annotations.
+- Every open **PDF Document** records the state on disk that it was loaded from, whether or not it has a **PDF Overlay**. When another program changes the document, or an existing **PDF Overlay** was made on a different version, a non-blocking conflict banner appears. Embedding is refused until the user chooses there. The state is also checked right before the document is replaced, so a change that no poll has noticed yet is not overwritten.
+- Keeping edits on a changed document merges them. A **PDF Overlay** therefore also stores the **Annotations**, **Bookmarks** and form fields that the document had when the edits were made. What the user did not change is taken from the new version. Overlays saved before this was added do not have that content; for those, everything the new version has and the overlay lacks is kept.
+- Embedding writes only what the user changed and leaves every other object in the document as it is, including the author, dates, replies and appearance of **Annotations** from other programs. Page operations rearrange the page tree of the original document instead of copying pages into a new one, because the form, links and properties belong to the document and not to its pages.
+- A reload replaces the open document only after the new version has loaded, and a **PDF Overlay** is deleted only after that, so a failed reload can be tried again without losing edits.
 - **Share** refuses to send a **PDF Document** with unsaved edits or an un-embedded **PDF Overlay** until the user explicitly saves or embeds first.

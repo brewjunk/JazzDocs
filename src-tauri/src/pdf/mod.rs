@@ -1,18 +1,28 @@
 mod annotations;
 mod bookmarks;
 mod content;
+mod disk_state;
+mod form_fields;
 mod guardrails;
+mod merge;
+mod objects;
+mod page_tree;
 mod pages;
+mod save;
 mod types;
 mod worker;
 
 use crate::core::CoreError;
-use crate::overlay::{self, ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot};
+use crate::overlay::{
+    self, ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot, PdfSourceContent,
+};
+use disk_state::{read_file_stamp, DiskState};
+use merge::{merge_edits, MergeBase};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::SystemTime;
+use std::sync::{Mutex, MutexGuard};
+use worker::EmbedOutcome;
 
 pub use types::*;
 pub use worker::PrintedPdfPage;
@@ -33,27 +43,15 @@ pub fn render_pdf_file_for_print(
     worker::render_pdf_file_for_print(path, from_page, to_page, max_width, max_height)
 }
 
-const LARGE_PDF_MTIME_FASTPATH_BYTES: u64 = 1024 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    modified: Option<SystemTime>,
-    len: u64,
-}
-
-fn read_file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = fs::metadata(path).ok()?;
-    Some(FileStamp {
-        modified: meta.modified().ok(),
-        len: meta.len(),
-    })
-}
-
-#[derive(Debug, Clone)]
 struct OpenPdfTrack {
     path: PathBuf,
-    last_known_sha256: Option<String>,
-    last_known_stamp: Option<FileStamp>,
+    /// The **PDF Document** on disk that the open one was loaded from.
+    disk: DiskState,
+    /// Another program has changed the document on disk since, and the user has not chosen yet
+    /// what to do about it. Until then nothing may be embedded into it.
+    changed_on_disk: bool,
+    /// The content of the document in that state, or `None` if an old overlay does not tell.
+    base: Option<PdfSourceContent>,
     suppress_poll: bool,
 }
 
@@ -64,11 +62,7 @@ struct PdfPollGuard<'a> {
 
 impl<'a> PdfPollGuard<'a> {
     fn new(store: &'a PdfStore, doc_id: &str) -> Self {
-        if let Ok(mut open_pdfs) = store.open_pdfs.lock() {
-            if let Some(track) = open_pdfs.get_mut(doc_id) {
-                track.suppress_poll = true;
-            }
-        }
+        store.update_track(doc_id, |track| track.suppress_poll = true);
         Self {
             store,
             doc_id: doc_id.to_string(),
@@ -78,13 +72,20 @@ impl<'a> PdfPollGuard<'a> {
 
 impl Drop for PdfPollGuard<'_> {
     fn drop(&mut self) {
-        self.store.refresh_open_pdf_sha256(&self.doc_id);
-        if let Ok(mut open_pdfs) = self.store.open_pdfs.lock() {
-            if let Some(track) = open_pdfs.get_mut(&self.doc_id) {
-                track.suppress_poll = false;
-            }
-        }
+        self.store
+            .update_track(&self.doc_id, |track| track.suppress_poll = false);
     }
+}
+
+type OpenPdfs<'a> = MutexGuard<'a, HashMap<String, OpenPdfTrack>>;
+
+fn find_track<'a>(
+    open_pdfs: &'a HashMap<String, OpenPdfTrack>,
+    doc_id: &str,
+) -> Result<&'a OpenPdfTrack, CoreError> {
+    open_pdfs
+        .get(doc_id)
+        .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))
 }
 
 /// Owned registry and persistence seam for open **PDF Documents** and **PDF Overlays**.
@@ -125,64 +126,86 @@ impl PdfStore {
         let doc_id = worker::next_doc_id();
         let title = document_title(&path);
         let overlay_record = overlay::read_overlay(&self.app_data_dir, &path)?;
-        let current_sha256 = if overlay_record.is_some() {
-            Some(overlay::sha256_file(&path)?)
+        let disk = if overlay_record.is_some() {
+            DiskState::read(&path)?
         } else {
-            None
+            DiskState::of_stamp(read_file_stamp(&path))
         };
         let mut response = worker::open_pdf(doc_id.clone(), &path, title, password)?;
         if let OpenPdfResponse::Opened { ref mut document } = response {
-            let stamp = read_file_stamp(&path);
-            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                open_pdfs.insert(
-                    doc_id.clone(),
-                    OpenPdfTrack {
-                        path: path.clone(),
-                        last_known_sha256: current_sha256.clone(),
-                        last_known_stamp: stamp,
-                        suppress_poll: false,
-                    },
-                );
-            }
-            if let (Some(record), Some(sha)) = (overlay_record, current_sha256.as_deref()) {
-                let mut snapshot = PdfOverlaySnapshot::from_record(&record, sha);
+            let mut track = OpenPdfTrack {
+                path,
+                changed_on_disk: false,
+                base: Some(PdfSourceContent::of_document(document)),
+                disk,
+                suppress_poll: false,
+            };
+            if let (Some(record), Some(sha)) = (overlay_record, track.disk.sha256.clone()) {
+                let mut snapshot = PdfOverlaySnapshot::from_record(&record, &sha);
                 apply_overlay_to_opened_pdf(&doc_id, document, &mut snapshot.data);
+                if snapshot.hash_mismatch {
+                    track.changed_on_disk = true;
+                    track.disk.sha256 = Some(record.source_sha256);
+                    track.base = record.base;
+                }
                 document.overlay = Some(snapshot);
+            }
+            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
+                open_pdfs.insert(doc_id, track);
             }
         }
         Ok(response)
     }
 
     pub fn open_pdf_path(&self, doc_id: &str) -> Result<PathBuf, CoreError> {
+        Ok(find_track(&*self.lock_open_pdfs()?, doc_id)?.path.clone())
+    }
+
+    fn lock_open_pdfs(&self) -> Result<OpenPdfs<'_>, CoreError> {
         self.open_pdfs
             .lock()
-            .map_err(|_| CoreError::Pdf("Open PDF map lock poisoned".to_string()))?
-            .get(doc_id)
-            .map(|track| track.path.clone())
-            .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))
+            .map_err(|_| CoreError::Pdf("Open PDF map lock poisoned".to_string()))
     }
 
     pub fn has_overlay(&self, path: &Path) -> Result<bool, CoreError> {
         Ok(overlay::read_overlay(&self.app_data_dir, path)?.is_some())
     }
 
-    fn refresh_open_pdf_sha256(&self, doc_id: &str) {
-        let path = match self.open_pdf_path(doc_id) {
-            Ok(p) => p,
-            Err(_) => return,
-        };
-        let stamp = read_file_stamp(&path);
-        let next_sha = if overlay::has_overlay_file(&self.app_data_dir, &path) {
-            overlay::sha256_file(&path).ok()
-        } else {
-            None
-        };
+    fn update_track(&self, doc_id: &str, update: impl FnOnce(&mut OpenPdfTrack)) {
         if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
             if let Some(track) = open_pdfs.get_mut(doc_id) {
-                track.last_known_sha256 = next_sha;
-                track.last_known_stamp = stamp;
+                update(track);
             }
         }
+    }
+
+    /// Records that the open **PDF Document** is the one on disk again.
+    fn set_in_sync(&self, doc_id: &str, disk: DiskState, base: PdfSourceContent) {
+        self.update_track(doc_id, |track| {
+            track.disk = disk;
+            track.changed_on_disk = false;
+            track.base = Some(base);
+        });
+    }
+
+    /// Whether another program has changed the **PDF Document** since it was opened. Reads the
+    /// disk, because the change may be too recent for the last poll.
+    fn is_changed_on_disk(&self, doc_id: &str) -> Result<bool, CoreError> {
+        let (path, disk, changed_on_disk) = {
+            let open_pdfs = self.lock_open_pdfs()?;
+            let track = find_track(&open_pdfs, doc_id)?;
+            (track.path.clone(), track.disk.clone(), track.changed_on_disk)
+        };
+        if changed_on_disk {
+            return Ok(true);
+        }
+        let current = disk.check(&path)?;
+        let is_changed = current.is_none();
+        self.update_track(doc_id, |track| match current {
+            Some(current) => track.disk = current,
+            None => track.changed_on_disk = true,
+        });
+        Ok(is_changed)
     }
 
     pub fn save_pdf_overlay(
@@ -190,36 +213,63 @@ impl PdfStore {
         doc_id: &str,
         mut data: PdfOverlayData,
     ) -> Result<PdfOverlaySnapshot, CoreError> {
-        let path = self.open_pdf_path(doc_id)?;
         validate_overlay_data(&mut data)?;
-        let current_sha256 = overlay::sha256_file(&path)?;
-        let stamp = read_file_stamp(&path);
-        let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
-        if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-            if let Some(track) = open_pdfs.get_mut(doc_id) {
-                track.last_known_sha256 = Some(current_sha256.clone());
-                track.last_known_stamp = stamp;
-            }
-        }
+        let is_changed = self.is_changed_on_disk(doc_id)?;
+        let (path, disk, base) = {
+            let open_pdfs = self.lock_open_pdfs()?;
+            let track = find_track(&open_pdfs, doc_id)?;
+            (track.path.clone(), track.disk.clone(), track.base.clone())
+        };
+        // The overlay belongs to the version the user was editing, whatever is on disk now.
+        let edited_sha256 = disk.sha256.unwrap_or_default();
+        let current_sha256 = if is_changed {
+            overlay::sha256_file(&path)?
+        } else {
+            edited_sha256.clone()
+        };
+        let record =
+            overlay::write_overlay(&self.app_data_dir, &path, &edited_sha256, data, base)?;
         Ok(PdfOverlaySnapshot::from_record(&record, &current_sha256))
     }
 
     /// Atomically embeds all **PDF Document** edits (pages, text edits, images,
     /// form fields, **Bookmarks**, and **Annotations**) into the source `.pdf`
     /// in one write/reload cycle and removes any existing **PDF Overlay**.
+    /// Nothing is written if the document on disk is not the one that was opened.
     pub fn embed_pdf_document(
         &self,
         doc_id: &str,
         mut data: PdfOverlayData,
-    ) -> Result<PdfDocumentInfo, CoreError> {
+    ) -> Result<EmbedPdfResult, CoreError> {
         let path = self.open_pdf_path(doc_id)?;
         validate_overlay_data(&mut data)?;
         let _guard = PdfPollGuard::new(self, doc_id);
-        let embedded = worker::embed_pdf_document(doc_id, &data)?;
-        let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
-        Ok(embedded)
+        if self.is_changed_on_disk(doc_id)? {
+            return Ok(EmbedPdfResult::Conflict);
+        }
+        let expected_stamp = find_track(&*self.lock_open_pdfs()?, doc_id)?.disk.stamp;
+        match worker::embed_pdf_document(doc_id, expected_stamp, &data)? {
+            EmbedOutcome::ChangedOnDisk => {
+                self.update_track(doc_id, |track| track.changed_on_disk = true);
+                Ok(EmbedPdfResult::Conflict)
+            }
+            EmbedOutcome::Embedded { document, stamp } => {
+                self.set_in_sync(
+                    doc_id,
+                    DiskState::of_stamp(stamp),
+                    PdfSourceContent::of_document(&document),
+                );
+                // The edits are saved, so this must not be reported as a failed save: saving
+                // them again would apply them twice. A leftover overlay no longer matches the
+                // document, and the user is asked about it when they open it.
+                let _ = overlay::delete_overlay(&self.app_data_dir, &path);
+                Ok(EmbedPdfResult::Embedded { document })
+            }
+        }
     }
 
+    /// Loads the **PDF Document** on disk and puts the user's edits on top of it, whether or not
+    /// they were in a **PDF Overlay** before.
     pub fn keep_pdf_overlay(
         &self,
         doc_id: &str,
@@ -228,12 +278,34 @@ impl PdfStore {
         let path = self.open_pdf_path(doc_id)?;
         validate_overlay_data(&mut data)?;
         let _guard = PdfPollGuard::new(self, doc_id);
-        let mut reloaded = worker::reload_pdf_from_disk(doc_id)?;
+        let merge = self.merge_base_if_changed(doc_id)?;
+        let disk = DiskState::read(&path)?;
+        let mut reloaded = worker::reload_pdf_from_disk(doc_id, &path)?;
+        let theirs = PdfSourceContent::of_document(&reloaded);
+        if let Some(merge) = merge {
+            data = merge_edits(data, &merge, &theirs);
+        }
         apply_overlay_to_opened_pdf(doc_id, &mut reloaded, &mut data);
-        let current_sha256 = overlay::sha256_file(&path)?;
-        let record = overlay::write_overlay(&self.app_data_dir, &path, &current_sha256, data)?;
-        reloaded.overlay = Some(PdfOverlaySnapshot::from_record(&record, &current_sha256));
+        let sha256 = disk.sha256.clone().unwrap_or_default();
+        let record = overlay::write_overlay(
+            &self.app_data_dir,
+            &path,
+            &sha256,
+            data,
+            Some(theirs.clone()),
+        )?;
+        reloaded.overlay = Some(PdfOverlaySnapshot::from_record(&record, &sha256));
+        self.set_in_sync(doc_id, disk, theirs);
         Ok(reloaded)
+    }
+
+    /// What the edits were made on, if that is no longer what is on disk.
+    fn merge_base_if_changed(&self, doc_id: &str) -> Result<Option<MergeBase>, CoreError> {
+        if !self.is_changed_on_disk(doc_id)? {
+            return Ok(None);
+        }
+        let base = find_track(&*self.lock_open_pdfs()?, doc_id)?.base.clone();
+        Ok(Some(MergeBase { base }))
     }
 
     pub fn save_pdf_copy(
@@ -259,83 +331,55 @@ impl PdfStore {
                 fs::create_dir_all(parent)?;
             }
         }
-        worker::save_pdf_copy(doc_id, &output_path, &data)
+        let merge = self.merge_base_if_changed(doc_id)?;
+        worker::save_pdf_copy(doc_id, &output_path, &data, merge)
     }
 
+    /// Loads the **PDF Document** on disk without the user's edits. The **PDF Overlay** is only
+    /// deleted once that has worked, so the user can try again.
     pub fn clear_pdf_overlay(&self, doc_id: &str) -> Result<PdfDocumentInfo, CoreError> {
         let path = self.open_pdf_path(doc_id)?;
         let _guard = PdfPollGuard::new(self, doc_id);
+        let disk = DiskState::of_stamp(read_file_stamp(&path));
+        let reloaded = worker::reload_pdf_from_disk(doc_id, &path)?;
+        self.set_in_sync(doc_id, disk, PdfSourceContent::of_document(&reloaded));
         let _ = overlay::delete_overlay(&self.app_data_dir, &path)?;
-        worker::reload_pdf_from_disk(doc_id)
+        Ok(reloaded)
     }
 
+    /// Reports each open **PDF Document** once when another program changes it.
     pub fn poll_external_pdf_changes(&self) -> Vec<ExternalPdfChange> {
-        let snapshot: Vec<(String, PathBuf, Option<String>, Option<FileStamp>)> =
-            match self.open_pdfs.lock() {
-                Ok(open_pdfs) => open_pdfs
-                    .iter()
-                    .filter(|(_, track)| !track.suppress_poll)
-                    .map(|(id, track)| {
-                        (
-                            id.clone(),
-                            track.path.clone(),
-                            track.last_known_sha256.clone(),
-                            track.last_known_stamp,
-                        )
-                    })
-                    .collect(),
-                Err(_) => return Vec::new(),
-            };
+        let candidates: Vec<(String, PathBuf, DiskState)> = match self.open_pdfs.lock() {
+            Ok(open_pdfs) => open_pdfs
+                .iter()
+                .filter(|(_, track)| !track.suppress_poll && !track.changed_on_disk)
+                .map(|(id, track)| (id.clone(), track.path.clone(), track.disk.clone()))
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
 
         let mut changes = Vec::new();
-        for (doc_id, path, prev_sha256, prev_stamp) in snapshot {
-            // Skip disk reads completely when the PDF has no active PDF Overlay on disk.
-            if !overlay::has_overlay_file(&self.app_data_dir, &path) {
-                continue;
-            }
-            let current_stamp = read_file_stamp(&path);
-            if let (Some(prev), Some(curr)) = (prev_stamp, current_stamp) {
-                if curr.len >= LARGE_PDF_MTIME_FASTPATH_BYTES
-                    && prev == curr
-                    && prev_sha256.is_some()
-                {
-                    continue;
-                }
-            }
-            let Ok(current_sha256) = overlay::sha256_file(&path) else {
+        for (doc_id, path, disk) in candidates {
+            // A document that is missing or locked right now is looked at again next time.
+            let Ok(current) = disk.check(&path) else {
                 continue;
             };
-            if prev_sha256.as_deref() == Some(current_sha256.as_str()) {
-                if prev_stamp != current_stamp {
-                    if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                        if let Some(track) = open_pdfs.get_mut(&doc_id) {
-                            track.last_known_stamp = current_stamp;
-                        }
+            self.update_track(&doc_id, |track| {
+                // It may have been saved or reloaded while it was being read.
+                if track.suppress_poll || track.disk != disk {
+                    return;
+                }
+                match current {
+                    Some(current) => track.disk = current,
+                    None => {
+                        track.changed_on_disk = true;
+                        changes.push(ExternalPdfChange {
+                            doc_id: doc_id.clone(),
+                            path: path.to_string_lossy().to_string(),
+                        });
                     }
                 }
-                continue;
-            }
-            let overlay_record = overlay::read_overlay(&self.app_data_dir, &path).unwrap_or_default();
-            if let Ok(mut open_pdfs) = self.open_pdfs.lock() {
-                if let Some(track) = open_pdfs.get_mut(&doc_id) {
-                    if !track.suppress_poll
-                        && track.last_known_sha256 == prev_sha256
-                        && track.last_known_sha256.as_deref() != Some(current_sha256.as_str())
-                    {
-                        track.last_known_sha256 = Some(current_sha256.clone());
-                        track.last_known_stamp = current_stamp;
-                        if let Some(record) = overlay_record {
-                            if record.source_sha256 != current_sha256 {
-                                changes.push(ExternalPdfChange {
-                                    path: path.to_string_lossy().to_string(),
-                                    source_sha256: current_sha256,
-                                    saved_sha256: record.source_sha256,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
+            });
         }
         changes
     }

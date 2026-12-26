@@ -1,9 +1,9 @@
 use super::types::*;
-use super::worker::temp_atomic_pdf_path;
 use crate::core::CoreError;
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use pdfium_render::prelude::*;
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+
 fn extract_destination_y(dest: &PdfDestination<'_>) -> Option<f32> {
     match dest.view_settings().ok()? {
         PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, y, _) => y.map(|p| p.value),
@@ -79,132 +79,184 @@ pub(super) fn encode_pdf_string(value: &str) -> lopdf::Object {
     }
 }
 
-pub(super) fn save_lopdf_atomically(doc: &mut lopdf::Document, path: &Path) -> Result<(), CoreError> {
-    let tmp_path = temp_atomic_pdf_path(path);
+/// Updates the outline of `doc` from what is `stored` to what the user `edited`. Entries keep
+/// their object, so links, styles and closed chapters survive. Returns whether anything changed.
+pub(super) fn write_bookmarks(
+    doc: &mut Document,
+    stored: &[PdfBookmarkItem],
+    edited: &[PdfBookmarkItem],
+) -> Result<bool, CoreError> {
+    if stored == edited {
+        return Ok(false);
+    }
+    let root_id = doc
+        .catalog()
+        .map_err(|e| CoreError::Pdf(format!("PDF Document is missing a valid Catalog: {e}")))?
+        .get(b"Outlines")
+        .and_then(Object::as_reference)
+        .ok()
+        .filter(|id| doc.get_dictionary(*id).is_ok());
 
-    if let Err(err) = doc.save(&tmp_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Pdf(format!(
-            "Failed to write updated PDF Document '{}': {err}",
-            path.display()
-        )));
+    let mut writer = OutlineWriter {
+        pages: doc.page_iter().collect(),
+        entries: HashMap::new(),
+    };
+    if let Some(root_id) = root_id {
+        writer.collect_entries(doc, root_id, stored);
     }
 
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Io(err));
-    }
-
-    Ok(())
-}
-
-fn insert_outline_level(
-    doc: &mut lopdf::Document,
-    pages: &std::collections::BTreeMap<u32, lopdf::ObjectId>,
-    parent_id: lopdf::ObjectId,
-    items: &[PdfBookmarkItem],
-) -> (Option<lopdf::ObjectId>, Option<lopdf::ObjectId>, i64) {
-    if items.is_empty() {
-        return (None, None, 0);
-    }
-
-    let ids: Vec<lopdf::ObjectId> = items.iter().map(|_| doc.new_object_id()).collect();
-    let mut total_visible: i64 = 0;
-
-    for (idx, item) in items.iter().enumerate() {
-        let obj_id = ids[idx];
-        let (first_child, last_child, child_visible) =
-            insert_outline_level(doc, pages, obj_id, &item.children);
-        total_visible += 1 + child_visible;
-
-        let mut dict = lopdf::Dictionary::new();
-        dict.set("Title", encode_pdf_string(&item.title));
-        dict.set("Parent", lopdf::Object::Reference(parent_id));
-        if idx > 0 {
-            dict.set("Prev", lopdf::Object::Reference(ids[idx - 1]));
-        }
-        if idx + 1 < ids.len() {
-            dict.set("Next", lopdf::Object::Reference(ids[idx + 1]));
-        }
-        if let (Some(fc), Some(lc)) = (first_child, last_child) {
-            dict.set("First", lopdf::Object::Reference(fc));
-            dict.set("Last", lopdf::Object::Reference(lc));
-            dict.set("Count", lopdf::Object::Integer(child_visible));
-        }
-        if let Some(page_index) = item.page_index {
-            let page_num = (page_index + 1) as u32;
-            if let Some(&page_obj_id) = pages.get(&page_num) {
-                let y_obj = match item.y_pt {
-                    Some(y) if y.is_finite() => lopdf::Object::Real(f64::from(y)),
-                    _ => lopdf::Object::Null,
-                };
-                dict.set(
-                    "Dest",
-                    lopdf::Object::Array(vec![
-                        lopdf::Object::Reference(page_obj_id),
-                        lopdf::Object::Name(b"XYZ".to_vec()),
-                        lopdf::Object::Null,
-                        y_obj,
-                        lopdf::Object::Null,
-                    ]),
-                );
-            }
-        }
-        doc.objects.insert(obj_id, lopdf::Object::Dictionary(dict));
-    }
-
-    (Some(ids[0]), Some(*ids.last().unwrap()), total_visible)
-}
-
-pub(super) fn embed_bookmarks_in_pdf(path: &Path, bookmarks: &[PdfBookmarkItem]) -> Result<(), CoreError> {
-    let mut doc = lopdf::Document::load(path).map_err(|e| {
-        CoreError::Pdf(format!(
-            "Failed to load PDF Document '{}' for saving Bookmarks: {e}",
-            path.display()
-        ))
-    })?;
-
-    if doc.is_encrypted() {
-        return Err(CoreError::Pdf(
-            "Saving embedded Bookmarks into encrypted PDF Documents is not supported yet."
-                .to_string(),
-        ));
-    }
-
-    let pages = doc.get_pages();
-    let catalog_id = doc
-        .trailer
-        .get(b"Root")
-        .and_then(lopdf::Object::as_reference)
-        .map_err(|e| CoreError::Pdf(format!("PDF Document is missing a valid Catalog: {e}")))?;
-
-    if bookmarks.is_empty() {
-        if let Ok(catalog) = doc.get_object_mut(catalog_id).and_then(lopdf::Object::as_dict_mut) {
+    if edited.is_empty() {
+        if let Ok(catalog) = doc.catalog_mut() {
             catalog.remove(b"Outlines");
         }
-    } else {
-        let outlines_root_id = doc.new_object_id();
-        let (first_id, last_id, total_visible) =
-            insert_outline_level(&mut doc, &pages, outlines_root_id, bookmarks);
-
-        let mut root_dict = lopdf::Dictionary::new();
-        root_dict.set("Type", lopdf::Object::Name(b"Outlines".to_vec()));
-        if let (Some(first), Some(last)) = (first_id, last_id) {
-            root_dict.set("First", lopdf::Object::Reference(first));
-            root_dict.set("Last", lopdf::Object::Reference(last));
-            root_dict.set("Count", lopdf::Object::Integer(total_visible));
+        if let Some(root_id) = root_id {
+            doc.objects.remove(&root_id);
         }
-        doc.objects
-            .insert(outlines_root_id, lopdf::Object::Dictionary(root_dict));
-
-        let catalog = doc
-            .get_object_mut(catalog_id)
-            .and_then(lopdf::Object::as_dict_mut)
-            .map_err(|e| CoreError::Pdf(format!("PDF Catalog is not a dictionary: {e}")))?;
-        catalog.set("Outlines", lopdf::Object::Reference(outlines_root_id));
+    } else {
+        let root_id = root_id.unwrap_or_else(|| {
+            let root_id = doc.add_object(dictionary! { "Type" => "Outlines" });
+            if let Ok(catalog) = doc.catalog_mut() {
+                catalog.set("Outlines", root_id);
+            }
+            root_id
+        });
+        let level = writer.write_level(doc, root_id, edited);
+        if let Ok(root) = doc.get_dictionary_mut(root_id) {
+            level.link_from(root, false);
+        }
     }
-
-    save_lopdf_atomically(&mut doc, path)
+    for (deleted, _) in writer.entries.values() {
+        doc.objects.remove(deleted);
+    }
+    Ok(true)
 }
 
+struct OutlineWriter<'a> {
+    pages: Vec<ObjectId>,
+    /// The entries in the document that are not written yet, by **Bookmark** id.
+    entries: HashMap<&'a str, (ObjectId, &'a PdfBookmarkItem)>,
+}
 
+struct OutlineLevel {
+    ends: Option<(ObjectId, ObjectId)>,
+    /// Entries shown when the parent is open.
+    visible: i64,
+}
+
+impl OutlineLevel {
+    fn link_from(&self, parent: &mut Dictionary, is_closed: bool) {
+        match self.ends {
+            Some((first, last)) => {
+                parent.set("First", first);
+                parent.set("Last", last);
+                parent.set("Count", if is_closed { -self.visible } else { self.visible });
+            }
+            None => {
+                for key in [b"First".as_slice(), b"Last", b"Count"] {
+                    parent.remove(key);
+                }
+            }
+        }
+    }
+}
+
+impl<'a> OutlineWriter<'a> {
+    /// Finds the objects behind `items` by walking the outline in the order it was read in.
+    fn collect_entries(&mut self, doc: &Document, parent_id: ObjectId, items: &'a [PdfBookmarkItem]) {
+        let link = |id: ObjectId, key: &[u8]| {
+            let target = doc.get_dictionary(id).ok()?.get(key).ok()?;
+            target.as_reference().ok()
+        };
+        let mut next = link(parent_id, b"First");
+        for item in items {
+            let Some(entry_id) = next else {
+                return;
+            };
+            self.entries.insert(&item.id, (entry_id, item));
+            self.collect_entries(doc, entry_id, &item.children);
+            next = link(entry_id, b"Next");
+        }
+    }
+
+    fn write_level(
+        &mut self,
+        doc: &mut Document,
+        parent_id: ObjectId,
+        items: &[PdfBookmarkItem],
+    ) -> OutlineLevel {
+        let entries: Vec<(ObjectId, Option<&PdfBookmarkItem>)> = items
+            .iter()
+            .map(|item| match self.entries.remove(item.id.as_str()) {
+                Some((entry_id, stored)) => (entry_id, Some(stored)),
+                None => (doc.add_object(Dictionary::new()), None),
+            })
+            .collect();
+        let mut visible = 0;
+
+        for (index, (item, (entry_id, stored))) in items.iter().zip(&entries).enumerate() {
+            let children = self.write_level(doc, *entry_id, &item.children);
+            let destination = item
+                .page_index
+                .and_then(|page_index| self.pages.get(page_index))
+                .map(|page_id| bookmark_destination(*page_id, item.y_pt));
+            let Ok(entry) = doc.get_dictionary_mut(*entry_id) else {
+                continue;
+            };
+            if stored.is_none_or(|stored| stored.title != item.title) {
+                entry.set("Title", encode_pdf_string(&item.title));
+            }
+            let is_moved = stored.is_none_or(|stored| {
+                stored.page_index != item.page_index || stored.y_pt != item.y_pt
+            });
+            if is_moved {
+                for key in [b"A".as_slice(), b"Dest", b"SE"] {
+                    entry.remove(key);
+                }
+                if let Some(destination) = destination {
+                    entry.set("Dest", destination);
+                }
+            }
+            entry.set("Parent", parent_id);
+            let siblings = [
+                ("Prev", index.checked_sub(1).and_then(|i| entries.get(i))),
+                ("Next", entries.get(index + 1)),
+            ];
+            for (key, sibling) in siblings {
+                match sibling {
+                    Some((sibling_id, _)) => entry.set(key, *sibling_id),
+                    None => {
+                        entry.remove(key.as_bytes());
+                    }
+                }
+            }
+            let is_closed = entry
+                .get(b"Count")
+                .and_then(Object::as_i64)
+                .is_ok_and(|count| count < 0);
+            children.link_from(entry, is_closed);
+            visible += 1 + if is_closed { 0 } else { children.visible };
+        }
+
+        OutlineLevel {
+            ends: entries
+                .first()
+                .zip(entries.last())
+                .map(|((first, _), (last, _))| (*first, *last)),
+            visible,
+        }
+    }
+}
+
+fn bookmark_destination(page_id: ObjectId, y_pt: Option<f32>) -> Vec<Object> {
+    let y = match y_pt {
+        Some(y) if y.is_finite() => Object::Real(f64::from(y)),
+        _ => Object::Null,
+    };
+    vec![
+        Object::Reference(page_id),
+        Object::Name(b"XYZ".to_vec()),
+        Object::Null,
+        y,
+        Object::Null,
+    ]
+}

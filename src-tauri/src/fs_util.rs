@@ -70,11 +70,16 @@ fn replace_file(target: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     }
     let tmp_path = temp_sibling_path(target, "jazzdocs");
     let result = write_new_file(&tmp_path, bytes, sync)
-        .and_then(|()| retry_while_locked(|| fs::rename(&tmp_path, target)));
+        .and_then(|()| rename_over(&tmp_path, target));
     if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
     }
     result
+}
+
+/// Moves a finished temporary file over `target`, waiting out a short lock by another program.
+pub fn rename_over(tmp_path: &Path, target: &Path) -> io::Result<()> {
+    retry_while_locked(|| fs::rename(tmp_path, target))
 }
 
 fn write_new_file(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {

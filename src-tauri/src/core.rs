@@ -22,7 +22,7 @@ pub use crate::templates::{
     MarkdownTemplateCatalog, MarkdownTemplateInfo, MarkdownTemplateSource,
 };
 pub use crate::pdf::{
-    OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
+    EmbedPdfResult, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
     PdfFormFieldInfo, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
     PdfPageDimension, PdfPageSource, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit,
     PdfTextSpan, RenderedPdfPage,
