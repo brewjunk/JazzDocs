@@ -423,5 +423,14 @@ describe("Windows line endings", () => {
       );
     });
     expect(view.state.doc.toString()).toBe("# Title\n\nOne\nTwo\nThree\n");
+
+    // Cutting everything and pasting it back changes nothing.
+    const text = view.state.doc.toString();
+    view.dispatch({ changes: { from: 0, to: text.length } });
+    await waitFor(() => expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument());
+    view.dispatch({ changes: { from: 0, insert: text } });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument(),
+    );
   });
 });

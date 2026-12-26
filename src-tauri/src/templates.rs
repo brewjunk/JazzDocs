@@ -365,7 +365,7 @@ pub fn write_rendered_template(
             Err(err) => Err(err.into()),
         }
     } else {
-        fs_util::write_atomic(target_path, rendered.as_bytes())?;
+        fs_util::write_document_atomic(target_path, rendered.as_bytes())?;
         Ok(None)
     }
 }

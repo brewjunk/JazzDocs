@@ -26,6 +26,9 @@
 
   let hostEl = $state<HTMLDivElement | null>(null);
   let view: EditorView | null = null;
+  // The last text with line endings. Cutting everything must not make the pane forget them.
+  let lineEndingReference = "";
+  let lastEmitted: string | null = null;
   const themeCompartment = new Compartment();
   const externalSync = Annotation.define<boolean>();
 
@@ -161,7 +164,10 @@
           if (update.transactions.some((tr) => tr.annotation(externalSync))) {
             return;
           }
-          onChange(restoreLineEndings(update.state.doc.toString(), content));
+          const next = restoreLineEndings(update.state.doc.toString(), lineEndingReference);
+          if (/[\r\n]/.test(next)) lineEndingReference = next;
+          lastEmitted = next;
+          onChange(next);
         }),
       ],
     });
@@ -178,6 +184,10 @@
   });
 
   $effect(() => {
+    if (content !== lastEmitted) {
+      lineEndingReference = content;
+      lastEmitted = null;
+    }
     const nextContent = toEditorLineEndings(content);
     applyExternalContent(nextContent);
   });

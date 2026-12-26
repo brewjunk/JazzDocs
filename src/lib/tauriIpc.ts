@@ -111,11 +111,11 @@ export function createTauriIpc(): JazzDocsIpc {
     openMarkdownDocument(path: string) {
       return invoke<MarkdownDocument>("open_markdown_document", { path });
     },
-    saveMarkdownDocument(path: string, content: string, expectedContent?: string | null) {
+    saveMarkdownDocument(path: string, content: string, expectedContent: string | null) {
       return invoke<SaveMarkdownResult>("save_markdown_document", {
         path,
         content,
-        expectedContent: expectedContent ?? null,
+        expectedContent,
       });
     },
     unwatchMarkdownDocument(path: string) {

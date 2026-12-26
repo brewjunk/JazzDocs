@@ -483,7 +483,9 @@ fn list_markdown_templates(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn create_markdown_from_template(
+    window: tauri::Window,
     core: State<'_, Arc<AppCore>>,
     template_id: String,
     target_path: String,
@@ -491,7 +493,9 @@ fn create_markdown_from_template(
     date: Option<String>,
     allow_overwrite: bool,
 ) -> Result<CreateFromTemplateResult, String> {
-    core.create_markdown_from_template(
+    core.create_markdown_from_template_in_window(
+        &TauriWindowAdapter(window.app_handle()),
+        window.label(),
         &template_id,
         &PathBuf::from(target_path),
         title.as_deref(),

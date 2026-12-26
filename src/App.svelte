@@ -1300,8 +1300,13 @@
             const savedCopy = await ipc.saveMarkdownDocument(
               copyPath,
               tab.content,
+              null,
             );
-            unwatchIfUnused(savedCopy.status === "saved" ? savedCopy.document.path : null);
+            if (savedCopy.status === "saved" && savedCopy.document.path) {
+              const { path, content } = savedCopy.document;
+              handleExternalChange({ path, content });
+              unwatchIfUnused(path);
+            }
             await refreshRecent();
           } catch (err) {
             errorMessage = formatError(err);

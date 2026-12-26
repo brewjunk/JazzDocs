@@ -1,12 +1,28 @@
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import type { Links } from "marked";
 import { restoreLineEndings, toEditorLineEndings } from "./lineEndings";
-import { markdownBlockTypes, parseMarkdownBlocks, type MarkdownBlock } from "./markdownGfm";
-import { serializeMarkdown } from "./markdownSerialize";
+import {
+  hasUnclosedCode,
+  markdownBlockTypes,
+  markdownListItems,
+  parseMarkdownBlocks,
+  type MarkdownBlock,
+} from "./markdownGfm";
+import { serializeMarkdown, type SerializeOptions } from "./markdownSerialize";
 import { diffSequences, mergeText } from "./textMerge";
 
 const FRONTMATTER_RE = /^\ufeff?---[ \t]*\n(?:([^]*?)\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/;
 const YAML_LINE_RE = /^(?:[^\s#:-][^:]*:(?:\s|$)|#)/m;
+
+/** Blocks that go on until they are closed, so an unclosed one swallows what follows it. */
+const CLOSABLE_BLOCK_RE = /^ {0,3}(?:`{3}|~{3}|<)/m;
+const HTML_CLOSERS = ["-->", "?>", "]]>", "</pre>", "</script>", "</style>", "</textarea>", ">"];
+
+function childrenOf(node: PMNode): PMNode[] {
+  const children: PMNode[] = [];
+  node.forEach((child) => children.push(child));
+  return children;
+}
 
 /** Length of the YAML frontmatter, or of the byte order mark if there is none. */
 function frontmatterLength(markdown: string): number {
@@ -17,6 +33,10 @@ function frontmatterLength(markdown: string): number {
     return match[0].length;
   }
   return markdown.startsWith("\ufeff") ? 1 : 0;
+}
+
+function comparable(nodes: readonly PMNode[]): string {
+  return serializeMarkdown(nodes, { forComparison: true });
 }
 
 /** A piece of the Markdown being written, and the blank space after it. */
@@ -66,12 +86,13 @@ export class MarkdownSource {
       isEmpty && edited.child(0).type.name === "paragraph"
         ? ""
         : this.leadingGap + this.joinParts(this.buildParts(edited));
-    return restoreLineEndings(this.frontmatter + body, this.markdown);
+    // Frontmatter that ends the Document has no line break after it yet.
+    const separator = body && this.frontmatter.endsWith("-") ? "\n" : "";
+    return restoreLineEndings(this.frontmatter + separator + body, this.markdown);
   }
 
   private buildParts(edited: PMNode): OutputPart[] {
-    const editedNodes: PMNode[] = [];
-    edited.forEach((node) => editedNodes.push(node));
+    const editedNodes = childrenOf(edited);
     const sourceNodes = this.blocks.flatMap((block) => block.nodes);
 
     // Where each source node ended up in the edited document, or -1 if it changed.
@@ -132,7 +153,7 @@ export class MarkdownSource {
         gapAfter = previous.gapAfter;
         previous.gapAfter = "\n\n";
       }
-      parts.push({ text: this.writeNew(nodes), gapAfter, nodes, copyOf: null });
+      parts.push({ text: this.writeNew(nodes).markdown, gapAfter, nodes, copyOf: null });
       return;
     }
 
@@ -158,35 +179,113 @@ export class MarkdownSource {
 
   /** Applies the change from `before` to `after` to `source`, the author's text for `before`. */
   private rewrite(source: string, before: readonly PMNode[], after: readonly PMNode[]): string {
-    const merge = (unescaped: boolean) =>
-      mergeText(
-        serializeMarkdown(before, { unescaped }),
-        source,
-        serializeMarkdown(after, { unescaped }),
-      );
-    // Without escapes first: the author's own are part of `source` and usually still right.
-    const [withoutEscapes] = merge(true);
-    if (this.readsAs(withoutEscapes, after)) return withoutEscapes;
-    for (const merged of merge(false)) {
-      if (this.readsAs(merged, after)) return merged;
+    return this.rewriteListItems(source, before, after) ?? this.rewriteBlocks(source, before, after);
+  }
+
+  /**
+   * Rewrites only the items of a list that changed. This keeps typing in long lists fast, and
+   * the other items as they are even if an edit cannot be merged. Returns null if that is
+   * not possible.
+   */
+  private rewriteListItems(
+    source: string,
+    [before, ...moreBefore]: readonly PMNode[],
+    [after, ...moreAfter]: readonly PMNode[],
+  ): string | null {
+    if (moreBefore.length > 0 || moreAfter.length > 0) return null;
+    if (!before.sameMarkup(after) || !/List$/.test(before.type.name)) return null;
+    const sources = markdownListItems(source);
+    if (sources?.length !== before.childCount) return null;
+
+    const oldItems = childrenOf(before);
+    const newItems = childrenOf(after);
+    const shared = Math.min(oldItems.length, newItems.length);
+    let start = 0;
+    while (start < shared && oldItems[start].eq(newItems[start])) start += 1;
+    let kept = 0;
+    // A different number of items changes the numbers of all that follow.
+    if (before.type.name !== "orderedList" || oldItems.length === newItems.length) {
+      const last = shared - start;
+      while (kept < last && oldItems.at(-1 - kept)!.eq(newItems.at(-1 - kept)!)) kept += 1;
     }
-    return this.writeNew(after);
+    // There has to be an item to merge with, and one that remains.
+    while (oldItems.length - kept === start || newItems.length - kept === start) {
+      if (start > 0) start -= 1;
+      else if (kept > 0) kept -= 1;
+      else return null;
+    }
+
+    const end = sources.length - kept;
+    const changed = sources.slice(start, end).join("");
+    const text = changed.replace(/\s*\n\s*$/, "");
+    const { blocks } = parseMarkdownBlocks(text, this.schema, this.links);
+    const list = blocks.length === 1 && blocks[0].nodes.length === 1 ? blocks[0].nodes[0] : null;
+    const oldPart = oldItems.slice(start, oldItems.length - kept);
+    if (
+      list?.type !== before.type ||
+      list.childCount !== oldPart.length ||
+      !oldPart.every((item, i) => item.eq(list.child(i)))
+    ) {
+      return null;
+    }
+    const attrs = { ...list.attrs, loose: before.attrs.loose };
+    const rewritten = this.rewriteBlocks(
+      text,
+      [before.type.create(attrs, oldPart)],
+      [before.type.create(attrs, newItems.slice(start, newItems.length - kept))],
+    );
+    return (
+      sources.slice(0, start).join("") +
+      rewritten +
+      changed.slice(text.length) +
+      sources.slice(end).join("")
+    );
   }
 
-  private writeNew(nodes: readonly PMNode[]): string {
-    const markdown = serializeMarkdown(nodes);
-    if (this.readsAs(markdown, nodes)) return markdown;
-    const alternative = serializeMarkdown(nodes, { emphasisAsHtml: true });
-    return this.readsAs(alternative, nodes) ? alternative : markdown;
+  private rewriteBlocks(
+    source: string,
+    before: readonly PMNode[],
+    after: readonly PMNode[],
+  ): string {
+    const merge = (options: SerializeOptions) =>
+      mergeText(serializeMarkdown(before, options), source, serializeMarkdown(after, options));
+    const mayBeUnclosed = hasUnclosedCode(source);
+    const isAcceptable = (markdown: string, meaning: string) =>
+      this.meaningOf(markdown) === meaning && (mayBeUnclosed || !hasUnclosedCode(markdown));
+
+    // Without escapes first: the author's own are part of `source` and usually still right.
+    const [withoutEscapes] = merge({ unescaped: true });
+    if (isAcceptable(withoutEscapes, comparable(after))) return withoutEscapes;
+
+    // Not everything reads back the same. An address, for example, turns into a link. Then
+    // the result only has to read like the best Markdown there is for it.
+    const { markdown, options } = this.writeNew(after);
+    const meaning = this.meaningOf(markdown);
+    for (const merged of merge(options)) {
+      if (isAcceptable(merged, meaning)) return merged;
+    }
+    return markdown;
   }
 
-  /** Whether opening `markdown` would show the same content as `nodes`. */
-  private readsAs(markdown: string, nodes: readonly PMNode[]): boolean {
+  /** Writes `nodes` in JazzDocs' own style. */
+  private writeNew(nodes: readonly PMNode[]): { markdown: string; options: SerializeOptions } {
+    const usual = { markdown: serializeMarkdown(nodes), options: {} };
+    const meaning = comparable(nodes);
+    if (this.meaningOf(usual.markdown) === meaning) return usual;
+    for (const emphasisAsHtml of ["whereNeeded", "always"] as const) {
+      const options = { emphasisAsHtml };
+      const markdown = serializeMarkdown(nodes, options);
+      if (markdown !== usual.markdown && this.meaningOf(markdown) === meaning) {
+        return { markdown, options };
+      }
+    }
+    return usual;
+  }
+
+  /** What opening `markdown` would show, in a form that can be compared. */
+  private meaningOf(markdown: string): string {
     const { blocks } = parseMarkdownBlocks(markdown, this.schema, this.links);
-    const shown = blocks.flatMap((block) => block.nodes);
-    const comparable = (content: readonly PMNode[]) =>
-      serializeMarkdown(content, { collapseSpaces: true });
-    return comparable(shown) === comparable(nodes);
+    return comparable(blocks.flatMap((block) => block.nodes));
   }
 
   private joinParts(parts: OutputPart[]): string {
@@ -196,20 +295,34 @@ export class MarkdownSource {
         next && part.copyOf !== null && next.copyOf !== null && next.copyOf === part.copyOf + 1;
       if (!next || wereNeighbors) return markdown + part.text + part.gapAfter;
 
-      if (!this.staySeparate(part.text, part.gapAfter, next.text)) {
-        part.gapAfter = "\n\n";
-        if (/^(?: {4}|\t)/.test(next.text) && !this.staySeparate(part.text, "\n\n", next.text)) {
-          // Indented code would become part of a list above it.
-          next.text = this.writeNew(next.nodes);
-          next.copyOf = null;
-        }
-      }
+      if (!this.staySeparate(part.text, part.gapAfter, next.text)) this.separate(part, next);
       return markdown + part.text + part.gapAfter;
     }, "");
   }
 
+  /** Changes two parts that would run into each other as little as possible. */
+  private separate(part: OutputPart, next: OutputPart): void {
+    part.gapAfter = "\n\n";
+    const works = () => this.staySeparate(part.text, part.gapAfter, next.text);
+    if (works()) return;
+    if (/^[ \t]/.test(next.text)) {
+      // Indented, it would become part of a list above it.
+      next.text = this.writeNew(next.nodes).markdown;
+      next.copyOf = null;
+      if (works()) return;
+    }
+    if (!CLOSABLE_BLOCK_RE.test(part.text)) return;
+    const { text } = part;
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(text)?.[1];
+    for (const closer of fence ? [fence] : HTML_CLOSERS) {
+      part.text = `${text}\n${closer}`;
+      if (works()) return;
+    }
+    part.text = text;
+  }
+
   private staySeparate(text: string, gap: string, nextText: string): boolean {
-    const isRisky = !/\n\s*\n/.test(gap) || /^\s/.test(nextText);
+    const isRisky = !/\n\s*\n/.test(gap) || /^\s/.test(nextText) || CLOSABLE_BLOCK_RE.test(text);
     if (!isRisky || text === "" || nextText === "") return true;
     const together = markdownBlockTypes(text + gap + nextText);
     const apart = [...markdownBlockTypes(text), ...markdownBlockTypes(nextText)];

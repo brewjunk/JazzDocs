@@ -384,24 +384,59 @@ impl AppCore {
             &resolved_date,
         );
 
-        if let Some(suggested) =
-            templates::write_rendered_template(&target_path, &rendered, allow_overwrite)?
         {
-            return Ok(CreateFromTemplateResult::AlreadyExists {
-                path: target_path.to_string_lossy().to_string(),
-                suggested_path: suggested.to_string_lossy().to_string(),
-            });
+            let _io = self.lock_markdown_io();
+            if let Some(suggested) =
+                templates::write_rendered_template(&target_path, &rendered, allow_overwrite)?
+            {
+                return Ok(CreateFromTemplateResult::AlreadyExists {
+                    path: target_path.to_string_lossy().to_string(),
+                    suggested_path: suggested.to_string_lossy().to_string(),
+                });
+            }
+            let key = normalize_path_key(&target_path.to_string_lossy());
+            if let Ok(mut watched) = self.watched_markdown.lock() {
+                if let Some(entry) = watched.get_mut(&key) {
+                    entry.last_known_content = rendered;
+                }
+            }
         }
 
         let document = self.open_markdown_document(&target_path)?;
         Ok(CreateFromTemplateResult::Created { document })
     }
 
+    /// Creates for the window `label` and tells the other windows, which may show the
+    /// **Document** that was replaced.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_markdown_from_template_in_window(
+        &self,
+        windows: &dyn InstanceWindowAdapter,
+        label: &str,
+        template_id: &str,
+        target_path: &Path,
+        title: Option<&str>,
+        date: Option<&str>,
+        allow_overwrite: bool,
+    ) -> Result<CreateFromTemplateResult, CoreError> {
+        let result = self.create_markdown_from_template(
+            template_id,
+            target_path,
+            title,
+            date,
+            allow_overwrite,
+        )?;
+        if let CreateFromTemplateResult::Created { document } = &result {
+            notify_other_windows(windows, label, document);
+        }
+        Ok(result)
+    }
+
     pub fn open_markdown_document(&self, path: &Path) -> Result<MarkdownDocument, CoreError> {
         let path = ipc_validation::validate_existing_file_path(path, MARKDOWN_EXTENSIONS)?;
         let content = {
             let _io = self.lock_markdown_io();
-            let content = fs::read_to_string(&path)?;
+            let content = fs_util::read_to_string(&path)?;
             self.watch_markdown(&path, &content);
             content
         };
@@ -550,6 +585,8 @@ impl AppCore {
         self.desktop_adapter.print_document(&temp_pdf_path)
     }
 
+    /// Replaces whatever is at `path` and tells no window. Windows save with
+    /// [`Self::save_markdown_document_in_window`].
     pub fn save_markdown_document(
         &self,
         path: &Path,
@@ -576,7 +613,7 @@ impl AppCore {
         let document = {
             let _io = self.lock_markdown_io();
             if let Some(expected) = expected_content {
-                match fs::read_to_string(&path) {
+                match fs_util::read_to_string(&path) {
                     Ok(current) if current != expected && current != content => {
                         return Ok(SaveMarkdownResult::Conflict {
                             path: path.to_string_lossy().to_string(),
@@ -591,16 +628,7 @@ impl AppCore {
             }
             self.write_markdown(&path, content)?
         };
-
-        let change = ExternalMarkdownChange {
-            path: path.to_string_lossy().to_string(),
-            content: content.to_string(),
-        };
-        for window in windows.list_windows() {
-            if window.label != label {
-                windows.emit_markdown_change(&window.label, &change);
-            }
-        }
+        notify_other_windows(windows, label, &document);
         Ok(SaveMarkdownResult::Saved { document })
     }
 
@@ -716,6 +744,25 @@ impl AppCore {
             path: entry.path_str.clone(),
             content,
         })
+    }
+}
+
+fn notify_other_windows(
+    windows: &dyn InstanceWindowAdapter,
+    label: &str,
+    document: &MarkdownDocument,
+) {
+    let Some(path) = &document.path else {
+        return;
+    };
+    let change = ExternalMarkdownChange {
+        path: path.clone(),
+        content: document.content.clone(),
+    };
+    for window in windows.list_windows() {
+        if window.label != label {
+            windows.emit_markdown_change(&window.label, &change);
+        }
     }
 }
 

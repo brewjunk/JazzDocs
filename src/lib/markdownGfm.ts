@@ -68,7 +68,10 @@ function findTokenRoles(
       roles.numberedCheckboxes.add(token);
     } else if (token.type === "list") {
       const { ordered, items } = token as Tokens.List;
-      for (const item of items) findTokenRoles(item.tokens, ordered, roles);
+      for (const item of items) {
+        if (!ordered) markEmptyTask(item);
+        findTokenRoles(item.tokens, ordered, roles);
+      }
     } else if (token.type === "table") {
       const { header, rows } = token as Tokens.Table;
       for (const cell of [header, ...rows].flat()) findTokenRoles(cell.tokens, false, roles);
@@ -77,6 +80,15 @@ function findTokenRoles(
     }
   }
   return roles;
+}
+
+/** Marked reads `- [ ]` as a task only if text follows, but a new task starts out empty. */
+function markEmptyTask(item: Tokens.ListItem): void {
+  const first = item.tokens[0];
+  const checkbox = first?.type === "text" ? /^\[([ xX])\]$/.exec(first.raw.trim()) : null;
+  if (!checkbox) return;
+  const token = { type: "checkbox", raw: checkbox[0], checked: checkbox[1] !== " " };
+  Object.assign(first, { tokens: [token] });
 }
 
 function escapeHtml(text: string): string {
@@ -140,7 +152,24 @@ function createRenderer(
   });
 }
 
-function convertTaskListsForTiptap(html: string): string {
+const BLOCK_ELEMENTS = new Set(
+  "BLOCKQUOTE DIV H1 H2 H3 H4 H5 H6 HR OL PRE TABLE UL".split(" "),
+);
+
+/** The editor's list items start with a paragraph. Without one, it would split the list. */
+function startListItemsWithParagraph(body: HTMLElement): void {
+  for (const item of body.querySelectorAll("li")) {
+    const content = item.dataset.type === "taskItem" ? item.querySelector("div") : item;
+    const first = Array.from(content?.childNodes ?? []).find(
+      (child) => child.nodeType !== Node.TEXT_NODE || child.textContent?.trim(),
+    );
+    if (first instanceof Element && BLOCK_ELEMENTS.has(first.tagName)) {
+      first.before(item.ownerDocument.createElement("p"));
+    }
+  }
+}
+
+function convertListsForTiptap(html: string): string {
   // Marked renders GFM task lists as:
   // <ul>\n<li><input disabled="" type="checkbox"> text</li>\n</ul>
   // TipTap TaskList/TaskItem expects:
@@ -259,6 +288,7 @@ function convertTaskListsForTiptap(html: string): string {
     ul.remove();
   }
 
+  startListItemsWithParagraph(doc.body);
   return doc.body.innerHTML;
 }
 
@@ -298,7 +328,7 @@ export function parseMarkdownBlocks(
     .map((piece) => `<div data-type="block">${renderer.parser(piece.tokens)}</div>`)
     .join("");
   const page = new DOMParser().parseFromString(
-    sanitizeMarkdownHtml(convertTaskListsForTiptap(html)),
+    sanitizeMarkdownHtml(convertListsForTiptap(html)),
     "text/html",
   );
   for (const element of page.querySelectorAll("[data-carried]")) {
@@ -324,6 +354,27 @@ export function markdownBlockTypes(markdown: string): string[] {
     .blockTokens(markdown, [])
     .map((token) => token.type)
     .filter((type) => type !== "space");
+}
+
+/** The source of every item, if the Markdown is a single list. */
+export function markdownListItems(markdown: string): string[] | null {
+  const tokens = new Lexer({ gfm: true }).blockTokens(markdown, []);
+  if (tokens.length !== 1 || tokens[0].type !== "list") return null;
+  const items = (tokens[0] as Tokens.List).items.map((item) => item.raw);
+  return items.join("") === markdown ? items : null;
+}
+
+/** Whether a fenced code block is missing the fence that ends it. */
+export function hasUnclosedCode(markdown: string): boolean {
+  if (!/`{3}|~{3}/.test(markdown)) return false;
+  let found = false;
+  new Marked().walkTokens(new Lexer({ gfm: true }).lex(markdown), (token) => {
+    if (token.type !== "code" || token.codeBlockStyle === "indented") return;
+    const fence = /^\s*(`{3,}|~{3,})/.exec(token.raw)?.[1] ?? "```";
+    const end = new RegExp(`\\n[ \\t]*${fence[0]}{${fence.length},}\\s*$`);
+    if (!end.test(token.raw)) found = true;
+  });
+  return found;
 }
 
 function normalizePosixSegments(baseDir: string, relativePath: string): string {
