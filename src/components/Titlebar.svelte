@@ -277,7 +277,6 @@
                 class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <span>Save to PDF Overlay</span>
-                <span aria-hidden="true" class="text-[10px] text-zinc-400">?</span>
               </button>
               {@render menuTooltip("Saves your edits in a separate local layer without modifying the original PDF Document.")}
             </div>
@@ -291,11 +290,8 @@
                 class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <span>Overlay Mode</span>
-                <span class="flex items-center gap-1.5">
-                  <span aria-hidden="true" class="text-[10px] text-zinc-400">?</span>
-                  <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
-                    {pdfOverlayMode ? "✓" : ""}
-                  </span>
+                <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+                  {pdfOverlayMode ? "✓" : ""}
                 </span>
               </button>
               {@render menuTooltip("When enabled, Ctrl+S saves to the PDF Overlay instead of writing directly into the PDF Document.")}
@@ -309,7 +305,6 @@
                 class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <span>Embed into PDF</span>
-                <span aria-hidden="true" class="text-[10px] text-zinc-400">?</span>
               </button>
               {@render menuTooltip("Writes all annotations, bookmarks, and edits permanently into the PDF Document.")}
             </div>

@@ -23,7 +23,6 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.4",
     "@fontsource-variable/lora": "^6.0.0",
-    "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
     "@lezer/highlight": "^1.2.5",
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",

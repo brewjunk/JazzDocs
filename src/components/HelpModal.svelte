@@ -41,21 +41,6 @@
     </div>
 
     <div class="space-y-5 overflow-y-auto px-5 py-4 text-xs text-zinc-700 dark:text-zinc-300">
-      <section class="grid gap-3 sm:grid-cols-2">
-        <div class="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
-          <h3 class="font-semibold text-zinc-900 dark:text-zinc-100">PDFs</h3>
-          <p class="mt-1 leading-relaxed text-zinc-600 dark:text-zinc-400">
-            Highlight, annotate, edit text or pages, and manage bookmarks. On your first edit, JazzDocs offers to save a copy so your original stays untouched, or switch on <span class="font-medium text-zinc-800 dark:text-zinc-200">Overlay Mode</span> to keep edits local until you embed them.
-          </p>
-        </div>
-        <div class="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
-          <h3 class="font-semibold text-zinc-900 dark:text-zinc-100">Markdown</h3>
-          <p class="mt-1 leading-relaxed text-zinc-600 dark:text-zinc-400">
-            Write in live rendered view, or toggle the raw split pane (<kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+\</kbd>). Export any Markdown document to a clean, print-ready PDF from the File menu.
-          </p>
-        </div>
-      </section>
-
       <section>
         <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
           Shortcuts
@@ -105,11 +90,13 @@
       </section>
 
       <section class="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
-        <h3 class="font-semibold text-zinc-900 dark:text-zinc-100">Tips</h3>
-        <ul class="mt-1.5 space-y-1 text-zinc-600 dark:text-zinc-400">
-          <li>• Drag the right edge of the <span class="font-medium text-zinc-800 dark:text-zinc-200">Bookmarks &amp; Notes</span> drawer to resize it.</li>
-          <li>• Flip the <span class="font-medium text-zinc-800 dark:text-zinc-200">Auto-Save</span> switch in the titlebar whenever you want changes saved automatically.</li>
-          <li>• Sharing via Gmail copies the file to your clipboard. Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+V</kbd> in the compose window to attach.</li>
+        <h3 class="font-semibold text-zinc-900 dark:text-zinc-100">Tips &amp; Tricks</h3>
+        <ul class="mt-1.5 space-y-1.5 text-zinc-600 dark:text-zinc-400">
+          <li>• Use <span class="font-medium text-zinc-800 dark:text-zinc-200">Highlight Brush</span> to paint transparent color over diagrams, equations, or anything on a PDF.</li>
+          <li>• Type a page number in the right-edge navigator (or click the bottom number to jump to the last page).</li>
+          <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">F11</kbd> for PDF Full Screen, then hover the top edge to reveal the menu bar.</li>
+          <li>• Drag the right edge of <span class="font-medium text-zinc-800 dark:text-zinc-200">Bookmarks &amp; Notes</span> to resize it, or flip <span class="font-medium text-zinc-800 dark:text-zinc-200">Auto-Save</span> in the titlebar.</li>
+          <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+\</kbd> in Markdown to toggle the live raw split pane.</li>
         </ul>
       </section>
     </div>

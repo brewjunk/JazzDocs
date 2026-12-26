@@ -22,9 +22,11 @@
     upsertTextEdit,
   } from "../lib/pdfContentEdits";
   import {
+    annotationDisplayLabel,
     annotationKindLabel,
     annotationScrollTop,
     buildSmoothSvgPath,
+    clampHighlightBrushOpacity,
     clampTextBoxRect,
     clampTextBoxResizeRect,
     computeInkBounds,
@@ -41,10 +43,14 @@
     DEFAULT_UNDERLINE_COLOR,
     extractSelectionFromPdfPages,
     HIGHLIGHT_BRUSH_OPACITY,
+    HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
     HIGHLIGHT_PALETTE,
     INK_PALETTE,
     INK_THICKNESS_OPTIONS,
+    isHighlightBrushAnnotation,
     isTextMarkupKind,
+    MAX_HIGHLIGHT_BRUSH_OPACITY,
+    MIN_HIGHLIGHT_BRUSH_OPACITY,
     nextUniqueAnnotationId,
     NOTE_PIN_SIZE_NORM,
     sameHexColor,
@@ -194,7 +200,9 @@
 
   let activeTool = $state<PdfAnnotationTool>("select");
   let activeHighlightColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
-  let activeHighlightBrushWidth = $state<number>(DEFAULT_HIGHLIGHT_BRUSH_WIDTH);
+  let activeBrushColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
+  let activeBrushWidth = $state<number>(DEFAULT_HIGHLIGHT_BRUSH_WIDTH);
+  let activeBrushOpacity = $state<number>(HIGHLIGHT_BRUSH_OPACITY);
   let activeInkColor = $state<string>(DEFAULT_INK_COLOR);
   let activeInkWidth = $state<number>(DEFAULT_INK_STROKE_WIDTH);
   const isFreehandTool = $derived(
@@ -310,6 +318,22 @@
     selectedAnnotationId
       ? (annotations.find((a) => a.id === selectedAnnotationId) ?? null)
       : null,
+  );
+  const selectedAnnotationIsBrush = $derived(
+    selectedAnnotation ? isHighlightBrushAnnotation(selectedAnnotation) : false,
+  );
+  const selectedStrokePalette = $derived(
+    selectedAnnotationIsBrush ? HIGHLIGHT_PALETTE : INK_PALETTE,
+  );
+  const selectedStrokeOptions = $derived(
+    selectedAnnotationIsBrush
+      ? HIGHLIGHT_BRUSH_THICKNESS_OPTIONS
+      : INK_THICKNESS_OPTIONS,
+  );
+  const selectedDefaultStrokeWidth = $derived(
+    selectedAnnotationIsBrush
+      ? DEFAULT_HIGHLIGHT_BRUSH_WIDTH
+      : DEFAULT_INK_STROKE_WIDTH,
   );
 
   const imagesByPage = $derived.by(() => {
@@ -615,6 +639,13 @@
     activeTool = activeTool === "textBox" ? "select" : "textBox";
   }
 
+  function handleSelectPointer() {
+    commitAnnotationText();
+    commitTextBlockEdit();
+    pendingSelection = null;
+    activeTool = "select";
+  }
+
   function handleToggleHighlightBrush() {
     commitAnnotationText();
     commitTextBlockEdit();
@@ -624,8 +655,16 @@
     activeTool = activeTool === "highlightBrush" ? "select" : "highlightBrush";
   }
 
-  function handleSelectHighlightBrushWidth(widthPt: number) {
-    activeHighlightBrushWidth = widthPt;
+  function handleSelectBrushColor(colorHex: string) {
+    activeBrushColor = colorHex;
+  }
+
+  function handleSelectBrushWidth(widthPt: number) {
+    activeBrushWidth = widthPt;
+  }
+
+  function handleSelectBrushOpacity(opacity: number) {
+    activeBrushOpacity = clampHighlightBrushOpacity(opacity);
   }
 
   function handleToggleInk() {
@@ -853,6 +892,16 @@
     activeInkWidth = widthPt;
   }
 
+  function handleUpdateInkOpacity(id: string, opacity: number) {
+    const existing = annotations.find((a) => a.id === id);
+    if (!existing || existing.kind !== "ink") return;
+    onAnnotationsChange(
+      annotations.map((a) =>
+        a.id === id ? { ...a, opacity: clampHighlightBrushOpacity(opacity) } : a,
+      ),
+    );
+  }
+
   function handleUpdateInkWidth(id: string, widthPt: number) {
     const existing = annotations.find((a) => a.id === id);
     if (!existing || existing.kind !== "ink") return;
@@ -967,9 +1016,9 @@
     event.preventDefault();
 
     const brushMode = activeTool === "highlightBrush";
-    const strokeColor = brushMode ? activeHighlightColor : activeInkColor;
-    const strokeWidth = brushMode ? activeHighlightBrushWidth : activeInkWidth;
-    const strokeOpacity = brushMode ? HIGHLIGHT_BRUSH_OPACITY : undefined;
+    const strokeColor = brushMode ? activeBrushColor : activeInkColor;
+    const strokeWidth = brushMode ? activeBrushWidth : activeInkWidth;
+    const strokeOpacity = brushMode ? activeBrushOpacity : undefined;
 
     const startPt = clientToNormalizedPoint(event.clientX, event.clientY, pageEl);
     drawingInk = { pageIndex, pageEl, points: [startPt] };
@@ -1695,14 +1744,19 @@
       <PdfAnnotationStrip
         {activeTool}
         {activeHighlightColor}
-        {activeHighlightBrushWidth}
+        {activeBrushColor}
+        {activeBrushWidth}
+        {activeBrushOpacity}
         {activeInkColor}
         {activeInkWidth}
         hasTextSelection={pendingSelection !== null}
+        onSelectPointer={handleSelectPointer}
         onSelectHighlight={handleSelectHighlight}
         onToggleHighlightBrush={handleToggleHighlightBrush}
         onSelectHighlightColor={handleSelectHighlightColor}
-        onSelectHighlightBrushWidth={handleSelectHighlightBrushWidth}
+        onSelectBrushColor={handleSelectBrushColor}
+        onSelectBrushWidth={handleSelectBrushWidth}
+        onSelectBrushOpacity={handleSelectBrushOpacity}
         onSelectUnderline={handleSelectUnderline}
         onSelectStrikethrough={handleSelectStrikethrough}
         onTogglePinNote={handleTogglePinNote}
@@ -1756,9 +1810,15 @@
             role="presentation"
             style={`top: ${item.layout.top}px; left: 50%; transform: translateX(-50%); width: ${item.layout.width}px; height: ${item.layout.height}px;`}
             class={`absolute overflow-visible bg-white shadow-sm ring-1 ring-black/10 dark:ring-black/40 ${
-              activeTool === "note" || activeTool === "textBox" || isFreehandTool
-                ? "cursor-crosshair select-none"
-                : ""
+              activeTool === "highlightBrush"
+                ? "cursor-highlighter select-none"
+                : activeTool === "highlight"
+                  ? "cursor-highlighter"
+                  : activeTool === "ink"
+                    ? "cursor-fountain-pen select-none"
+                    : activeTool === "note" || activeTool === "textBox"
+                      ? "cursor-crosshair select-none"
+                      : ""
             }`}
           >
             {#if item.rendered}
@@ -1808,8 +1868,8 @@
                       data-annotation-kind="ink"
                       data-annotation-color={annot.color}
                       data-stroke-width={annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH}
-                      aria-label={`Freehand Ink on page ${annot.pageIndex + 1}`}
-                      style={annot.opacity !== undefined && annot.opacity < 0.99 ? "mix-blend-mode: multiply;" : undefined}
+                      aria-label={`${annotationDisplayLabel(annot)} on page ${annot.pageIndex + 1}`}
+                      style={isHighlightBrushAnnotation(annot) ? "mix-blend-mode: multiply;" : undefined}
                       onclick={(e) => {
                         if (isFreehandTool) return;
                         e.stopPropagation();
@@ -1867,9 +1927,9 @@
                     data-testid="pdf-ink-preview"
                     d={buildSmoothSvgPath(drawingInk.points, item.layout.width, item.layout.height)}
                     fill="none"
-                    stroke={activeTool === "highlightBrush" ? activeHighlightColor : activeInkColor}
-                    stroke-opacity={activeTool === "highlightBrush" ? HIGHLIGHT_BRUSH_OPACITY : 1}
-                    stroke-width={(activeTool === "highlightBrush" ? activeHighlightBrushWidth : activeInkWidth) * pageScale(item.layout)}
+                    stroke={activeTool === "highlightBrush" ? activeBrushColor : activeInkColor}
+                    stroke-opacity={activeTool === "highlightBrush" ? activeBrushOpacity : 1}
+                    stroke-width={(activeTool === "highlightBrush" ? activeBrushWidth : activeInkWidth) * pageScale(item.layout)}
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     style={activeTool === "highlightBrush" ? "mix-blend-mode: multiply;" : undefined}
@@ -2034,7 +2094,7 @@
                 data-testid="pdf-annotation-popover"
                 role="dialog"
                 tabindex="-1"
-                aria-label={`${annotationKindLabel(selectedAnnotation.kind)} details`}
+                aria-label={`${annotationDisplayLabel(selectedAnnotation)} details`}
                 onclick={(e) => e.stopPropagation()}
                 onkeydown={(e) => {
                   if (e.key === "Escape") {
@@ -2047,7 +2107,7 @@
               >
                   <div class="flex items-center justify-between gap-2">
                     <span class="font-semibold text-zinc-800 dark:text-zinc-100">
-                      {annotationKindLabel(selectedAnnotation.kind)}
+                      {annotationDisplayLabel(selectedAnnotation)}
                     </span>
                     <div class="flex items-center gap-1">
                       <button
@@ -2078,7 +2138,7 @@
                   {#if selectedAnnotation.kind === "ink"}
                     <div class="mt-2 flex items-center gap-1.5">
                       <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
-                      {#each INK_PALETTE as swatch (swatch.id)}
+                      {#each selectedStrokePalette as swatch (swatch.id)}
                         <button
                           type="button"
                           aria-label={`Recolor ${swatch.name}`}
@@ -2096,13 +2156,13 @@
                       {/each}
                     </div>
                     <div class="mt-2 flex items-center gap-1">
-                      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Width</span>
-                      {#each INK_THICKNESS_OPTIONS as opt (opt.id)}
+                      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Size</span>
+                      {#each selectedStrokeOptions as opt (opt.id)}
                         <button
                           type="button"
                           onclick={() => handleUpdateInkWidth(selectedAnnotation.id, opt.widthPt)}
                           class={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                            Math.abs((selectedAnnotation.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) - opt.widthPt) < 0.01
+                            Math.abs((selectedAnnotation.strokeWidth ?? selectedDefaultStrokeWidth) - opt.widthPt) < 0.01
                               ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
                               : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                           }`}
@@ -2111,6 +2171,28 @@
                         </button>
                       {/each}
                     </div>
+                    {#if selectedAnnotationIsBrush}
+                      <div class="mt-2 flex items-center gap-2">
+                        <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Opacity</span>
+                        <input
+                          type="range"
+                          aria-label="Selected brush opacity"
+                          min={Math.round(MIN_HIGHLIGHT_BRUSH_OPACITY * 100)}
+                          max={Math.round(MAX_HIGHLIGHT_BRUSH_OPACITY * 100)}
+                          step={5}
+                          value={Math.round((selectedAnnotation.opacity ?? HIGHLIGHT_BRUSH_OPACITY) * 100)}
+                          oninput={(e) =>
+                            handleUpdateInkOpacity(
+                              selectedAnnotation.id,
+                              Number((e.currentTarget as HTMLInputElement).value) / 100,
+                            )}
+                          class="h-1.5 flex-1 cursor-pointer accent-zinc-800 dark:accent-zinc-200"
+                        />
+                        <span class="w-8 text-right text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300">
+                          {Math.round((selectedAnnotation.opacity ?? HIGHLIGHT_BRUSH_OPACITY) * 100)}%
+                        </span>
+                      </div>
+                    {/if}
                   {:else if selectedAnnotation.kind !== "note"}
                     <div class="mt-2 flex items-center gap-1.5">
                       <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>

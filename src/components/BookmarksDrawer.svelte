@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { PdfAnnotation, PdfBookmarkItem } from "../lib/ipc";
-  import { annotationKindLabel } from "../lib/pdfAnnotations";
+  import { annotationDisplayLabel } from "../lib/pdfAnnotations";
 
   interface Props {
     docId: string | null;
@@ -140,9 +140,9 @@
       return annot.note.trim() || "Empty Text Box";
     }
     if (annot.kind === "ink") {
-      return "Freehand Ink";
+      return annotationDisplayLabel(annot);
     }
-    return annot.quotedText.trim() || annotationKindLabel(annot.kind);
+    return annot.quotedText.trim() || annotationDisplayLabel(annot);
   }
 
   function toggleCollapse(id: string) {
@@ -383,7 +383,7 @@
                   >
                     <div class="flex items-center justify-between gap-2">
                       <span class="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                        {annotationKindLabel(annot.kind)}
+                        {annotationDisplayLabel(annot)}
                       </span>
                       <span class="shrink-0 text-[10px] tabular-nums text-zinc-400 dark:text-zinc-500">
                         p. {annot.pageIndex + 1}
@@ -413,7 +413,7 @@
                     {/if}
                     <button
                       type="button"
-                      aria-label={`Delete ${annotationKindLabel(annot.kind)} ${annotationSummaryLabel(annot)}`}
+                      aria-label={`Delete ${annotationDisplayLabel(annot)} ${annotationSummaryLabel(annot)}`}
                       title="Delete"
                       onclick={() => onDeleteAnnotation(annot.id)}
                       class="rounded px-1 py-0.5 text-[10px] text-zinc-500 hover:bg-red-100 hover:text-red-700 dark:text-zinc-400 dark:hover:bg-red-950 dark:hover:text-red-300"

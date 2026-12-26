@@ -68,7 +68,17 @@ export const HIGHLIGHT_BRUSH_THICKNESS_OPTIONS: readonly InkThicknessOption[] = 
 
 export const DEFAULT_HIGHLIGHT_BRUSH_WIDTH =
   HIGHLIGHT_BRUSH_THICKNESS_OPTIONS[1].widthPt;
+export const MIN_HIGHLIGHT_BRUSH_OPACITY = 0.15;
+export const MAX_HIGHLIGHT_BRUSH_OPACITY = 0.8;
 export const HIGHLIGHT_BRUSH_OPACITY = 0.42;
+
+export function clampHighlightBrushOpacity(opacity: number): number {
+  if (!Number.isFinite(opacity)) return HIGHLIGHT_BRUSH_OPACITY;
+  return Math.max(
+    MIN_HIGHLIGHT_BRUSH_OPACITY,
+    Math.min(MAX_HIGHLIGHT_BRUSH_OPACITY, opacity),
+  );
+}
 
 export const NOTE_PIN_SIZE_NORM = 0.032;
 
@@ -151,6 +161,21 @@ export function annotationsEqual(
     }
   }
   return true;
+}
+
+export function isHighlightBrushAnnotation(annot: PdfAnnotation): boolean {
+  return (
+    annot.kind === "ink" &&
+    annot.opacity !== undefined &&
+    annot.opacity < 0.99
+  );
+}
+
+export function annotationDisplayLabel(annot: PdfAnnotation): string {
+  if (isHighlightBrushAnnotation(annot)) {
+    return "Highlight Brush";
+  }
+  return annotationKindLabel(annot.kind);
 }
 
 export function annotationKindLabel(kind: PdfAnnotationKind): string {
