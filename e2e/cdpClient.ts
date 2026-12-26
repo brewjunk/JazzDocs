@@ -6,7 +6,7 @@ interface CdpTargetInfo {
   webSocketDebuggerUrl?: string;
 }
 
-interface CdpResponse {
+interface CdpMessage {
   id?: number;
   method?: string;
   params?: Record<string, unknown>;
@@ -79,9 +79,9 @@ export class CdpClient {
     this.ws = ws;
     ws.addEventListener("message", (event) => {
       const raw = typeof event.data === "string" ? event.data : String(event.data);
-      let msg: CdpResponse;
+      let msg: CdpMessage;
       try {
-        msg = JSON.parse(raw) as CdpResponse;
+        msg = JSON.parse(raw) as CdpMessage;
       } catch {
         return;
       }
