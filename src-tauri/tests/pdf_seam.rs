@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/paths.rs"]
+mod paths;
 
 use common::pdf_fixtures::{
     write_test_pdf, write_test_pdf_with_acroform, write_test_pdf_with_form_xobject_text,
@@ -10,6 +12,7 @@ use jazzdocs_lib::core::{
     PdfOverlayData, PdfPageSource, PdfPageSpec, PdfTextEdit, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
+use paths::canonical_path;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
@@ -106,7 +109,7 @@ fn password_protected_pdf_prompts_rejects_wrong_password_and_unlocks_on_valid_en
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
 
-    let pdf_path = docs_dir.path().join("confidential.pdf");
+    let pdf_path = canonical_path(&docs_dir).join("confidential.pdf");
     write_test_pdf(
         &pdf_path,
         &[PageSpec::letter(vec!["Top Secret Jazz Charter".to_string()])],
@@ -276,7 +279,7 @@ fn prints_active_pdf_document_through_injectable_desktop_adapter() {
     let core = AppCore::with_desktop_adapter(data_dir.path().to_path_buf(), adapter.clone())
         .expect("init core with recording adapter");
 
-    let pdf_path = docs_dir.path().join("report.pdf");
+    let pdf_path = canonical_path(&docs_dir).join("report.pdf");
     write_test_pdf(&pdf_path, &[PageSpec::letter(vec!["Quarterly Report".to_string()])], None);
 
     let doc = match core

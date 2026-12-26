@@ -1,4 +1,8 @@
+#[path = "common/paths.rs"]
+mod paths;
+
 use jazzdocs_lib::core::{AppCore, CreateFromTemplateResult, MarkdownTemplateSource};
+use paths::canonical_path;
 use std::fs;
 use tempfile::TempDir;
 
@@ -144,7 +148,7 @@ fn discovers_custom_templates_live_and_substitutes_variables_on_create() {
 fn prevents_silent_overwrite_and_suggests_non_colliding_path() {
     let temp = TempDir::new().unwrap();
     let app_data = temp.path().join("app-data");
-    let docs_dir = temp.path().join("docs");
+    let docs_dir = canonical_path(&temp).join("docs");
     fs::create_dir_all(&docs_dir).unwrap();
 
     let core = AppCore::new(app_data).unwrap();

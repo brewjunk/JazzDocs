@@ -1,9 +1,13 @@
+#[path = "common/paths.rs"]
+mod paths;
+
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem,
     PdfNormalizedRect, PdfOverlayData, RecoverySnapshot, RecoveryTab, SessionState,
     ShareBlockedReason, ShareChannel, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
+use paths::canonical_path;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,7 +39,7 @@ fn creates_saves_and_reopens_markdown_document_updating_recent_documents() {
     assert_eq!(blank.title, "Untitled.md");
     assert_eq!(blank.content, "");
 
-    let first_path = docs_dir.path().join("draft.md");
+    let first_path = canonical_path(&docs_dir).join("draft.md");
     let saved = core
         .save_markdown_document(&first_path, "# First Draft\n\nHello world.")
         .expect("save first markdown");
@@ -47,7 +51,7 @@ fn creates_saves_and_reopens_markdown_document_updating_recent_documents() {
         "# First Draft\n\nHello world."
     );
 
-    let second_path = docs_dir.path().join("meeting.md");
+    let second_path = canonical_path(&docs_dir).join("meeting.md");
     fs::write(&second_path, "## Agenda").expect("seed second file");
     let opened = core
         .open_markdown_document(&second_path)
@@ -75,7 +79,7 @@ fn opening_unsupported_format_returns_error_and_does_not_record_recent() {
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
 
-    let txt_path = docs_dir.path().join("notes.txt");
+    let txt_path = canonical_path(&docs_dir).join("notes.txt");
     fs::write(&txt_path, "plain text").expect("seed txt");
 
     let err = core
@@ -91,7 +95,7 @@ fn saving_markdown_document_with_unsupported_extension_returns_error() {
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
 
-    let txt_path = docs_dir.path().join("draft.txt");
+    let txt_path = canonical_path(&docs_dir).join("draft.txt");
     let err = core
         .save_markdown_document(&txt_path, "# Draft")
         .expect_err("should reject non-markdown save path");
@@ -105,8 +109,8 @@ fn reopen_last_session_defaults_to_false_and_persists_with_session_tabs() {
     let data_dir = TempDir::new().expect("temp data dir");
     let docs_dir = TempDir::new().expect("temp docs dir");
 
-    let first_path = docs_dir.path().join("one.md");
-    let second_path = docs_dir.path().join("two.md");
+    let first_path = canonical_path(&docs_dir).join("one.md");
+    let second_path = canonical_path(&docs_dir).join("two.md");
     fs::write(&first_path, "# One").expect("write one");
     fs::write(&second_path, "# Two").expect("write two");
 
@@ -146,7 +150,7 @@ fn detects_external_markdown_changes_without_false_positives_on_self_save() {
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
 
-    let doc_path = docs_dir.path().join("watched.md");
+    let doc_path = canonical_path(&docs_dir).join("watched.md");
     fs::write(&doc_path, "# Initial").expect("seed watched file");
 
     core.open_markdown_document(&doc_path).expect("open doc");
@@ -210,9 +214,9 @@ fn recovery_cache_restores_markdown_untitled_and_pdf_edits_after_simulated_crash
     let data_dir = TempDir::new().expect("temp data dir");
     let docs_dir = TempDir::new().expect("temp docs dir");
 
-    let md_path = docs_dir.path().join("notes.md");
+    let md_path = canonical_path(&docs_dir).join("notes.md");
     fs::write(&md_path, "# Original Notes").expect("seed markdown");
-    let pdf_path = docs_dir.path().join("report.pdf");
+    let pdf_path = canonical_path(&docs_dir).join("report.pdf");
 
     {
         let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
@@ -500,7 +504,7 @@ fn shares_saved_markdown_document_directly_via_outlook_and_gmail() {
     let core = AppCore::with_desktop_adapter(data_dir.path().to_path_buf(), adapter.clone())
         .expect("init core");
 
-    let md_path = docs_dir.path().join("Q3 Review & Notes.md");
+    let md_path = canonical_path(&docs_dir).join("Q3 Review & Notes.md");
     core.save_markdown_document(&md_path, "# Q3 Review\n\nAll good.")
         .expect("save markdown");
 
@@ -581,7 +585,7 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
     ));
 
     // 2. Dirty Markdown Document is blocked
-    let md_path = docs_dir.path().join("draft.md");
+    let md_path = canonical_path(&docs_dir).join("draft.md");
     core.save_markdown_document(&md_path, "# Saved")
         .expect("save md");
     let dirty_md = core
@@ -602,7 +606,7 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
     ));
 
     // 3. PDF Document with un-embedded PDF Overlay on disk is blocked
-    let pdf_path = docs_dir.path().join("contract.pdf");
+    let pdf_path = canonical_path(&docs_dir).join("contract.pdf");
     core.export_markdown_to_pdf("# Contract\n\nTerms.", None, &pdf_path)
         .expect("create pdf");
     let doc = match core.open_pdf_document(&pdf_path, None).expect("open pdf") {
@@ -650,7 +654,7 @@ fn blocks_sharing_untitled_dirty_or_unembedded_overlay_documents_and_allows_afte
     assert!(adapter.default_mail_shares().is_empty());
     assert!(adapter.clipboard_files().is_empty());
     assert!(adapter.opened_urls().is_empty());
-    let dir_entries: Vec<_> = fs::read_dir(docs_dir.path())
+    let dir_entries: Vec<_> = fs::read_dir(&canonical_path(&docs_dir))
         .expect("read docs dir")
         .map(|e| e.expect("entry").file_name())
         .collect();
@@ -790,16 +794,16 @@ fn saving_and_exporting_never_write_into_the_previous_document() {
 
     // A second name for the same file on disk still shows the previous version only if the
     // new one was written elsewhere first, so an interruption could not have damaged it.
-    let doc_path = docs_dir.path().join("notes.md");
-    let previous_doc = docs_dir.path().join("previous.md");
+    let doc_path = canonical_path(&docs_dir).join("notes.md");
+    let previous_doc = canonical_path(&docs_dir).join("previous.md");
     fs::write(&doc_path, "# Previous").expect("seed markdown");
     fs::hard_link(&doc_path, &previous_doc).expect("link markdown");
     core.save_markdown_document(&doc_path, "# Next").expect("save");
     assert_eq!(fs::read_to_string(&doc_path).expect("read saved"), "# Next");
     assert_eq!(fs::read_to_string(&previous_doc).expect("read previous"), "# Previous");
 
-    let pdf_path = docs_dir.path().join("notes.pdf");
-    let previous_pdf = docs_dir.path().join("previous.pdf");
+    let pdf_path = canonical_path(&docs_dir).join("notes.pdf");
+    let previous_pdf = canonical_path(&docs_dir).join("previous.pdf");
     fs::write(&pdf_path, "previous export").expect("seed pdf");
     fs::hard_link(&pdf_path, &previous_pdf).expect("link pdf");
     core.export_markdown_to_pdf("# Next", Some(&doc_path), &pdf_path)
@@ -808,7 +812,7 @@ fn saving_and_exporting_never_write_into_the_previous_document() {
     assert_eq!(fs::read(&previous_pdf).expect("read previous"), b"previous export");
 
     assert_eq!(
-        file_names(docs_dir.path()),
+        file_names(&canonical_path(&docs_dir)),
         ["notes.md", "notes.pdf", "previous.md", "previous.pdf"]
     );
 }
@@ -822,8 +826,8 @@ fn a_failed_save_or_export_leaves_the_previous_document_intact() {
     let data_dir = TempDir::new().expect("temp data dir");
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
-    let doc_path = docs_dir.path().join("notes.md");
-    let pdf_path = docs_dir.path().join("notes.pdf");
+    let doc_path = canonical_path(&docs_dir).join("notes.md");
+    let pdf_path = canonical_path(&docs_dir).join("notes.pdf");
     fs::write(&doc_path, "# Previous").expect("seed markdown");
     fs::write(&pdf_path, "previous export").expect("seed pdf");
     core.open_markdown_document(&doc_path).expect("open");
@@ -846,7 +850,7 @@ fn a_failed_save_or_export_leaves_the_previous_document_intact() {
 
     assert_eq!(fs::read_to_string(&doc_path).expect("read"), "# Previous");
     assert_eq!(fs::read(&pdf_path).expect("read"), b"previous export");
-    assert_eq!(file_names(docs_dir.path()), ["notes.md", "notes.pdf"]);
+    assert_eq!(file_names(&canonical_path(&docs_dir)), ["notes.md", "notes.pdf"]);
     assert!(core.poll_external_changes().is_empty());
 }
 
@@ -856,7 +860,7 @@ fn saves_a_markdown_document_whose_name_is_as_long_as_windows_allows() {
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
     let long_name = format!("{}.md", "é".repeat(120));
-    let doc_path = docs_dir.path().join(long_name);
+    let doc_path = canonical_path(&docs_dir).join(long_name);
     core.save_markdown_document(&doc_path, "# Long name")
         .expect("save");
     assert_eq!(fs::read_to_string(&doc_path).expect("read"), "# Long name");
@@ -867,7 +871,7 @@ fn polling_during_saves_never_reports_an_older_version_of_the_document() {
     let data_dir = TempDir::new().expect("temp data dir");
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = Arc::new(AppCore::new(data_dir.path().to_path_buf()).expect("init core"));
-    let doc_path = docs_dir.path().join("busy.md");
+    let doc_path = canonical_path(&docs_dir).join("busy.md");
     fs::write(&doc_path, "# 0").expect("seed");
     core.open_markdown_document(&doc_path).expect("open");
 
@@ -894,7 +898,7 @@ fn a_read_only_document_is_not_replaced() {
     let data_dir = TempDir::new().expect("temp data dir");
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
-    let doc_path = docs_dir.path().join("locked.md");
+    let doc_path = canonical_path(&docs_dir).join("locked.md");
     fs::write(&doc_path, "# Previous").expect("seed");
     let mut permissions = fs::metadata(&doc_path).expect("metadata").permissions();
     permissions.set_readonly(true);
@@ -903,7 +907,7 @@ fn a_read_only_document_is_not_replaced() {
     core.save_markdown_document(&doc_path, "# Next")
         .expect_err("save fails");
     assert_eq!(fs::read_to_string(&doc_path).expect("read"), "# Previous");
-    assert_eq!(file_names(docs_dir.path()), ["locked.md"]);
+    assert_eq!(file_names(&canonical_path(&docs_dir)), ["locked.md"]);
 
     #[allow(clippy::permissions_set_readonly_false)]
     {
