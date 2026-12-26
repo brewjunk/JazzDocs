@@ -11,15 +11,8 @@
   let { recentDocuments, onNewMarkdown, onOpenDocument, onOpenRecent }: Props = $props();
 </script>
 
-<section class="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-12">
-  <h1 class="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-    JazzDocs
-  </h1>
-  <p class="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-    Minimalist PDF &amp; Markdown viewer and editor
-  </p>
-
-  <div class="mt-6 flex gap-3">
+<section class="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-6 py-12">
+  <div class="flex gap-3">
     <button
       type="button"
       onclick={onNewMarkdown}
@@ -50,13 +43,17 @@
           <li>
             <button
               type="button"
+              title={doc.path}
               onclick={() => onOpenRecent(doc.path)}
-              class="flex w-full items-center justify-between rounded px-2 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-900"
+              class="flex w-full items-center justify-between gap-4 rounded px-2.5 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-900"
             >
-              <span class="truncate font-medium text-zinc-800 dark:text-zinc-200">
+              <span
+                title={doc.title}
+                class="min-w-0 shrink-0 max-w-[60%] truncate font-medium text-zinc-800 dark:text-zinc-200"
+              >
                 {doc.title}
               </span>
-              <span class="ml-3 truncate text-xs text-zinc-400 dark:text-zinc-500">
+              <span class="min-w-0 truncate text-xs text-zinc-400 dark:text-zinc-500">
                 {doc.path}
               </span>
             </button>

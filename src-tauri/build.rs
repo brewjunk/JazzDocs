@@ -102,6 +102,9 @@ fn ensure_pdfium_dll(manifest_dir: &Path) -> PathBuf {
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
+    println!("cargo:rerun-if-changed=icons/128x128.png");
     let pdfium_dir = ensure_pdfium_dll(&manifest_dir);
     println!("cargo:rustc-env=JAZZDOCS_PDFIUM_DIR={}", pdfium_dir.display());
     tauri_build::build()

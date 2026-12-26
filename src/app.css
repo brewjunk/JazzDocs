@@ -19,13 +19,18 @@
     padding: 0;
     overflow: hidden;
     background: transparent;
-    font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Plus Jakarta Sans Variable", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
 }
 
+.font-editorial {
+  font-family: "Newsreader Variable", Georgia, Cambria, "Times New Roman", serif;
+}
+
 /* Live inline GFM Markdown typography */
 .jazz-prose {
+  font-family: "Newsreader Variable", Georgia, Cambria, "Times New Roman", serif;
   font-size: calc(1rem * var(--md-zoom, 1));
   line-height: 1.7;
   color: #18181b;

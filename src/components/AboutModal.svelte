@@ -35,7 +35,7 @@
         class="h-20 w-20 object-contain drop-shadow-xs"
         draggable="false"
       />
-      <h2 class="mt-3 text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+      <h2 class="font-editorial mt-3 text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
         JazzDocs
       </h2>
       <p class="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">

@@ -718,7 +718,7 @@
       >
         {#each tabs as tab (tab.id)}
           <div
-            class={`group relative flex h-8 min-w-0 max-w-52 shrink items-center rounded-t-md border border-b-0 px-2 transition-colors ${
+            class={`group relative flex h-8 min-w-0 max-w-[26rem] shrink items-center rounded-t-md border border-b-0 px-2 transition-colors ${
               tab.id === activeTabId
                 ? "-mb-px z-10 border-zinc-300 bg-white text-zinc-900 shadow-2xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 : "border-zinc-200/80 bg-zinc-200/55 text-zinc-600 hover:bg-zinc-200/90 dark:border-zinc-800 dark:bg-zinc-800/45 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
@@ -728,6 +728,7 @@
               type="button"
               role="tab"
               aria-selected={tab.id === activeTabId}
+              title={tab.title}
               onclick={() => onSelectTab(tab.id)}
               class="flex min-w-0 items-center gap-1.5 py-1 pr-1 text-left font-medium"
             >
