@@ -19,7 +19,8 @@
   const stableHeight = $derived(pageHeight);
   const styledSpans = $derived(
     stableSpans.map((span) => ({
-      text: span.text,
+      // A tab would jump to a tab stop, which is wider than the space it is measured as.
+      text: span.text.replaceAll("\t", " "),
       style: textSpanStyle(span, stableWidth, stableHeight),
     })),
   );
