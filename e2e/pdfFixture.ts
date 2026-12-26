@@ -16,8 +16,10 @@ export function buildSamplePdfBytes(pages: string[][]): Buffer {
   );
 }
 
+export const PAGE_WIDTH_PT = 612;
+const PAGE_HEIGHT_PT = 792;
+
 export const DENSE_PDF = {
-  pageWidthPt: 612,
   columns: 10,
   rows: 100,
   marginPt: 36,
@@ -47,7 +49,7 @@ export function buildDensePdfBytes(pageCount: number): Buffer {
       for (let row = 0; row < rows; row++) {
         for (let column = 0; column < columns; column++) {
           const x = marginPt + column * columnStepPt;
-          const y = (792 - marginPt - row * rowStepPt).toFixed(1);
+          const y = (PAGE_HEIGHT_PT - marginPt - row * rowStepPt).toFixed(1);
           operators.push(`1 0 0 1 ${x} ${y} Tm (${densePdfWord(page, row, column)}) Tj`);
         }
       }
@@ -84,7 +86,7 @@ function assemblePdf(baseFont: string, pages: string[][]): Buffer {
     const streamByteLen = Buffer.byteLength(stream, "utf8");
 
     objects.push(
-      `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj\n`,
+      `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH_PT} ${PAGE_HEIGHT_PT}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj\n`,
     );
     objects.push(
       `${contentObjId} 0 obj\n<< /Length ${streamByteLen} >>\nstream\n${stream}endstream\nendobj\n`,

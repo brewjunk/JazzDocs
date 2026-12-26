@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { JazzDocsE2eWorkspace } from "./appHarness";
 import type { CdpClient, Point } from "./cdpClient";
-import { buildDensePdfBytes, DENSE_PDF, densePdfWord } from "./pdfFixture";
+import { buildDensePdfBytes, DENSE_PDF, densePdfWord, PAGE_WIDTH_PT } from "./pdfFixture";
 
 const SCROLL_STEPS = 5;
 
@@ -61,7 +61,7 @@ const EXTENT_PT = `
   const pageRect = document
     .querySelector('[data-testid="pdf-page"][data-page-index="0"]')
     .getBoundingClientRect();
-  const toPt = (x) => ((x - pageRect.left) / pageRect.width) * ${DENSE_PDF.pageWidthPt};
+  const toPt = (x) => ((x - pageRect.left) / pageRect.width) * ${PAGE_WIDTH_PT};
   const extentPt = (rect) => ({ leftPt: toPt(rect.left), rightPt: toPt(rect.right) });
 `;
 
@@ -91,12 +91,20 @@ describe("Compiled-Binary PDF Text Layer Suite", () => {
     const scroll = await cdp.evaluate<{
       scrolledPx: number;
       samePages: boolean;
+      measuredTexts: number;
       freezesMs: number[];
     }>(`(async () => {
       const shownPages = () => Array.from(
         document.querySelectorAll('[data-testid="pdf-page"]'),
         (p) => p.dataset.pageIndex,
       ).join();
+      let measuredTexts = 0;
+      const canvas = OffscreenCanvasRenderingContext2D.prototype;
+      const measureText = canvas.measureText;
+      canvas.measureText = function (text) {
+        measuredTexts += 1;
+        return measureText.call(this, text);
+      };
       const freezesMs = [];
       // The browser reports a "longtask" for anything that blocks the UI for over 50 ms.
       const observer = new PerformanceObserver((list) => {
@@ -113,9 +121,11 @@ describe("Compiled-Binary PDF Text Layer Suite", () => {
       }
       await new Promise((r) => setTimeout(r, 500));
       observer.disconnect();
+      canvas.measureText = measureText;
       return {
         scrolledPx: scroller.scrollTop - startTop,
         samePages: shownPages() === startPages,
+        measuredTexts,
         freezesMs,
       };
     })()`);
@@ -123,6 +133,7 @@ describe("Compiled-Binary PDF Text Layer Suite", () => {
 
     expect(scroll.scrolledPx).toBe(SCROLL_STEPS * 60);
     expect(scroll.samePages).toBe(true);
+    expect(scroll.measuredTexts).toBe(0);
     // A few layouts per step are normal; re-measuring costs at least one per span.
     expect(layouts).toBeLessThan(SCROLL_STEPS * 10);
     expect(scroll.freezesMs).toEqual([]);
@@ -188,15 +199,22 @@ describe("Compiled-Binary PDF Text Layer Suite", () => {
         expectAligned(selected.extent, drawnExtent(column, 0, word.length), `${word} at ${zoom}%`);
       }
 
-      // Leaves the last word selected, so the offered Highlight covers it.
+      // Highlight only the letters before the digits: a Highlight on part of a word takes
+      // its position from the text layer, while one on a whole word does not.
       const word = densePdfWord(0, row, 9);
-      await cdp.evaluate(`document
-        .querySelector('[data-testid="pdf-scroll-container"]')
-        .dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))`);
+      const stem = word.replace(/\d+$/, "");
+      await cdp.evaluate(`(() => {
+        const span = Array.from(document.querySelectorAll('[data-testid="pdf-text-span"]'))
+          .find((s) => s.textContent.trim() === ${JSON.stringify(word)});
+        getSelection().setBaseAndExtent(span.firstChild, 0, span.firstChild, ${stem.length});
+        document
+          .querySelector('[data-testid="pdf-scroll-container"]')
+          .dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      })()`);
       await cdp.clickButton("Highlight", { exact: true });
       expectAligned(
-        await elementExtent(cdp, `[data-annotation-kind="highlight"][aria-label*="${word}"]`),
-        drawnExtent(9, 0, word.length),
+        await elementExtent(cdp, `[data-annotation-kind="highlight"][aria-label*="${stem}"]`),
+        drawnExtent(9, 0, stem.length),
         `Highlight at ${zoom}%`,
       );
       // Return to plain selection for the next zoom level.

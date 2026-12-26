@@ -13,12 +13,12 @@ const MIN_WIDTH_SCALE = 0.2;
 const MAX_WIDTH_SCALE = 5;
 
 /** Returns the width of `text` in em, or null when text cannot be measured. */
-export type MeasureTextEm = (text: string) => number | null;
+type MeasureTextEm = (text: string) => number | null;
 
 let measureContext: OffscreenCanvasRenderingContext2D | null | undefined;
 
 /** Measures on an off-screen canvas, which never forces the page to lay out. */
-export const measureTextEm: MeasureTextEm = (text) => {
+const measureTextEm: MeasureTextEm = (text) => {
   if (measureContext === undefined) {
     measureContext =
       typeof OffscreenCanvas === "undefined"
