@@ -327,6 +327,17 @@ export class CdpClient {
     });
   }
 
+  /** Number of times the page has laid out since the Performance domain was enabled. */
+  async getLayoutCount(): Promise<number> {
+    await this.send("Performance.enable");
+    const { metrics } = (await this.send("Performance.getMetrics")) as {
+      metrics?: Array<{ name: string; value: number }>;
+    };
+    const layoutCount = metrics?.find((m) => m.name === "LayoutCount");
+    if (!layoutCount) throw new Error("CDP reported no LayoutCount metric");
+    return layoutCount.value;
+  }
+
   private recordEvent(method?: string, params?: Record<string, unknown>): void {
     if (!method || !params) return;
     if (method === "Log.entryAdded") {

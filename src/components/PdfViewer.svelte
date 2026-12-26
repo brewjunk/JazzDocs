@@ -86,6 +86,7 @@
   } from "./PdfAnnotationStrip.svelte";
   import PdfPageManager from "./PdfPageManager.svelte";
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
+  import PdfTextLayer from "./PdfTextLayer.svelte";
 
   const ZOOM_RENDER_DEBOUNCE_MS = 90;
   const SCROLL_RENDER_SETTLE_MS = 85;
@@ -1064,47 +1065,6 @@
   function textBoxFontSizePx(annot: PdfAnnotation, layout: PdfPageLayout): number {
     const pt = annot.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE;
     return Math.max(10, Math.round(pt * pageScale(layout)));
-  }
-
-  function spanFontSizePx(span: PdfTextSpan, layout: PdfPageLayout): number {
-    return Math.max(6, Math.round(span.rect.height * layout.height * 0.85));
-  }
-
-  function fitSpanWidthAttachment(targetWidthPx: number, text: string) {
-    return (node: HTMLElement) => {
-      node.style.transform = "";
-      if (targetWidthPx <= 0 || !text) return;
-      let cancelled = false;
-      const apply = () => {
-        if (cancelled) return;
-        const naturalWidth = node.scrollWidth;
-        if (naturalWidth <= 0) return;
-        const ratio = targetWidthPx / naturalWidth;
-        if (
-          Number.isFinite(ratio) &&
-          ratio >= 0.2 &&
-          ratio <= 5.0 &&
-          Math.abs(ratio - 1) > 0.01
-        ) {
-          node.style.transform = `scaleX(${ratio.toFixed(4)})`;
-        } else {
-          node.style.transform = "";
-        }
-      };
-      const rafId =
-        typeof requestAnimationFrame !== "undefined"
-          ? requestAnimationFrame(apply)
-          : 0;
-      if (typeof document !== "undefined" && document.fonts?.ready) {
-        void document.fonts.ready.then(apply);
-      }
-      return () => {
-        cancelled = true;
-        if (rafId && typeof cancelAnimationFrame !== "undefined") {
-          cancelAnimationFrame(rafId);
-        }
-      };
-    };
   }
 
   function handlePageMouseUp() {
@@ -2171,22 +2131,11 @@
               </div>
             {/if}
 
-            {#if item.textSpans.length > 0}
-              <div
-                data-testid="pdf-text-layer"
-                class="absolute inset-0 overflow-hidden select-text"
-              >
-                {#each item.textSpans as span, spanIdx (spanIdx)}
-                  <span
-                    data-testid="pdf-text-span"
-                    data-span-index={spanIdx}
-                    {@attach fitSpanWidthAttachment(span.rect.width * item.layout.width, span.text)}
-                    style={`left: ${span.rect.left * 100}%; top: ${span.rect.top * 100}%; height: ${span.rect.height * 100}%; font-size: ${spanFontSizePx(span, item.layout)}px; line-height: 1; transform-origin: left top;`}
-                    class="absolute whitespace-pre text-transparent selection:bg-blue-400/30"
-                  >{span.text}</span>
-                {/each}
-              </div>
-            {/if}
+            <PdfTextLayer
+              spans={item.textSpans}
+              pageWidth={item.layout.width}
+              pageHeight={item.layout.height}
+            />
 
             {#if item.pageAnnotations.some((a) => a.kind === "ink") || (drawingInk && drawingInk.pageIndex === item.layout.pageIndex)}
               <svg
