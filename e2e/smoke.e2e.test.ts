@@ -161,6 +161,9 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     );
     expect(exportedPdfBytes.subarray(0, 5).toString("ascii")).toBe("%PDF-");
 
+    // 6. Verify zero CSP violation errors across the entire Markdown Document journey.
+    expect(await cdp.getCspViolations()).toEqual([]);
+
     await app.closeCleanly();
   });
 
@@ -374,6 +377,9 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     expect(embeddedSha256).not.toBe(originalSha256);
     expect(fs.readFileSync(pdfPath).subarray(0, 5).toString("ascii")).toBe("%PDF-");
 
+    // Verify zero CSP violation errors across the entire PDF Document journey.
+    expect(await cdp.getCspViolations()).toEqual([]);
+
     await app.closeCleanly();
 
     // 8. Reopen the embedded .pdf in a fresh launch and verify Highlight, Note, and Bookmark persist via real PDFium.
@@ -390,6 +396,8 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
       `document.querySelectorAll('[data-testid="pdf-bookmarks-drawer"] [role="treeitem"]').length >= 1`,
       { description: "Embedded Bookmark reloaded in outline tree" },
     );
+
+    expect(await reopened.cdp.getCspViolations()).toEqual([]);
 
     await reopened.closeCleanly();
   });

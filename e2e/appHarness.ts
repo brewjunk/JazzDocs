@@ -138,6 +138,7 @@ export class JazzDocsE2eWorkspace {
     let cdp: CdpClient;
     try {
       cdp = await CdpClient.connect(port, 25_000);
+      await cdp.installCspViolationListener();
       // Wait for Svelte app & titlebar to mount completely.
       await cdp.waitFor(
         `Boolean(document.querySelector('header nav[aria-label="Application menu"]'))`,

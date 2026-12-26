@@ -8,6 +8,8 @@ interface CdpTargetInfo {
 
 interface CdpResponse {
   id?: number;
+  method?: string;
+  params?: Record<string, unknown>;
   result?: Record<string, unknown>;
   error?: { code: number; message: string };
 }
@@ -70,6 +72,7 @@ export class CdpClient {
   private readonly ws: WebSocket;
   private nextId = 1;
   private readonly pending = new Map<number, PendingCommand>();
+  private readonly cspViolations: string[] = [];
   private closed = false;
 
   private constructor(ws: WebSocket) {
@@ -82,7 +85,10 @@ export class CdpClient {
       } catch {
         return;
       }
-      if (typeof msg.id !== "number") return;
+      if (typeof msg.id !== "number") {
+        this.recordEvent(msg.method, msg.params);
+        return;
+      }
       const entry = this.pending.get(msg.id);
       if (!entry) return;
       this.pending.delete(msg.id);
@@ -135,6 +141,7 @@ export class CdpClient {
             const client = new CdpClient(ws);
             await client.send("Runtime.enable");
             await client.send("Page.enable");
+            await client.send("Log.enable");
             return client;
           }
         }
@@ -318,6 +325,49 @@ export class CdpClient {
       deltaX: 0,
       deltaY,
     });
+  }
+
+  private recordEvent(method?: string, params?: Record<string, unknown>): void {
+    if (!method || !params) return;
+    if (method === "Log.entryAdded") {
+      const entry = params.entry as { source?: string; level?: string; text?: string } | undefined;
+      const text = entry?.text ?? "";
+      if (
+        entry?.source === "security" ||
+        /content security policy/i.test(text)
+      ) {
+        this.cspViolations.push(`[Log:${entry?.source ?? "unknown"}] ${text}`);
+      }
+    } else if (method === "Runtime.consoleAPICalled") {
+      const args = (params.args as Array<{ value?: unknown; description?: string }> | undefined) ?? [];
+      const text = args
+        .map((a) => (typeof a.value === "string" ? a.value : a.description ?? ""))
+        .join(" ");
+      if (/content security policy/i.test(text)) {
+        this.cspViolations.push(`[Console:${String(params.type ?? "log")}] ${text}`);
+      }
+    }
+  }
+
+  async installCspViolationListener(): Promise<void> {
+    await this.evaluate(`(() => {
+      const g = globalThis;
+      if (g.__JAZZDOCS_CSP_LISTENER_INSTALLED__) return;
+      g.__JAZZDOCS_CSP_LISTENER_INSTALLED__ = true;
+      g.__JAZZDOCS_CSP_VIOLATIONS__ = g.__JAZZDOCS_CSP_VIOLATIONS__ || [];
+      window.addEventListener("securitypolicyviolation", (event) => {
+        g.__JAZZDOCS_CSP_VIOLATIONS__.push(
+          event.violatedDirective + " blocked " + (event.blockedURI || "(inline)")
+        );
+      });
+    })()`);
+  }
+
+  async getCspViolations(): Promise<string[]> {
+    const domViolations = await this.evaluate<string[]>(
+      `Array.isArray(globalThis.__JAZZDOCS_CSP_VIOLATIONS__) ? globalThis.__JAZZDOCS_CSP_VIOLATIONS__ : []`,
+    );
+    return [...this.cspViolations, ...domViolations];
   }
 
   close(): void {
