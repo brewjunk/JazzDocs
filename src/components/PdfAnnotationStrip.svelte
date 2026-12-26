@@ -31,6 +31,9 @@
     activeInkColor: string;
     activeInkWidth: number;
     hasTextSelection: boolean;
+    editTextNoBlocks?: boolean;
+    selectedTextBoxColor?: string | null;
+    selectedTextBoxFontSize?: number | null;
     onSelectPointer: () => void;
     onSelectHighlight: (colorHex?: string) => void;
     onToggleHighlightBrush: () => void;
@@ -42,6 +45,8 @@
     onSelectStrikethrough: () => void;
     onTogglePinNote: () => void;
     onToggleTextBox: () => void;
+    onSelectTextBoxColor?: (colorHex: string) => void;
+    onSelectTextBoxFontSize?: (fontSizePt: number) => void;
     onToggleInk: () => void;
     onSelectInkColor: (colorHex: string) => void;
     onSelectInkWidth: (widthPt: number) => void;
@@ -59,6 +64,9 @@
     activeInkColor,
     activeInkWidth,
     hasTextSelection,
+    editTextNoBlocks = false,
+    selectedTextBoxColor = null,
+    selectedTextBoxFontSize = null,
     onSelectPointer,
     onSelectHighlight,
     onToggleHighlightBrush,
@@ -70,6 +78,8 @@
     onSelectStrikethrough,
     onTogglePinNote,
     onToggleTextBox,
+    onSelectTextBoxColor,
+    onSelectTextBoxFontSize,
     onToggleInk,
     onSelectInkColor,
     onSelectInkWidth,
@@ -80,19 +90,43 @@
 
   const brushOpacityMinPercent = Math.round(MIN_HIGHLIGHT_BRUSH_OPACITY * 100);
   const brushOpacityMaxPercent = Math.round(MAX_HIGHLIGHT_BRUSH_OPACITY * 100);
+  const TEXT_BOX_FONT_SIZES = [10, 12, 14, 18] as const;
+
+  const showTextTab = $derived(
+    activeTool === "highlight" ||
+      activeTool === "underline" ||
+      activeTool === "strikethrough" ||
+      (hasTextSelection && activeTool === "select"),
+  );
+  const showDrawTab = $derived(
+    activeTool === "highlightBrush" || activeTool === "ink",
+  );
+  const showInsertTab = $derived(
+    activeTool === "note" ||
+      activeTool === "textBox" ||
+      (activeTool === "select" &&
+        Boolean(selectedTextBoxColor && onSelectTextBoxColor && onSelectTextBoxFontSize)),
+  );
+  const showEditTab = $derived(activeTool === "editText");
 
   function toolButtonClass(active: boolean, extra = ""): string {
     const stateClass = active
-      ? "bg-zinc-900 text-white shadow-2xs dark:bg-zinc-100 dark:text-zinc-900"
-      : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800";
-    return `inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${extra} ${stateClass}`;
+      ? "bg-zinc-900 text-white shadow-xs dark:bg-zinc-100 dark:text-zinc-900"
+      : "text-zinc-700 hover:bg-black/[0.055] hover:text-zinc-950 dark:text-zinc-200 dark:hover:bg-white/[0.08] dark:hover:text-white";
+    return `inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] font-medium leading-none transition-all ${extra} ${stateClass}`;
+  }
+
+  function optionPillClass(active: boolean): string {
+    return active
+      ? "rounded-md bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-white shadow-2xs transition-colors dark:bg-zinc-100 dark:text-zinc-900"
+      : "rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100";
   }
 
   function swatchClass(selected: boolean): string {
     return `h-4 w-4 rounded-full transition-transform ${
       selected
-        ? "scale-110 ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-950"
-        : "ring-1 ring-black/15 hover:scale-105"
+        ? "scale-110 ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
+        : "ring-1 ring-black/15 hover:scale-110"
     }`;
   }
 
@@ -109,8 +143,8 @@
   onPick: (hex: string) => void,
 )}
   <div role="group" aria-label={groupLabel} class="flex items-center gap-1.5">
-    <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
-    <div class="flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-1.5 py-0.5 dark:border-zinc-700 dark:bg-zinc-900">
+    <span class="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">Color</span>
+    <div class="flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50/90 px-2 py-1 dark:border-zinc-700/80 dark:bg-zinc-950/70">
       {#each palette as swatch (swatch.id)}
         <button
           type="button"
@@ -134,8 +168,8 @@
   onPick: (widthPt: number) => void,
 )}
   <div role="group" aria-label={groupLabel} class="flex items-center gap-1.5">
-    <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Size</span>
-    <div class="flex items-center gap-0.5 rounded-md border border-zinc-200 bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-900">
+    <span class="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">Size</span>
+    <div class="flex items-center gap-0.5 rounded-lg border border-zinc-200/80 bg-zinc-50/90 p-0.5 dark:border-zinc-700/80 dark:bg-zinc-950/70">
       {#each options as opt (opt.id)}
         <button
           type="button"
@@ -143,10 +177,7 @@
           aria-pressed={Math.abs(activeWidth - opt.widthPt) < 0.01}
           title={`${opt.label} (${opt.widthPt}pt)`}
           onclick={() => onPick(opt.widthPt)}
-          class={toolButtonClass(
-            Math.abs(activeWidth - opt.widthPt) < 0.01,
-            "px-1.5 py-0.5 text-[11px]",
-          )}
+          class={optionPillClass(Math.abs(activeWidth - opt.widthPt) < 0.01)}
         >
           {opt.label}
         </button>
@@ -158,12 +189,19 @@
 <div
   data-testid="pdf-annotation-strip"
   role="toolbar"
+  tabindex="-1"
   aria-label="PDF Annotations"
-  class="flex shrink-0 flex-col border-b border-zinc-200 bg-zinc-50/95 text-xs dark:border-zinc-800 dark:bg-zinc-900/95"
+  onmousedown={(e) => {
+    // Keep live browser text selections intact when clicking ribbon buttons/swatches.
+    if (!(e.target instanceof HTMLInputElement)) {
+      e.preventDefault();
+    }
+  }}
+  class="relative z-20 flex shrink-0 items-center justify-between gap-1.5 overflow-visible border-b border-zinc-200/85 bg-zinc-50/90 px-2.5 py-1 text-xs backdrop-blur-md dark:border-zinc-800/85 dark:bg-zinc-900/90"
 >
-  <!-- Primary tool bar: spatially stable, grouped by user intent -->
-  <div class="flex flex-wrap items-center justify-center gap-1.5 px-3 py-1.5">
-    <!-- Pointer / Exit drawing mode -->
+  <div class="flex flex-1 flex-wrap items-center justify-center gap-1.5">
+  <!-- Pointer / Select capsule -->
+  <div class="flex items-center rounded-xl border border-zinc-200/90 bg-white/85 p-0.5 shadow-2xs dark:border-zinc-700/80 dark:bg-zinc-950/60">
     <button
       type="button"
       aria-pressed={activeTool === "select"}
@@ -186,16 +224,21 @@
       </svg>
       <span>Select</span>
     </button>
+  </div>
 
-    <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
-
-    <!-- Group 1: Text Markup -->
+  <!-- Group 1: TEXT (Amber capsule + attached tab) -->
+  <div class="relative">
     <div
       role="group"
       aria-label="Text markup tools"
-      class="flex items-center gap-0.5 rounded-lg bg-zinc-200/50 p-0.5 dark:bg-zinc-800/50"
+      data-testid="ribbon-group-text"
+      class={`flex items-center gap-0.5 rounded-xl border px-1 py-0.5 shadow-2xs transition-colors ${
+        showTextTab
+          ? "border-amber-300 bg-amber-50/95 ring-1 ring-amber-300/40 dark:border-amber-700/80 dark:bg-amber-950/55 dark:ring-amber-700/30"
+          : "border-amber-200/90 bg-amber-50/65 dark:border-amber-800/55 dark:bg-amber-950/30"
+      }`}
     >
-      <span class="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+      <span class="select-none px-1 text-[9px] font-semibold uppercase tracking-wider text-amber-700/90 dark:text-amber-300/90">
         Text
       </span>
       <button
@@ -227,19 +270,56 @@
       </button>
     </div>
 
-    <!-- Group 2: Freehand Drawing -->
+    {#if showTextTab}
+      <div
+        data-testid="pdf-tool-options-bar"
+        data-attached-group="text"
+        class="absolute left-1/2 top-full z-40 mt-1.5 flex -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-xl border border-amber-200/95 bg-white/95 px-3 py-1.5 text-xs shadow-lg ring-1 ring-black/5 backdrop-blur-md dark:border-amber-800/70 dark:bg-zinc-900/95 dark:ring-white/5"
+      >
+        <span
+          aria-hidden="true"
+          class="pointer-events-none absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-l border-t border-amber-200/95 bg-white/95 dark:border-amber-800/70 dark:bg-zinc-900/95"
+        ></span>
+        {#if activeTool === "highlight" || (hasTextSelection && activeTool === "select")}
+          {@render colorPicker("Highlight colors", "Highlight color", HIGHLIGHT_PALETTE, activeHighlightColor, onSelectHighlightColor)}
+          <div class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" aria-hidden="true"></div>
+          <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
+            {hasTextSelection
+              ? "Click Highlight, Underline, or Strikethrough"
+              : "Drag across text to highlight"}
+          </span>
+        {:else if activeTool === "underline"}
+          <span class="text-[11px] text-zinc-600 dark:text-zinc-300">
+            Drag across text on the page to underline
+          </span>
+        {:else if activeTool === "strikethrough"}
+          <span class="text-[11px] text-zinc-600 dark:text-zinc-300">
+            Drag across text on the page to strike through
+          </span>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <!-- Group 2: DRAW (Sky capsule + attached tab) -->
+  <div class="relative">
     <div
       role="group"
       aria-label="Drawing tools"
-      class="flex items-center gap-0.5 rounded-lg bg-zinc-200/50 p-0.5 dark:bg-zinc-800/50"
+      data-testid="ribbon-group-draw"
+      class={`flex items-center gap-0.5 rounded-xl border px-1 py-0.5 shadow-2xs transition-colors ${
+        showDrawTab
+          ? "border-sky-300 bg-sky-50/95 ring-1 ring-sky-300/40 dark:border-sky-700/80 dark:bg-sky-950/55 dark:ring-sky-700/30"
+          : "border-sky-200/90 bg-sky-50/65 dark:border-sky-800/55 dark:bg-sky-950/30"
+      }`}
     >
-      <span class="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+      <span class="select-none px-1 text-[9px] font-semibold uppercase tracking-wider text-sky-700/90 dark:text-sky-300/90">
         Draw
       </span>
       <button
         type="button"
         aria-pressed={activeTool === "highlightBrush"}
-        title="Highlight Brush: brush transparent color over anything"
+        title="Highlight Brush: brush transparent color over anything (hold Shift for straight line)"
         onclick={onToggleHighlightBrush}
         class={toolButtonClass(activeTool === "highlightBrush")}
       >
@@ -263,7 +343,7 @@
       <button
         type="button"
         aria-pressed={activeTool === "ink"}
-        title="Freehand Ink: draw with a fountain pen"
+        title="Freehand Ink: draw with a fountain pen (hold Shift for straight line)"
         onclick={onToggleInk}
         class={toolButtonClass(activeTool === "ink")}
       >
@@ -287,13 +367,76 @@
       </button>
     </div>
 
-    <!-- Group 3: Insert Notes & Objects -->
+    {#if showDrawTab}
+      <div
+        data-testid="pdf-tool-options-bar"
+        data-attached-group="draw"
+        class="absolute left-1/2 top-full z-40 mt-1.5 flex w-max max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-sky-200/95 bg-white/95 px-3 py-1.5 text-xs shadow-lg ring-1 ring-black/5 backdrop-blur-md dark:border-sky-800/70 dark:bg-zinc-900/95 dark:ring-white/5"
+      >
+        <span
+          aria-hidden="true"
+          class="pointer-events-none absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-l border-t border-sky-200/95 bg-white/95 dark:border-sky-800/70 dark:bg-zinc-900/95"
+        ></span>
+        {#if activeTool === "highlightBrush"}
+          {@render colorPicker("Brush colors", "Brush color", HIGHLIGHT_PALETTE, activeBrushColor, onSelectBrushColor)}
+          <div class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" aria-hidden="true"></div>
+          {@render sizePicker("Highlight brush thickness", "Brush thickness", HIGHLIGHT_BRUSH_THICKNESS_OPTIONS, activeBrushWidth, onSelectBrushWidth)}
+          <div class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" aria-hidden="true"></div>
+          <div
+            role="group"
+            aria-label="Brush transparency"
+            class="flex items-center gap-1.5"
+          >
+            <span class="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">Opacity</span>
+            <input
+              type="range"
+              aria-label="Brush opacity"
+              min={brushOpacityMinPercent}
+              max={brushOpacityMaxPercent}
+              step={5}
+              value={Math.round(activeBrushOpacity * 100)}
+              oninput={(e) =>
+                onSelectBrushOpacity(
+                  Number((e.currentTarget as HTMLInputElement).value) / 100,
+                )}
+              class="h-1.5 w-20 cursor-pointer accent-zinc-800 dark:accent-zinc-200"
+            />
+            <span class="w-8 text-right text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300">
+              {Math.round(activeBrushOpacity * 100)}%
+            </span>
+          </div>
+          <div class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" aria-hidden="true"></div>
+          <span class="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            <kbd class="rounded border border-zinc-300 bg-zinc-100 px-1 py-0.5 font-mono text-[10px] font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">Shift</kbd>
+            + drag: straight
+          </span>
+        {:else if activeTool === "ink"}
+          {@render colorPicker("Ink colors", "Ink color", INK_PALETTE, activeInkColor, onSelectInkColor)}
+          <div class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" aria-hidden="true"></div>
+          {@render sizePicker("Ink thickness", "Ink thickness", INK_THICKNESS_OPTIONS, activeInkWidth, onSelectInkWidth)}
+          <div class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" aria-hidden="true"></div>
+          <span class="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            <kbd class="rounded border border-zinc-300 bg-zinc-100 px-1 py-0.5 font-mono text-[10px] font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">Shift</kbd>
+            + drag: straight
+          </span>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <!-- Group 3: INSERT (Emerald capsule + attached tab) -->
+  <div class="relative">
     <div
       role="group"
       aria-label="Insert tools"
-      class="flex items-center gap-0.5 rounded-lg bg-zinc-200/50 p-0.5 dark:bg-zinc-800/50"
+      data-testid="ribbon-group-insert"
+      class={`flex items-center gap-0.5 rounded-xl border px-1 py-0.5 shadow-2xs transition-colors ${
+        showInsertTab
+          ? "border-emerald-300 bg-emerald-50/95 ring-1 ring-emerald-300/40 dark:border-emerald-700/80 dark:bg-emerald-950/55 dark:ring-emerald-700/30"
+          : "border-emerald-200/90 bg-emerald-50/65 dark:border-emerald-800/55 dark:bg-emerald-950/30"
+      }`}
     >
-      <span class="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+      <span class="select-none px-1 text-[9px] font-semibold uppercase tracking-wider text-emerald-700/90 dark:text-emerald-300/90">
         Insert
       </span>
       <button
@@ -324,12 +467,63 @@
       </button>
     </div>
 
-    <!-- Group 4: Content Edit -->
+    {#if showInsertTab}
+      <div
+        data-testid="pdf-tool-options-bar"
+        data-attached-group="insert"
+        class="absolute left-1/2 top-full z-40 mt-1.5 flex -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-xl border border-emerald-200/95 bg-white/95 px-3 py-1.5 text-xs shadow-lg ring-1 ring-black/5 backdrop-blur-md dark:border-emerald-800/70 dark:bg-zinc-900/95 dark:ring-white/5"
+      >
+        <span
+          aria-hidden="true"
+          class="pointer-events-none absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-l border-t border-emerald-200/95 bg-white/95 dark:border-emerald-800/70 dark:bg-zinc-900/95"
+        ></span>
+        {#if activeTool === "note"}
+          <span class="text-[11px] text-zinc-600 dark:text-zinc-300">
+            Click anywhere on a page to pin a Note
+          </span>
+        {:else if activeTool === "textBox"}
+          <span class="text-[11px] text-zinc-600 dark:text-zinc-300">
+            Click anywhere on a page to place a Text Box
+          </span>
+        {:else if selectedTextBoxColor && onSelectTextBoxColor && onSelectTextBoxFontSize}
+          {@render colorPicker("Text Box colors", "Text Box color", INK_PALETTE, selectedTextBoxColor, onSelectTextBoxColor)}
+          <div class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" aria-hidden="true"></div>
+          <div role="group" aria-label="Text Box font size" class="flex items-center gap-1.5">
+            <span class="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">Size</span>
+            <div class="flex items-center gap-0.5 rounded-lg border border-zinc-200/80 bg-zinc-50/90 p-0.5 dark:border-zinc-700/80 dark:bg-zinc-950/70">
+              {#each TEXT_BOX_FONT_SIZES as sz (sz)}
+                <button
+                  type="button"
+                  aria-label={`Text Box size ${sz}pt`}
+                  aria-pressed={Math.round(selectedTextBoxFontSize ?? 12) === sz}
+                  onclick={() => onSelectTextBoxFontSize(sz)}
+                  class={optionPillClass(Math.round(selectedTextBoxFontSize ?? 12) === sz)}
+                >
+                  {sz}pt
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <!-- Group 4: EDIT (Violet capsule + attached tab) -->
+  <div class="relative">
     <div
       role="group"
       aria-label="Content editing"
-      class="flex items-center gap-0.5 rounded-lg bg-zinc-200/50 p-0.5 dark:bg-zinc-800/50"
+      data-testid="ribbon-group-edit"
+      class={`flex items-center gap-0.5 rounded-xl border px-1 py-0.5 shadow-2xs transition-colors ${
+        showEditTab
+          ? "border-violet-300 bg-violet-50/95 ring-1 ring-violet-300/40 dark:border-violet-700/80 dark:bg-violet-950/55 dark:ring-violet-700/30"
+          : "border-violet-200/90 bg-violet-50/65 dark:border-violet-800/55 dark:bg-violet-950/30"
+      }`}
     >
+      <span class="select-none px-1 text-[9px] font-semibold uppercase tracking-wider text-violet-700/90 dark:text-violet-300/90">
+        Edit
+      </span>
       <button
         type="button"
         aria-pressed={activeTool === "editText"}
@@ -341,93 +535,44 @@
       </button>
     </div>
 
-    <div class="ml-auto flex items-center">
-      <button
-        type="button"
-        aria-label="Close annotation strip"
-        title="Done annotating"
-        onclick={onClose}
-        class="rounded-md px-2.5 py-1 text-xs font-medium text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+    {#if showEditTab}
+      <div
+        data-testid="pdf-tool-options-bar"
+        data-attached-group="edit"
+        class="absolute right-0 top-full z-40 mt-1.5 flex items-center gap-2 whitespace-nowrap rounded-xl border border-violet-200/95 bg-white/95 px-3 py-1.5 text-xs shadow-lg ring-1 ring-black/5 backdrop-blur-md dark:border-violet-800/70 dark:bg-zinc-900/95 dark:ring-white/5"
       >
-        Done
-      </button>
-    </div>
+        <span
+          aria-hidden="true"
+          class="pointer-events-none absolute -top-1 right-6 h-2 w-2 rotate-45 border-l border-t border-violet-200/95 bg-white/95 dark:border-violet-800/70 dark:bg-zinc-900/95"
+        ></span>
+        {#if editTextNoBlocks}
+          <span
+            data-testid="edit-text-empty-hint"
+            class="text-[11px] text-amber-700 dark:text-amber-400"
+          >
+            No editable text blocks detected on this page (scanned or outlined PDF). Use Text Box to add text.
+          </span>
+        {:else}
+          <span class="text-[11px] text-zinc-600 dark:text-zinc-300">
+            Click any highlighted text block on the page to edit it in-place
+          </span>
+        {/if}
+      </div>
+    {/if}
   </div>
 
-  <!-- Contextual secondary bar: fixed height prevents vertical layout jumps -->
-  <div
-    data-testid="pdf-tool-options-bar"
-    class="flex min-h-[34px] flex-wrap items-center justify-center gap-3 border-t border-zinc-200/80 bg-white/80 px-3 py-1 text-xs dark:border-zinc-800/80 dark:bg-zinc-950/70"
-  >
-    {#if activeTool === "highlight" || (hasTextSelection && activeTool === "select")}
-      {@render colorPicker("Highlight colors", "Highlight color", HIGHLIGHT_PALETTE, activeHighlightColor, onSelectHighlightColor)}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        {hasTextSelection
-          ? "Text selected: click Highlight, Underline, or Strikethrough"
-          : "Select text on the page to highlight"}
-      </span>
-    {:else if activeTool === "highlightBrush"}
-      {@render colorPicker("Brush colors", "Brush color", HIGHLIGHT_PALETTE, activeBrushColor, onSelectBrushColor)}
-      <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
-      {@render sizePicker("Highlight brush thickness", "Brush thickness", HIGHLIGHT_BRUSH_THICKNESS_OPTIONS, activeBrushWidth, onSelectBrushWidth)}
-      <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
-      <div
-        role="group"
-        aria-label="Brush transparency"
-        class="flex items-center gap-1.5"
-      >
-        <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Opacity</span>
-        <input
-          type="range"
-          aria-label="Brush opacity"
-          min={brushOpacityMinPercent}
-          max={brushOpacityMaxPercent}
-          step={5}
-          value={Math.round(activeBrushOpacity * 100)}
-          oninput={(e) =>
-            onSelectBrushOpacity(
-              Number((e.currentTarget as HTMLInputElement).value) / 100,
-            )}
-          class="h-1.5 w-20 cursor-pointer accent-zinc-800 dark:accent-zinc-200"
-        />
-        <span class="w-8 text-right text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300">
-          {Math.round(activeBrushOpacity * 100)}%
-        </span>
-      </div>
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Drag anywhere on the page to highlight
-      </span>
-    {:else if activeTool === "ink"}
-      {@render colorPicker("Ink colors", "Ink color", INK_PALETTE, activeInkColor, onSelectInkColor)}
-      <div class="h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
-      {@render sizePicker("Ink thickness", "Ink thickness", INK_THICKNESS_OPTIONS, activeInkWidth, onSelectInkWidth)}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Draw freehand anywhere on the page
-      </span>
-    {:else if activeTool === "underline"}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Select text on the page to underline
-      </span>
-    {:else if activeTool === "strikethrough"}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Select text on the page to strike through
-      </span>
-    {:else if activeTool === "note"}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Click anywhere on the page to pin a Note
-      </span>
-    {:else if activeTool === "textBox"}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Click anywhere on the page to place a Text Box
-      </span>
-    {:else if activeTool === "editText"}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Click any text block on the page to edit it in-place
-      </span>
-    {:else}
-      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">
-        Select text or click an annotation to edit, or pick a tool above
-      </span>
-    {/if}
+  </div>
+
+  <!-- Done button -->
+  <div class="flex shrink-0 items-center">
+    <button
+      type="button"
+      aria-label="Close annotation strip"
+      title="Done annotating"
+      onclick={onClose}
+      class="rounded-lg border border-zinc-200/90 bg-white/85 px-2 py-1 text-[11px] font-medium text-zinc-600 shadow-2xs transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-700/80 dark:bg-zinc-950/60 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
+    >
+      Done
+    </button>
   </div>
 </div>

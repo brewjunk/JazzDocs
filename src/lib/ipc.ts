@@ -81,6 +81,34 @@ export interface MarkdownDocument {
   content: string;
 }
 
+export type MarkdownTemplateSource = "builtin" | "custom";
+
+export interface MarkdownTemplateInfo {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  defaultFilename: string;
+  source: MarkdownTemplateSource;
+  body: string;
+}
+
+export interface MarkdownTemplateCatalog {
+  templates: MarkdownTemplateInfo[];
+  customDir: string;
+}
+
+export type CreateFromTemplateResult =
+  | {
+      status: "created";
+      document: MarkdownDocument;
+    }
+  | {
+      status: "alreadyExists";
+      path: string;
+      suggestedPath: string;
+    };
+
 export interface ExternalMarkdownChange {
   path: string;
   content: string;
@@ -264,6 +292,15 @@ export interface JazzDocsIpc {
   saveSession(session: SessionState): Promise<SessionState>;
   listRecentDocuments(): Promise<RecentDocument[]>;
   createMarkdownDocument(): Promise<MarkdownDocument>;
+  listMarkdownTemplates(): Promise<MarkdownTemplateCatalog>;
+  createMarkdownFromTemplate(
+    templateId: string,
+    targetPath: string,
+    title: string | null,
+    date: string | null,
+    allowOverwrite: boolean,
+  ): Promise<CreateFromTemplateResult>;
+  openCustomTemplatesDir(): Promise<string>;
   openMarkdownDocument(path: string): Promise<MarkdownDocument>;
   saveMarkdownDocument(path: string, content: string): Promise<MarkdownDocument>;
   unwatchMarkdownDocument(path: string): Promise<void>;

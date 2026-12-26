@@ -6,14 +6,15 @@ pub mod markdown_pdf;
 mod overlay;
 pub mod pdf;
 pub mod recovery;
+pub mod templates;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use core::{
-    AppCore, AppPreferences, MarkdownDocument, OpenPdfResponse, PdfDocumentInfo, PdfOverlayData,
-    PdfOverlaySnapshot, PdfPageDimension, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit,
-    PdfTextSpan, RecentDocument, RecoverySnapshot, SessionState, ShareDocumentRequest,
-    ShareDocumentResponse, Theme,
+    AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownTemplateCatalog,
+    OpenPdfResponse, PdfDocumentInfo, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
+    PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument,
+    RecoverySnapshot, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
 use launch::{InstanceWindowAdapter, LaunchRouter, WindowInfo};
 use serde::Serialize;
@@ -473,15 +474,54 @@ fn reveal_in_explorer(core: State<'_, Arc<AppCore>>, path: String) -> Result<(),
 }
 
 #[tauri::command]
+fn list_markdown_templates(
+    core: State<'_, Arc<AppCore>>,
+) -> Result<MarkdownTemplateCatalog, String> {
+    core.list_markdown_templates().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_markdown_from_template(
+    core: State<'_, Arc<AppCore>>,
+    template_id: String,
+    target_path: String,
+    title: Option<String>,
+    date: Option<String>,
+    allow_overwrite: bool,
+) -> Result<CreateFromTemplateResult, String> {
+    core.create_markdown_from_template(
+        &template_id,
+        &PathBuf::from(target_path),
+        title.as_deref(),
+        date.as_deref(),
+        allow_overwrite,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_custom_templates_dir(core: State<'_, Arc<AppCore>>) -> Result<String, String> {
+    core.open_custom_templates_dir().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn open_external_url(core: State<'_, Arc<AppCore>>, url: String) -> Result<(), String> {
     core.open_external_url(&url).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
+async fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
-    WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html?newWindow=1".into()))
+    // Must NOT run on the synchronous WebView2 IPC handler thread on Windows;
+    // WebviewWindowBuilder::build() dispatches to the main UI thread and deadlocks
+    // if invoked synchronously from a non-async Tauri command.
+    tauri::async_runtime::spawn_blocking(move || {
+        let win = WebviewWindowBuilder::new(
+            &app,
+            label,
+            WebviewUrl::App("index.html?newWindow=1".into()),
+        )
         .title("JazzDocs")
         .inner_size(1120.0, 760.0)
         .min_inner_size(640.0, 420.0)
@@ -490,8 +530,13 @@ fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
         .shadow(true)
         .resizable(true)
         .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        let _ = win.show();
+        let _ = win.set_focus();
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("New window task failed: {e}"))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -556,6 +601,9 @@ pub fn run() {
             save_session,
             list_recent_documents,
             create_markdown_document,
+            list_markdown_templates,
+            create_markdown_from_template,
+            open_custom_templates_dir,
             open_markdown_document,
             save_markdown_document,
             unwatch_markdown_document,

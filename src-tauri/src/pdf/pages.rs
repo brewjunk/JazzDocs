@@ -97,6 +97,7 @@ pub(super) fn apply_page_plan_to_entry<'a>(
 
     let dimensions = read_page_dimensions(&new_doc)?;
     entry.doc = new_doc;
+    entry.page_plan_base_doc = None;
     entry.page_specs = Some(specs.to_vec());
     entry.text_edits.clear();
     Ok(dimensions)
@@ -170,7 +171,7 @@ pub(super) fn is_identity_page_specs(specs: &[PdfPageSpec], page_count: usize) -
     })
 }
 
-fn assemble_pdf_from_page_specs<'a>(
+pub(super) fn assemble_pdf_from_page_specs<'a>(
     pdfium: &'a Pdfium,
     base_doc: &PdfDocument<'a>,
     external_docs: &HashMap<PathBuf, PdfDocument<'a>>,

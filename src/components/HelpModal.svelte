@@ -51,6 +51,10 @@
             <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+N</kbd>
           </div>
           <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
+            <span>New from Template</span>
+            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+Shift+T</kbd>
+          </div>
+          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
             <span>Open Document</span>
             <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+O</kbd>
           </div>
@@ -92,7 +96,7 @@
       <section class="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
         <h3 class="font-semibold text-zinc-900 dark:text-zinc-100">Tips &amp; Tricks</h3>
         <ul class="mt-1.5 space-y-1.5 text-zinc-600 dark:text-zinc-400">
-          <li>• Use <span class="font-medium text-zinc-800 dark:text-zinc-200">Highlight Brush</span> to paint transparent color over diagrams, equations, or anything on a PDF.</li>
+          <li>• Use <span class="font-medium text-zinc-800 dark:text-zinc-200">Highlight Brush</span> to paint transparent color over anything — hold <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Shift</kbd> while dragging for a straight line.</li>
           <li>• Type a page number in the right-edge navigator (or click the bottom number to jump to the last page).</li>
           <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">F11</kbd> for PDF Full Screen, then hover the top edge to reveal the menu bar.</li>
           <li>• Drag the right edge of <span class="font-medium text-zinc-800 dark:text-zinc-200">Bookmarks &amp; Notes</span> to resize it, or flip <span class="font-medium text-zinc-800 dark:text-zinc-200">Auto-Save</span> in the titlebar.</li>

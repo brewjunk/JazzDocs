@@ -41,6 +41,7 @@
     openMenu: MenuId;
     onToggleMenu: (menu: Exclude<MenuId, null>) => void;
     onNewMarkdown: () => void;
+    onNewFromTemplate: () => void;
     onNewWindow: () => void;
     onOpenDocument: () => void;
     onSave: () => void;
@@ -108,6 +109,7 @@
     openMenu,
     onToggleMenu,
     onNewMarkdown,
+    onNewFromTemplate,
     onNewWindow,
     onOpenDocument,
     onSave,
@@ -182,7 +184,7 @@
 
 <header
   data-tauri-drag-region
-  class="relative z-20 flex h-10 shrink-0 select-none items-center justify-between border-b border-zinc-200 bg-zinc-50 px-2 dark:border-zinc-800 dark:bg-zinc-900"
+  class="relative z-40 flex h-10 shrink-0 select-none items-center justify-between border-b border-zinc-200 bg-zinc-50 px-2 dark:border-zinc-800 dark:bg-zinc-900"
 >
   <nav
     aria-label="Application menu"
@@ -225,6 +227,15 @@
           >
             <span>New Markdown</span>
             <span class="text-zinc-400">Ctrl+N</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={onNewFromTemplate}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>New from Template…</span>
+            <span class="text-zinc-400">Ctrl+Shift+T</span>
           </button>
           <button
             type="button"

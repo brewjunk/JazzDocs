@@ -1655,3 +1655,190 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     ).toBeInTheDocument();
   });
 });
+
+describe("PDF Document Viewer — Editing Robustness Regressions", () => {
+  it("switches between text blocks in Edit Text without wiping the new editor and shows hint when page has no text blocks", async () => {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/multi.pdf": {
+          pages: [
+            {
+              text: "Block Alpha\nBlock Beta",
+              textBlocks: [
+                {
+                  objectIndex: 0,
+                  pageIndex: 0,
+                  text: "Block Alpha",
+                  rect: { left: 0.1, top: 0.1, width: 0.4, height: 0.04 },
+                  fontName: "Helvetica",
+                  fontSizePt: 14,
+                  isSubsetFont: false,
+                  fallbackFont: "Helvetica",
+                  color: "#000000",
+                },
+                {
+                  objectIndex: 1,
+                  pageIndex: 0,
+                  text: "Block Beta",
+                  rect: { left: 0.1, top: 0.2, width: 0.4, height: 0.04 },
+                  fontName: "Helvetica",
+                  fontSizePt: 14,
+                  isSubsetFont: false,
+                  fallbackFont: "Helvetica",
+                  color: "#000000",
+                },
+              ],
+            },
+          ],
+        },
+        "C:/Docs/scanned.pdf": {
+          pages: [{ text: "", textBlocks: [] }],
+        },
+      },
+      nextOpenPath: "C:/Docs/multi.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Edit Text" }));
+
+    const blocks = await screen.findAllByTestId("pdf-text-block");
+    await user.click(blocks[0]);
+    const firstEditor = await screen.findByTestId("pdf-text-block-editor");
+    await user.clear(firstEditor);
+    await user.type(firstEditor, "Alpha Updated");
+
+    // Click block 1 directly without clicking Apply first: must commit block 0 AND keep block 1 editor open
+    const block1Btn = screen.getByRole("button", { name: /Edit text block: Block Beta/i });
+    await user.click(block1Btn);
+
+    await waitFor(() => {
+      expect(fake.appliedPdfTextEdits).toHaveLength(1);
+      expect(fake.appliedPdfTextEdits[0].textEdits).toEqual([
+        { pageIndex: 0, objectIndex: 0, text: "Alpha Updated" },
+      ]);
+      expect(screen.getByTestId("pdf-text-block-editor")).toHaveValue("Block Beta");
+    });
+
+    // Opening a scanned PDF with 0 text blocks shows a clear guidance hint in Edit Text mode
+    fake.triggerFileDrop(["C:/Docs/scanned.pdf"]);
+    await waitFor(() => {
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+    });
+    await user.click(screen.getByRole("tab", { name: /scanned\.pdf/i }));
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Edit Text" }));
+    expect(await screen.findByTestId("edit-text-empty-hint")).toBeInTheDocument();
+  });
+
+  it("preserves unsaved note draft when recoloring, keeps Brush clicks from opening underlying highlights, and styles/deletes Text Boxes", async () => {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/review.pdf": {
+          pages: [{ text: "Highlightable target sentence." }],
+        },
+      },
+      nextOpenPath: "C:/Docs/review.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    const spans = await screen.findAllByTestId("pdf-text-span");
+
+    // Select text and highlight
+    selectTextSpan(spans[0]);
+    await fireEvent.mouseUp(spans[0]);
+    await user.click(screen.getByRole("button", { name: "Highlight" }));
+
+    // Type note WITHOUT blurring, then click Recolor Sage — note draft must survive!
+    const noteBox = await screen.findByRole("textbox", { name: "Annotation note" });
+    await user.type(noteBox, "Keep this draft");
+    await user.click(screen.getByRole("button", { name: "Recolor Sage" }));
+    expect(screen.getByRole("textbox", { name: "Annotation note" })).toHaveValue(
+      "Keep this draft",
+    );
+
+    // Switch to Highlight Brush and click on the existing highlight — popover must NOT open
+    await user.click(screen.getByRole("button", { name: "Highlight Brush" }));
+    expect(screen.queryByTestId("pdf-annotation-popover")).not.toBeInTheDocument();
+    const existingHl = document.querySelector(
+      '[data-annotation-kind="highlight"]',
+    ) as HTMLElement;
+    await fireEvent.click(existingHl);
+    expect(screen.queryByTestId("pdf-annotation-popover")).not.toBeInTheDocument();
+
+    // Place a Text Box, change its color & font size from the contextual bar, then delete via Delete key
+    await user.click(screen.getByRole("button", { name: "Text Box" }));
+    const page1 = document.querySelector('[data-testid="pdf-page"]') as HTMLElement;
+    page1.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1000);
+    await fireEvent.click(page1, { clientX: 200, clientY: 300 });
+
+    await user.click(screen.getByRole("button", { name: "Text Box color Crimson" }));
+    await user.click(screen.getByRole("button", { name: "Text Box size 18pt" }));
+    const tb = document.querySelector('[data-annotation-kind="textBox"]') as HTMLElement;
+    expect(tb).toHaveAttribute("data-annotation-color", "#DC2626");
+
+    // Blur textarea and press Delete key to delete selected Text Box
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard("{Delete}");
+    expect(document.querySelector('[data-annotation-kind="textBox"]')).toBeNull();
+  });
+
+  it("supports Extra Thin Highlight Brush, Shift+drag straight lines, and attached section ribbon tabs", async () => {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/ribbon.pdf": {
+          pages: [{ text: "Straight highlight line test." }],
+        },
+      },
+      nextOpenPath: "C:/Docs/ribbon.pdf",
+    });
+
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await screen.findByTestId("pdf-annotation-strip");
+
+    // Shallow ribbon has rounded group containers and hides contextual tab in idle Select mode
+    expect(screen.getByTestId("ribbon-group-text")).toBeInTheDocument();
+    expect(screen.getByTestId("ribbon-group-draw")).toBeInTheDocument();
+    expect(screen.getByTestId("ribbon-group-insert")).toBeInTheDocument();
+    expect(screen.getByTestId("ribbon-group-edit")).toBeInTheDocument();
+    expect(screen.queryByTestId("pdf-tool-options-bar")).not.toBeInTheDocument();
+
+    // Activating Highlight Brush attaches the options tab directly under DRAW with Extra Thin option
+    await user.click(screen.getByRole("button", { name: "Highlight Brush" }));
+    const drawTab = await screen.findByTestId("pdf-tool-options-bar");
+    expect(drawTab).toHaveAttribute("data-attached-group", "draw");
+    await user.click(screen.getByRole("button", { name: "Brush thickness Extra Thin" }));
+
+    const page1 = document.querySelector('[data-testid="pdf-page"]') as HTMLElement;
+    page1.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1000);
+
+    // Shift + drag across a line with small vertical wobble produces a perfectly flat 2-point straight stroke
+    await fireEvent.mouseDown(page1, { button: 0, clientX: 80, clientY: 300, shiftKey: true });
+    await fireEvent.mouseMove(window, { clientX: 300, clientY: 312, shiftKey: true });
+    await fireEvent.mouseMove(window, { clientX: 560, clientY: 320, shiftKey: true });
+    await fireEvent.mouseUp(window, { clientX: 560, clientY: 320, shiftKey: true });
+
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.embeddedPdfDocuments).toHaveLength(1);
+    });
+    const strokeAnnot = fake.embeddedPdfDocuments[0].data.annotations[0];
+    expect(strokeAnnot.strokeWidth).toBe(6);
+    expect(strokeAnnot.inkStrokes).toHaveLength(1);
+    expect(strokeAnnot.inkStrokes![0]).toHaveLength(2);
+    expect(strokeAnnot.inkStrokes![0][0].y).toBeCloseTo(0.3, 4);
+    expect(strokeAnnot.inkStrokes![0][1].y).toBeCloseTo(0.3, 4);
+    expect(strokeAnnot.inkStrokes![0][1].x).toBeCloseTo(0.7, 4);
+  });
+});

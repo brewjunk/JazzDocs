@@ -41,7 +41,8 @@
     "resources": {
       "resources/pdfium.dll": "pdfium.dll",
       "resources/jazz-pdf.ico": "jazz-pdf.ico",
-      "resources/jazz-md.ico": "jazz-md.ico"
+      "resources/jazz-md.ico": "jazz-md.ico",
+      "resources/templates": "templates"
     },
     "windows": {
       "nsis": {

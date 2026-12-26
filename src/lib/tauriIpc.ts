@@ -5,10 +5,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppPreferences,
+  CreateFromTemplateResult,
   ExternalMarkdownChange,
   ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
+  MarkdownTemplateCatalog,
   OpenPdfResponse,
   PdfDocumentInfo,
   PdfOverlayData,
@@ -83,6 +85,27 @@ export function createTauriIpc(): JazzDocsIpc {
     },
     createMarkdownDocument() {
       return invoke<MarkdownDocument>("create_markdown_document");
+    },
+    listMarkdownTemplates() {
+      return invoke<MarkdownTemplateCatalog>("list_markdown_templates");
+    },
+    createMarkdownFromTemplate(
+      templateId: string,
+      targetPath: string,
+      title: string | null,
+      date: string | null,
+      allowOverwrite: boolean,
+    ) {
+      return invoke<CreateFromTemplateResult>("create_markdown_from_template", {
+        templateId,
+        targetPath,
+        title,
+        date,
+        allowOverwrite,
+      });
+    },
+    openCustomTemplatesDir() {
+      return invoke<string>("open_custom_templates_dir");
     },
     openMarkdownDocument(path: string) {
       return invoke<MarkdownDocument>("open_markdown_document", { path });

@@ -124,11 +124,16 @@
       editor.commands.setContent(markdownToHtml(md), { emitUpdate: false });
       if (preserveSelection) {
         const maxPos = editor.state.doc.content.size;
-        const nextFrom = Math.min(prevFrom, maxPos);
-        const nextTo = Math.min(prevTo, maxPos);
-        const tr = editor.state.tr.setSelection(
-          TextSelection.create(editor.state.doc, nextFrom, nextTo),
-        );
+        const nextFrom = Math.max(0, Math.min(prevFrom, maxPos));
+        const nextTo = Math.max(0, Math.min(prevTo, maxPos));
+        const selection =
+          nextFrom === nextTo
+            ? TextSelection.near(editor.state.doc.resolve(nextFrom))
+            : TextSelection.between(
+                editor.state.doc.resolve(nextFrom),
+                editor.state.doc.resolve(nextTo),
+              );
+        const tr = editor.state.tr.setSelection(selection);
         editor.view.dispatch(tr);
       }
       lastSyncedMarkdown = md;
@@ -220,6 +225,8 @@
       extensions: createMarkdownExtensions({
         resolveImageSrc: (rawSrc) =>
           resolveMarkdownImageUrl(rawSrc, documentPath, resolveAssetUrl),
+        onUndo: undo,
+        onRedo: redo,
       }),
       content: markdownToHtml(content),
       editorProps: {
@@ -325,9 +332,20 @@
     />
   {/if}
 
-  <div class="flex-1 overflow-auto">
+  <div
+    class="flex-1 cursor-text overflow-auto"
+    onclick={(event) => {
+      if (!editor) return;
+      const target = event.target as HTMLElement | null;
+      if (target && inlineContainer?.contains(target) && target !== inlineContainer) {
+        return;
+      }
+      editor.commands.focus("end");
+    }}
+    role="presentation"
+  >
     <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col px-8 py-6">
-      <div bind:this={inlineContainer} class="flex-1"></div>
+      <div bind:this={inlineContainer} class="flex flex-1 flex-col"></div>
     </div>
   </div>
 

@@ -101,7 +101,7 @@ pub(super) fn read_page_text_spans(
 
     let mut spans = Vec::new();
     for segment in page_text.segments().iter() {
-        let text = segment.text();
+        let text = segment.text().replace(['\r', '\n'], "");
         if text.trim().is_empty() {
             continue;
         }

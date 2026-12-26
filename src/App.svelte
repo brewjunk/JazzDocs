@@ -10,15 +10,20 @@
   } from "./components/MarkdownEditor.svelte";
   import PdfViewer from "./components/PdfViewer.svelte";
   import StartView from "./components/StartView.svelte";
+  import TemplatePickerModal, {
+    type TemplateCollisionState,
+  } from "./components/TemplatePickerModal.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
   import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
+  import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
   import type {
     ExternalMarkdownChange,
     ExternalPdfChange,
     JazzDocsIpc,
     MarkdownDocument,
+    MarkdownTemplateInfo,
     PdfDocumentInfo,
     RecentDocument,
     RecoverySnapshot,
@@ -80,12 +85,26 @@
   let helpModalOpen = $state(false);
   let aboutModalOpen = $state(false);
   let updateModalOpen = $state(false);
+  let templatePickerOpen = $state(false);
+  let templateCatalog = $state<MarkdownTemplateInfo[]>([]);
+  let templateCustomDir = $state("");
+  let templateLoading = $state(false);
+  let templateCreating = $state(false);
+  let templateError = $state<string | null>(null);
+  let templateCollision = $state<TemplateCollisionState | null>(null);
   let activeZoom = $state(100);
   let zoomSliderOpen = $state(true);
   let isFullscreen = $state(false);
   let fullscreenTopHover = $state(false);
   let pdfFirstTimeTipOpen = $state(false);
   let pdfFirstTimeTipTimer: ReturnType<typeof setTimeout> | null = null;
+  let openingDocument = $state<{
+    title: string;
+    path: string;
+    progress: number;
+  } | null>(null);
+  let openingProgressTimer: ReturnType<typeof setInterval> | null = null;
+  let openingRequestSeq = 0;
   let pdfEditChoiceByTab = $state<Record<string, "original" | "copy">>({});
   let errorMessage = $state<string | null>(null);
   let shareBlockedPrompt = $state<{
@@ -466,18 +485,192 @@
     activeTabId = appendMarkdownTab(doc);
   }
 
-  async function openDocumentByPath(path: string) {
+  function activeDocumentPath(): string | null {
+    if (!activeTab) return null;
+    return activeTab.kind === "markdown" ? activeTab.path : activeTab.session.path;
+  }
+
+  async function loadMarkdownTemplates() {
+    templateLoading = true;
+    templateError = null;
     try {
+      const catalog = await ipc.listMarkdownTemplates();
+      templateCatalog = catalog.templates;
+      templateCustomDir = catalog.customDir;
+    } catch (err) {
+      templateError = formatError(err);
+    } finally {
+      templateLoading = false;
+    }
+  }
+
+  async function handleOpenTemplatePicker() {
+    openMenu = null;
+    errorMessage = null;
+    templateError = null;
+    templateCollision = null;
+    templatePickerOpen = true;
+    await loadMarkdownTemplates();
+  }
+
+  function handleCloseTemplatePicker() {
+    templatePickerOpen = false;
+    templateCollision = null;
+    templateError = null;
+  }
+
+  async function openCreatedMarkdownDocument(doc: MarkdownDocument) {
+    const existing = doc.path
+      ? openTabs.find(
+          (t): t is MarkdownTab =>
+            t.kind === "markdown" &&
+            t.path !== null &&
+            pathsEqual(t.path, doc.path!),
+        )
+      : undefined;
+    if (existing) {
+      existing.title = doc.title;
+      existing.content = doc.content;
+      existing.diskContent = doc.content;
+      existing.externalChangeContent = null;
+      existing.recovered = false;
+      activeTabId = existing.id;
+    } else {
+      const id = appendMarkdownTab(doc);
+      activeTabId = id;
+    }
+    persistSession();
+    await refreshRecent();
+  }
+
+  async function executeCreateFromTemplate(
+    template: MarkdownTemplateInfo,
+    targetPath: string,
+    title: string,
+    date: string,
+    allowOverwrite: boolean,
+  ) {
+    templateCreating = true;
+    templateError = null;
+    try {
+      const result = await ipc.createMarkdownFromTemplate(
+        template.id,
+        targetPath,
+        title.trim() || null,
+        date,
+        allowOverwrite,
+      );
+      if (result.status === "alreadyExists") {
+        templateCollision = {
+          template,
+          title,
+          date,
+          path: result.path,
+          suggestedPath: result.suggestedPath,
+        };
+        return;
+      }
+      templateCollision = null;
+      templatePickerOpen = false;
+      await openCreatedMarkdownDocument(result.document);
+    } catch (err) {
+      templateError = formatError(err);
+    } finally {
+      templateCreating = false;
+    }
+  }
+
+  async function handleSelectCreateTemplate(
+    template: MarkdownTemplateInfo,
+    title: string,
+    date: string,
+  ) {
+    templateCollision = null;
+    templateError = null;
+    const defaultPath = buildDefaultTemplateSavePath(
+      activeDocumentPath(),
+      template.defaultFilename,
+    );
+    const targetPath = await ipc.pickSaveMarkdownPath(defaultPath);
+    if (!targetPath) return;
+    await executeCreateFromTemplate(template, targetPath, title, date, false);
+  }
+
+  async function handleOpenCustomTemplatesFolder() {
+    templateError = null;
+    try {
+      const dir = await ipc.openCustomTemplatesDir();
+      if (dir) {
+        templateCustomDir = dir;
+      }
+    } catch (err) {
+      templateError = formatError(err);
+    }
+  }
+
+  function stopOpeningProgressTimer() {
+    if (openingProgressTimer !== null) {
+      clearInterval(openingProgressTimer);
+      openingProgressTimer = null;
+    }
+  }
+
+  function fileNameFromPath(path: string): string {
+    const normalized = path.replaceAll("\\", "/");
+    return normalized.split("/").pop() || path;
+  }
+
+  function isJsdomEnvironment(): boolean {
+    return (
+      typeof navigator !== "undefined" &&
+      navigator.userAgent.toLowerCase().includes("jsdom")
+    );
+  }
+
+  async function openDocumentByPath(path: string) {
+    const existing = openTabs.find((t) => {
+      const p = tabPath(t);
+      return p !== null && pathsEqual(p, path);
+    });
+    if (existing) {
       openMenu = null;
       errorMessage = null;
-      const existing = openTabs.find((t) => {
-        const p = tabPath(t);
-        return p !== null && pathsEqual(p, path);
-      });
-      if (existing) {
-        activeTabId = existing.id;
-        persistSession();
+      activeTabId = existing.id;
+      persistSession();
+      return;
+    }
+
+    const requestSeq = ++openingRequestSeq;
+    const openStartedAt = Date.now();
+    stopOpeningProgressTimer();
+    openMenu = null;
+    errorMessage = null;
+    openingDocument = {
+      title: fileNameFromPath(path),
+      path,
+      progress: 14,
+    };
+
+    // Ease smoothly toward 92% while the backend opens PDFium / parses the Document.
+    openingProgressTimer = setInterval(() => {
+      if (!openingDocument || requestSeq !== openingRequestSeq) {
+        stopOpeningProgressTimer();
         return;
+      }
+      const remaining = 92 - openingDocument.progress;
+      if (remaining > 0.5) {
+        openingDocument = {
+          ...openingDocument,
+          progress: Math.min(92, openingDocument.progress + Math.max(1.5, remaining * 0.22)),
+        };
+      }
+    }, 80);
+
+    try {
+      // Yield one frame in the real browser so the loading overlay paints immediately
+      // before IPC work saturates the UI thread.
+      if (!isJsdomEnvironment() && typeof requestAnimationFrame !== "undefined") {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       }
 
       const loaded = await loadDocumentTab(path);
@@ -487,8 +680,21 @@
       if (loaded.opened) {
         await refreshRecent();
       }
+      if (requestSeq === openingRequestSeq && openingDocument) {
+        stopOpeningProgressTimer();
+        openingDocument = { ...openingDocument, progress: 100 };
+        const elapsedMs = Date.now() - openStartedAt;
+        if (!isJsdomEnvironment() && (isPdfPath(path) || elapsedMs >= 80)) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 140));
+        }
+      }
     } catch (err) {
       errorMessage = formatError(err);
+    } finally {
+      if (requestSeq === openingRequestSeq) {
+        stopOpeningProgressTimer();
+        openingDocument = null;
+      }
     }
   }
 
@@ -1258,6 +1464,10 @@
         updateModalOpen = false;
         return;
       }
+      if (templatePickerOpen) {
+        handleCloseTemplatePicker();
+        return;
+      }
       if (openMenu !== null) {
         openMenu = null;
         return;
@@ -1304,6 +1514,9 @@
       } else {
         void handleNewMarkdown();
       }
+    } else if (key === "t" && event.shiftKey) {
+      event.preventDefault();
+      void handleOpenTemplatePicker();
     } else if (key === "w" && activeTabId) {
       event.preventDefault();
       handleCloseTab(activeTabId);
@@ -1551,6 +1764,7 @@
 
     return () => {
       disposed = true;
+      stopOpeningProgressTimer();
       if (pdfFirstTimeTipTimer !== null) {
         clearTimeout(pdfFirstTimeTipTimer);
         pdfFirstTimeTipTimer = null;
@@ -1628,6 +1842,7 @@
         {openMenu}
         onToggleMenu={handleToggleMenu}
         onNewMarkdown={() => void handleNewMarkdown()}
+        onNewFromTemplate={() => void handleOpenTemplatePicker()}
         onNewWindow={() => void handleNewWindow()}
         onOpenDocument={() => void handleOpenDocument()}
         onSave={() => void handleSave()}
@@ -1931,10 +2146,62 @@
     {:else}
       <StartView
         {recentDocuments}
+        openingPath={openingDocument?.path ?? null}
         onNewMarkdown={() => void handleNewMarkdown()}
+        onNewFromTemplate={() => void handleOpenTemplatePicker()}
         onOpenDocument={() => void handleOpenDocument()}
         onOpenRecent={(path) => void openDocumentByPath(path)}
       />
+    {/if}
+
+    {#if openingDocument}
+      <div
+        data-testid="document-loading-screen"
+        role="status"
+        aria-live="polite"
+        aria-label={`Opening ${openingDocument.title}`}
+        class={`absolute inset-0 z-30 flex flex-col items-center justify-center bg-white/92 backdrop-blur-md transition-opacity dark:bg-zinc-950/92 ${
+          openingDocument.progress >= 100 ? "pointer-events-none" : ""
+        }`}
+      >
+        <div class="flex w-full max-w-sm flex-col items-center px-6 text-center">
+          <img
+            src={jazzIcon}
+            alt=""
+            aria-hidden="true"
+            draggable="false"
+            class="h-11 w-11 object-contain opacity-90"
+          />
+          <p class="mt-3 text-[11px] font-semibold uppercase tracking-widest text-zinc-400 dark:text-zinc-500">
+            Opening Document
+          </p>
+          <p
+            title={openingDocument.title}
+            class="mt-1 max-w-full truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+          >
+            {openingDocument.title}
+          </p>
+          <div
+            role="progressbar"
+            aria-label="Opening Document progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(openingDocument.progress)}
+            class="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/90 dark:bg-zinc-800"
+          >
+            <div
+              style={`width: ${Math.round(openingDocument.progress)}%;`}
+              class="h-full rounded-full bg-zinc-900 transition-[width] duration-150 ease-out dark:bg-zinc-100"
+            ></div>
+          </div>
+          <span
+            data-testid="document-loading-percent"
+            class="mt-2 text-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400"
+          >
+            {Math.round(openingDocument.progress)}%
+          </span>
+        </div>
+      </div>
     {/if}
   </main>
 
@@ -2090,6 +2357,39 @@
       currentVersion={APP_VERSION}
       onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
       onClose={() => (updateModalOpen = false)}
+    />
+  {/if}
+
+  {#if templatePickerOpen}
+    <TemplatePickerModal
+      templates={templateCatalog}
+      customDir={templateCustomDir}
+      loading={templateLoading}
+      creating={templateCreating}
+      error={templateError}
+      collision={templateCollision}
+      onSelectCreate={(tpl, title, date) =>
+        void handleSelectCreateTemplate(tpl, title, date)}
+      onResolveCollisionCopy={(col) =>
+        void executeCreateFromTemplate(
+          col.template,
+          col.suggestedPath,
+          col.title,
+          col.date,
+          false,
+        )}
+      onResolveCollisionOverwrite={(col) =>
+        void executeCreateFromTemplate(
+          col.template,
+          col.path,
+          col.title,
+          col.date,
+          true,
+        )}
+      onClearCollision={() => (templateCollision = null)}
+      onOpenCustomFolder={() => void handleOpenCustomTemplatesFolder()}
+      onRefresh={() => void loadMarkdownTemplates()}
+      onClose={handleCloseTemplatePicker}
     />
   {/if}
 </div>

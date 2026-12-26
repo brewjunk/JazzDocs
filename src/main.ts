@@ -1,3 +1,4 @@
+import "@fontsource-variable/plus-jakarta-sans";
 import "@fontsource-variable/lora";
 import { mount } from "svelte";
 import "./app.css";

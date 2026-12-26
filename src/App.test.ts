@@ -1171,4 +1171,150 @@ describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
     await user.click(exitBtn);
     expect(fake.fullscreenStates).toEqual([true, false]);
   });
+
+  it("shows a loading screen with percentage progress bar while opening a Document from Recent Documents", async () => {
+    const fake = createFakeIpc({
+      initialRecent: [
+        {
+          path: "C:/Docs/large-report.pdf",
+          title: "large-report.pdf",
+          kind: "pdf",
+        },
+      ],
+      pdfs: {
+        "C:/Docs/large-report.pdf": {
+          pages: [{ text: "Large report page 1" }],
+        },
+      },
+    });
+
+    // Defer openPdfDocument so we can inspect the loading screen while opening
+    let resolveOpen!: (value: Awaited<ReturnType<typeof fake.ipc.openPdfDocument>>) => void;
+    const origOpenPdf = fake.ipc.openPdfDocument.bind(fake.ipc);
+    fake.ipc.openPdfDocument = (path, password) =>
+      new Promise((resolve) => {
+        resolveOpen = resolve;
+        void origOpenPdf(path, password);
+      });
+
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    const recentBtn = await screen.findByRole("button", { name: /large-report\.pdf/i });
+    expect(recentBtn.className).toContain("cursor-pointer");
+    await user.click(recentBtn);
+
+    const loadingScreen = await screen.findByTestId("document-loading-screen");
+    expect(loadingScreen).toHaveTextContent(/Opening Document/i);
+    expect(loadingScreen).toHaveTextContent("large-report.pdf");
+    expect(screen.getByRole("progressbar", { name: /Opening Document progress/i })).toBeInTheDocument();
+    expect(screen.getByTestId("document-loading-percent")).toHaveTextContent(/%$/);
+
+    // Resolve IPC open -> loading screen disappears and PDF renders
+    const actualOpened = await origOpenPdf("C:/Docs/large-report.pdf");
+    resolveOpen(actualOpened);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("document-loading-screen")).not.toBeInTheDocument();
+    });
+    expect(await screen.findByTestId("pdf-viewer-viewport")).toBeInTheDocument();
+  });
+});
+
+describe("New from Template (Markdown)", () => {
+  it("opens Template Picker, navigates with keyboard, live-previews title/date, creates file, and protects against overwrite", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Docs/existing.md": "# Existing Content\n",
+      },
+      nextSavePath: "C:/Docs/existing.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // Open from Start View button
+    await user.click(screen.getByRole("button", { name: "New from Template" }));
+
+    const modal = await screen.findByTestId("template-picker-modal");
+    expect(within(modal).getByText("AI & Agent Workflows")).toBeInTheDocument();
+    expect(within(modal).getByText("Specs & Planning")).toBeInTheDocument();
+    expect(within(modal).getByText("Everyday & General Notes")).toBeInTheDocument();
+
+    // Keyboard ArrowDown moves selection from AGENTS.md to Feature Spec / PRD
+    const searchInput = within(modal).getByTestId("template-search-input");
+    await user.click(searchInput);
+    await user.keyboard("{ArrowDown}");
+
+    const preview = within(modal).getByTestId("template-preview");
+    expect(preview).toHaveTextContent("# Feature Spec: Feature Spec");
+
+    // Typing a custom title updates live preview immediately
+    const titleInput = within(modal).getByTestId("template-title-input");
+    await user.type(titleInput, "Offline Sync");
+    expect(preview).toHaveTextContent("# Feature Spec: Offline Sync");
+
+    // Open Custom Folder button triggers IPC
+    await user.click(within(modal).getByTestId("open-templates-folder-btn"));
+    expect(fake.openedCustomTemplatesDirs).toHaveLength(1);
+
+    // Pressing Enter creates document -> hits existing.md collision -> does NOT overwrite
+    await user.click(titleInput);
+    await user.keyboard("{Enter}");
+
+    const collisionBanner = await within(modal).findByTestId("template-collision-banner");
+    expect(collisionBanner).toHaveTextContent("existing.md");
+    expect(fake.savedFiles["C:/Docs/existing.md"]).toBe("# Existing Content\n");
+
+    // Click "Save as existing-2.md" -> creates safe copy and opens immediately in editor
+    await user.click(within(modal).getByTestId("template-collision-save-copy"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("template-picker-modal")).not.toBeInTheDocument();
+    });
+    expect(fake.savedFiles["C:/Docs/existing.md"]).toBe("# Existing Content\n");
+    expect(fake.savedFiles["C:/Docs/existing-2.md"]).toContain("# Feature Spec: Offline Sync");
+
+    const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await waitFor(() => {
+      expect(editor.textContent).toContain("Feature Spec: Offline Sync");
+    });
+  });
+
+  it("opens Template Picker via Ctrl+Shift+T, defaults save path to active Document folder, and closes on Escape", async () => {
+    const fake = createFakeIpc({
+      files: {
+        "C:/Projects/Alpha/notes.md": "# Alpha Notes",
+      },
+      initialRecent: [
+        { path: "C:/Projects/Alpha/notes.md", title: "notes.md", kind: "markdown" },
+      ],
+      nextSavePath: "C:/Projects/Alpha/AGENTS.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: /notes\.md/i }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    // Open via Ctrl+Shift+T
+    await user.keyboard("{Control>}{Shift>}T{/Shift}{/Control}");
+    expect(await screen.findByTestId("template-picker-modal")).toBeInTheDocument();
+
+    // Press Escape to close
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByTestId("template-picker-modal")).not.toBeInTheDocument();
+    });
+
+    // Open via File -> New from Template… and create
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /New from Template/i }));
+    const reopened = await screen.findByTestId("template-picker-modal");
+    await user.click(within(reopened).getByTestId("template-create-btn"));
+
+    await waitFor(() => {
+      expect(fake.lastSaveMarkdownDefaultName).toBe("C:/Projects/Alpha/AGENTS.md");
+      expect(fake.savedFiles["C:/Projects/Alpha/AGENTS.md"]).toContain("# AGENTS.md");
+    });
+  });
 });

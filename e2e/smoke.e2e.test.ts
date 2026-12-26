@@ -218,17 +218,29 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     await cdp.clickButton("Switch to Light Mode", { exact: true });
     await cdp.waitFor(`!document.documentElement.classList.contains("dark")`);
 
+    // Dismiss the centered first-time PDF tip if visible so wheel events hit the PDF viewport.
+    if (
+      await cdp.evaluate<boolean>(
+        `Boolean(document.querySelector('[data-testid="pdf-first-time-tip"]'))`,
+      )
+    ) {
+      await cdp.clickButton("Got it", { exact: true });
+    }
+
     // 3. Smooth Ctrl + Mouse Wheel zoom and Ctrl+0 reset.
     const initialMetrics = await cdp.evaluate<{
       pageWidth: number;
+      zoom: number;
       center: Point;
     }>(`(() => {
+      const vp = document.querySelector('[data-testid="pdf-viewer-viewport"]');
       const scroller = document.querySelector('[data-testid="pdf-scroll-container"]');
       const page = document.querySelector('[data-testid="pdf-page"][data-page-index="0"]');
       const sr = scroller.getBoundingClientRect();
       const pr = page.getBoundingClientRect();
       return {
         pageWidth: pr.width,
+        zoom: Number(vp?.getAttribute("data-zoom") ?? 100),
         center: {
           x: sr.left + sr.width / 2,
           y: sr.top + sr.height / 2,
@@ -239,12 +251,15 @@ describe("Compiled-Binary E2E Smoke Suite", () => {
     await cdp.ctrlWheel(initialMetrics.center, -120);
     await cdp.ctrlWheel(initialMetrics.center, -120);
 
-    const zoomedPill = await cdp.waitFor<string | null>(
-      `document.querySelector('[data-testid="zoom-pill"]')?.textContent?.trim() ?? null`,
-      { description: "Zoom pill visible after Ctrl+Wheel" },
+    const zoomedPercentStr = await cdp.waitFor<string | null>(
+      `(() => {
+        const z = document.querySelector('[data-testid="pdf-viewer-viewport"]')?.getAttribute("data-zoom");
+        return z && Number(z) > ${initialMetrics.zoom} ? z : null;
+      })()`,
+      { description: "PDF zoom increased after Ctrl+Wheel" },
     );
-    const zoomedPercent = Number.parseInt(zoomedPill.replace("%", ""), 10);
-    expect(zoomedPercent).toBeGreaterThan(100);
+    const zoomedPercent = Number.parseInt(zoomedPercentStr, 10);
+    expect(zoomedPercent).toBeGreaterThan(initialMetrics.zoom);
 
     const zoomedWidth = await cdp.evaluate<number>(
       `document.querySelector('[data-testid="pdf-page"][data-page-index="0"]').getBoundingClientRect().width`,

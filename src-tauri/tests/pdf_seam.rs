@@ -1,8 +1,8 @@
 mod common;
 
 use common::pdf_fixtures::{
-    write_test_pdf, write_test_pdf_with_acroform, write_test_pdf_with_outlines,
-    write_test_pdf_with_subset_font, OutlineSpec, PageSpec,
+    write_test_pdf, write_test_pdf_with_acroform, write_test_pdf_with_form_xobject_text,
+    write_test_pdf_with_outlines, write_test_pdf_with_subset_font, OutlineSpec, PageSpec,
 };
 use jazzdocs_lib::core::{
     AppCore, CoreError, DocumentKind, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind,
@@ -2055,5 +2055,155 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
     assert!(reopened_clean.overlay.is_none());
     assert!(reopened_clean.annotations.is_empty());
     core.pdf().close_pdf_document(&reopened_clean.doc_id);
+}
+
+#[test]
+fn edits_text_inside_form_xobject_and_multiple_blocks_after_page_rotation() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    // 1. Form XObject text must be discoverable and editable
+    let form_pdf = docs_dir.path().join("form_xobj.pdf");
+    write_test_pdf_with_form_xobject_text(&form_pdf, "Nested Form Heading");
+
+    let doc = match core
+        .open_pdf_document(&form_pdf, None)
+        .expect("open form xobject pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let blocks = core
+        .pdf()
+        .get_pdf_page_text_blocks(&doc.doc_id, 0)
+        .expect("read form xobject text blocks");
+    assert_eq!(blocks.len(), 1, "expected nested Form XObject text block to be discovered");
+    assert!(blocks[0].text.contains("Nested Form Heading"));
+    // Translated to (72+10=82, 660+20=680) on 612x792 page => left ~0.13, top ~0.12
+    assert!(blocks[0].rect.left > 0.10 && blocks[0].rect.left < 0.20);
+    assert!(blocks[0].rect.top > 0.08 && blocks[0].rect.top < 0.20);
+
+    let edit = vec![PdfTextEdit {
+        page_index: 0,
+        object_index: blocks[0].object_index,
+        text: "Edited Form Heading".to_string(),
+    }];
+    core.pdf()
+        .apply_pdf_text_edits(&doc.doc_id, &edit)
+        .expect("apply edit to form xobject text");
+
+    let live_text: String = core
+        .pdf()
+        .get_pdf_page_text(&doc.doc_id, 0)
+        .expect("live text")
+        .into_iter()
+        .map(|s| s.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        live_text.contains("Edited Form Heading"),
+        "expected edited form text, got: {live_text}"
+    );
+
+    core.pdf()
+        .embed_pdf_document(
+            &doc.doc_id,
+            PdfOverlayData {
+                text_edits: edit,
+                ..Default::default()
+            },
+        )
+        .expect("embed form xobject text edit");
+    core.pdf().close_pdf_document(&doc.doc_id);
+
+    let reopened = match core
+        .open_pdf_document(&form_pdf, None)
+        .expect("reopen edited form pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let persisted_text: String = core
+        .pdf()
+        .get_pdf_page_text(&reopened.doc_id, 0)
+        .expect("persisted text")
+        .into_iter()
+        .map(|s| s.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(persisted_text.contains("Edited Form Heading"));
+    core.pdf().close_pdf_document(&reopened.doc_id);
+
+    // 2. Multiple sequential text edits after applying a page rotation keep stable object_index
+    let rotated_pdf = docs_dir.path().join("rotated_text.pdf");
+    write_test_pdf_with_subset_font(&rotated_pdf, "First Rotated Block", "Second Subset Block");
+    let rdoc = match core
+        .open_pdf_document(&rotated_pdf, None)
+        .expect("open rotated pdf")
+    {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    core.pdf()
+        .apply_pdf_page_plan(
+            &rdoc.doc_id,
+            &[PdfPageSpec {
+                source: PdfPageSource::Original { page_index: 0 },
+                rotation_delta: 90,
+            }],
+        )
+        .expect("rotate page 90");
+
+    let rblocks1 = core
+        .pdf()
+        .get_pdf_page_text_blocks(&rdoc.doc_id, 0)
+        .expect("read blocks after rotate");
+    assert_eq!(rblocks1.len(), 2);
+
+    // Edit block 1 (subset font — triggers remove + append!)
+    let edit1 = vec![PdfTextEdit {
+        page_index: 0,
+        object_index: rblocks1[1].object_index,
+        text: "Subset Edited Once".to_string(),
+    }];
+    core.pdf()
+        .apply_pdf_text_edits(&rdoc.doc_id, &edit1)
+        .expect("apply first edit on rotated page");
+
+    // Re-read blocks: indices must remain identical to rblocks1
+    let rblocks2 = core
+        .pdf()
+        .get_pdf_page_text_blocks(&rdoc.doc_id, 0)
+        .expect("re-read blocks after first edit");
+    assert_eq!(rblocks2[0].object_index, rblocks1[0].object_index);
+    assert_eq!(rblocks2[1].object_index, rblocks1[1].object_index);
+    assert_eq!(rblocks2[1].text, "Subset Edited Once");
+
+    // Apply second edit on block 0 alongside edit 1
+    let edit2 = vec![
+        edit1[0].clone(),
+        PdfTextEdit {
+            page_index: 0,
+            object_index: rblocks2[0].object_index,
+            text: "Standard Edited Twice".to_string(),
+        },
+    ];
+    core.pdf()
+        .apply_pdf_text_edits(&rdoc.doc_id, &edit2)
+        .expect("apply second edit on rotated page");
+    let live_rot_text: String = core
+        .pdf()
+        .get_pdf_page_text(&rdoc.doc_id, 0)
+        .expect("live rotated text")
+        .into_iter()
+        .map(|s| s.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(live_rot_text.contains("Subset Edited Once"));
+    assert!(live_rot_text.contains("Standard Edited Twice"));
+    core.pdf().close_pdf_document(&rdoc.doc_id);
 }
 

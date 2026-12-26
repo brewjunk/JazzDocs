@@ -110,6 +110,7 @@ enum PdfRequest {
 pub(super) struct OpenPdfEntry<'a> {
     pub(super) doc: PdfDocument<'a>,
     pub(super) base_doc: Option<PdfDocument<'a>>,
+    pub(super) page_plan_base_doc: Option<PdfDocument<'a>>,
     pub(super) external_docs: HashMap<PathBuf, PdfDocument<'a>>,
     pub(super) page_specs: Option<Vec<PdfPageSpec>>,
     pub(super) text_edits: Vec<PdfTextEdit>,
@@ -122,6 +123,7 @@ impl<'a> OpenPdfEntry<'a> {
         Self {
             doc,
             base_doc: None,
+            page_plan_base_doc: None,
             external_docs: HashMap::new(),
             page_specs: None,
             text_edits: Vec::new(),
@@ -511,6 +513,7 @@ fn embed_document_and_reload<'a>(
     // Release all PDFium handles before atomic rename so Windows does not hold a file lock
     drop(entry.doc);
     drop(entry.base_doc);
+    drop(entry.page_plan_base_doc);
     drop(entry.external_docs);
 
     let doc_id_for_info = doc_id.clone();
@@ -538,6 +541,7 @@ fn reload_open_pdf_from_disk<'a>(
     let password = entry.password.clone();
     drop(entry.doc);
     drop(entry.base_doc);
+    drop(entry.page_plan_base_doc);
     drop(entry.external_docs);
 
     let reloaded = pdfium
@@ -666,15 +670,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                     let form_fields = read_form_fields(&doc, &path);
                                     open_docs.insert(
                                         doc_id.clone(),
-                                        OpenPdfEntry {
-                                            doc,
-                                            base_doc: None,
-                                            external_docs: HashMap::new(),
-                                            page_specs: None,
-                                            text_edits: Vec::new(),
-                                            path,
-                                            password,
-                                        },
+                                        OpenPdfEntry::new(doc, path, password),
                                     );
                                     let _ = reply.send(Ok(OpenPdfResponse::Opened {
                                         document: PdfDocumentInfo {
@@ -809,12 +805,13 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                     } => {
                         let res = match open_docs.get(&doc_id) {
                             Some(entry) => {
-                                // Read from base_doc when no page plan is active so object_index
+                                // Read from the un-edited base snapshot (either base_doc or
+                                // page_plan_base_doc when a page plan is active) so object_index
                                 // never shifts after subsetted-font replacements.
-                                let source_doc = if entry.page_specs.is_none() {
-                                    entry.base_doc.as_ref().unwrap_or(&entry.doc)
+                                let source_doc = if entry.page_specs.is_some() {
+                                    entry.page_plan_base_doc.as_ref().unwrap_or(&entry.doc)
                                 } else {
-                                    &entry.doc
+                                    entry.base_doc.as_ref().unwrap_or(&entry.doc)
                                 };
                                 read_page_text_blocks(source_doc, page_index, &entry.text_edits)
                             }

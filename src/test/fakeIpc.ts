@@ -1,10 +1,13 @@
 import type {
   AppPreferences,
+  CreateFromTemplateResult,
   DocumentKind,
   ExternalMarkdownChange,
   ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
+  MarkdownTemplateCatalog,
+  MarkdownTemplateInfo,
   OpenPdfResponse,
   PdfAnnotation,
   PdfBookmarkItem,
@@ -98,6 +101,8 @@ export interface FakeIpcOptions {
   nextSavePath?: string | null;
   nextSavePdfPath?: string | null;
   isSecondaryWindow?: boolean;
+  markdownTemplates?: MarkdownTemplateInfo[];
+  customTemplatesDir?: string;
 }
 
 export interface FakeMarkdownPdfExportCall {
@@ -149,8 +154,11 @@ export interface FakeIpcController {
   sharedDocuments: FakeShareCall[];
   revealedPaths: string[];
   openedExternalUrls: string[];
+  openedCustomTemplatesDirs: string[];
+  lastSaveMarkdownDefaultName: string | null;
   lastSavePdfDefaultName: string | null;
   newWindowCalls: number;
+  setMarkdownTemplates(templates: MarkdownTemplateInfo[]): void;
   triggerFileDrop(paths: string[]): void;
   triggerOpenDocuments(paths: string[]): void;
   triggerExternalChange(path: string, content: string): void;
@@ -294,6 +302,43 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const sharedDocuments: FakeShareCall[] = [];
   const revealedPaths: string[] = [];
   const openedExternalUrls: string[] = [];
+  const openedCustomTemplatesDirs: string[] = [];
+  const customTemplatesDir =
+    options.customTemplatesDir ?? "C:\\Users\\Test\\AppData\\Roaming\\JazzDocs\\templates";
+  let markdownTemplates: MarkdownTemplateInfo[] = options.markdownTemplates
+    ? options.markdownTemplates.map((t) => ({ ...t }))
+    : [
+        {
+          id: "builtin:ai-agents/agents.md",
+          name: "AGENTS.md (Project Rules)",
+          category: "AI & Agent Workflows",
+          description:
+            "Repo overview, tech stack, build/test commands, coding conventions, and boundaries.",
+          defaultFilename: "AGENTS.md",
+          source: "builtin",
+          body: "# AGENTS.md — {{title}}\n\n_Last updated: {{date}}_\n\n## Overview\n",
+        },
+        {
+          id: "builtin:specs-planning/feature-spec-prd.md",
+          name: "Feature Spec / PRD",
+          category: "Specs & Planning",
+          description:
+            "Context, user-visible behavior, Out of Scope fence, acceptance criteria, and approval status.",
+          defaultFilename: "feature-spec.md",
+          source: "builtin",
+          body: "# Feature Spec: {{title}}\n\n- **Date:** {{date}}\n",
+        },
+        {
+          id: "builtin:everyday-notes/meeting-notes.md",
+          name: "Meeting Notes",
+          category: "Everyday & General Notes",
+          description:
+            "Date, attendees, agenda, key decisions, and action items with owners and due dates.",
+          defaultFilename: "meeting-notes.md",
+          source: "builtin",
+          body: "# {{title}}\n\n- **Date:** {{date}}\n\n## Action Items\n- [ ] Follow up\n",
+        },
+      ];
   const windowActions: Array<"minimize" | "toggleMaximize" | "close"> = [];
   const fullscreenStates: boolean[] = [];
 
@@ -396,8 +441,13 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     sharedDocuments,
     revealedPaths,
     openedExternalUrls,
+    openedCustomTemplatesDirs,
+    lastSaveMarkdownDefaultName: null,
     lastSavePdfDefaultName: null,
     newWindowCalls: 0,
+    setMarkdownTemplates(next: MarkdownTemplateInfo[]) {
+      markdownTemplates = next.map((t) => ({ ...t }));
+    },
     windowActions,
     fullscreenStates,
     triggerFileDrop(paths: string[]) {
@@ -521,6 +571,61 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         title: "Untitled.md",
         content: "",
       };
+    },
+    async listMarkdownTemplates(): Promise<MarkdownTemplateCatalog> {
+      return {
+        templates: markdownTemplates.map((t) => ({ ...t })),
+        customDir: customTemplatesDir,
+      };
+    },
+    async createMarkdownFromTemplate(
+      templateId: string,
+      targetPath: string,
+      title: string | null,
+      date: string | null,
+      allowOverwrite: boolean,
+    ): Promise<CreateFromTemplateResult> {
+      const tpl = markdownTemplates.find((t) => t.id === templateId);
+      if (!tpl) {
+        throw new Error(`Markdown template not found: ${templateId}`);
+      }
+      if (!allowOverwrite && targetPath in files) {
+        const dotIdx = targetPath.lastIndexOf(".");
+        const stem = dotIdx > 0 ? targetPath.slice(0, dotIdx) : targetPath;
+        const ext = dotIdx > 0 ? targetPath.slice(dotIdx) : ".md";
+        let n = 2;
+        let suggestedPath = `${stem}-${n}${ext}`;
+        while (suggestedPath in files) {
+          n += 1;
+          suggestedPath = `${stem}-${n}${ext}`;
+        }
+        return {
+          status: "alreadyExists",
+          path: targetPath,
+          suggestedPath,
+        };
+      }
+      const resolvedTitle =
+        title?.trim() ||
+        titleFromPath(targetPath).replace(/\.(md|markdown)$/i, "");
+      const resolvedDate = date?.trim() || "2026-01-01";
+      const content = tpl.body
+        .replaceAll("{{title}}", resolvedTitle)
+        .replaceAll("{{date}}", resolvedDate);
+      files[targetPath] = content;
+      recordRecent(targetPath, "markdown");
+      return {
+        status: "created",
+        document: {
+          path: targetPath,
+          title: titleFromPath(targetPath),
+          content,
+        },
+      };
+    },
+    async openCustomTemplatesDir(): Promise<string> {
+      openedCustomTemplatesDirs.push(customTemplatesDir);
+      return customTemplatesDir;
     },
     async openMarkdownDocument(path: string): Promise<MarkdownDocument> {
       if (!(path in files)) {
@@ -1065,7 +1170,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     async pickOpenImagePath(): Promise<string | null> {
       return nextOpenImagePath;
     },
-    async pickSaveMarkdownPath(_defaultFileName: string): Promise<string | null> {
+    async pickSaveMarkdownPath(defaultFileName: string): Promise<string | null> {
+      controller.lastSaveMarkdownDefaultName = defaultFileName;
       return nextSavePath;
     },
     async pickSavePdfPath(defaultFileName: string): Promise<string | null> {

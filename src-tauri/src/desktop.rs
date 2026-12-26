@@ -7,6 +7,9 @@ pub trait DesktopAdapter: Send + Sync {
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError>;
+    fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
+        self.reveal_in_explorer(path)
+    }
 }
 
 pub struct WindowsDesktopAdapter;
@@ -594,6 +597,24 @@ mod win {
         Ok(())
     }
 
+    pub fn open_folder_in_explorer(path: &Path) -> Result<(), CoreError> {
+        if !path.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Folder not found: {}", path.display()),
+            )
+            .into());
+        }
+        let normalized = normalize_windows_path(path);
+        std::process::Command::new("explorer.exe")
+            .arg(normalized.as_os_str())
+            .spawn()
+            .map_err(|e| {
+                CoreError::Desktop(format!("Failed to open folder in Explorer: {e}"))
+            })?;
+        Ok(())
+    }
+
     pub fn copy_file_to_clipboard(path: &Path) -> Result<(), CoreError> {
         ensure_file_exists(path, "clipboard copy")?;
 
@@ -778,6 +799,19 @@ impl DesktopAdapter for WindowsDesktopAdapter {
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         Err(CoreError::Desktop(format!(
             "Revealing '{}' in Explorer is only supported on Windows",
+            path.display()
+        )))
+    }
+
+    #[cfg(windows)]
+    fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
+        win::open_folder_in_explorer(path)
+    }
+
+    #[cfg(not(windows))]
+    fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
+        Err(CoreError::Desktop(format!(
+            "Opening folder '{}' in Explorer is only supported on Windows",
             path.display()
         )))
     }

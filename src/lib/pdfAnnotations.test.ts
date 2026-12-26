@@ -1,12 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PdfAnnotation } from "./ipc";
 import {
   annotationDisplayLabel,
   clampHighlightBrushOpacity,
+  DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
+  extractSelectionFromPdfPages,
   HIGHLIGHT_BRUSH_OPACITY,
+  HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
   isHighlightBrushAnnotation,
   MAX_HIGHLIGHT_BRUSH_OPACITY,
   MIN_HIGHLIGHT_BRUSH_OPACITY,
+  snapStraightStrokePoint,
 } from "./pdfAnnotations";
 
 function makeAnnotation(overrides: Partial<PdfAnnotation>): PdfAnnotation {
@@ -55,5 +59,92 @@ describe("pdfAnnotations helpers", () => {
     expect(clampHighlightBrushOpacity(0.95)).toBe(MAX_HIGHLIGHT_BRUSH_OPACITY);
     expect(clampHighlightBrushOpacity(0.5)).toBe(0.5);
     expect(clampHighlightBrushOpacity(Number.NaN)).toBe(HIGHLIGHT_BRUSH_OPACITY);
+  });
+
+  it("includes Extra Thin (6pt) for Highlight Brush while keeping Medium (16pt) as default", () => {
+    const extraThin = HIGHLIGHT_BRUSH_THICKNESS_OPTIONS.find(
+      (opt) => opt.id === "extraThin",
+    );
+    expect(extraThin).toEqual({ id: "extraThin", label: "Extra Thin", widthPt: 6 });
+    expect(DEFAULT_HIGHLIGHT_BRUSH_WIDTH).toBe(16);
+  });
+
+  it("snaps Shift-held straight strokes horizontally/vertically within 15° and preserves diagonal angles", () => {
+    const start = { x: 0.1, y: 0.3 };
+
+    // Near-horizontal drag with slight vertical wobble snaps dead-flat
+    const flat = snapStraightStrokePoint(start, { x: 0.7, y: 0.32 }, 800, 1000);
+    expect(flat).toEqual({ x: 0.7, y: 0.3 });
+
+    // Near-vertical drag with slight horizontal wobble snaps dead-vertical
+    const vertical = snapStraightStrokePoint(start, { x: 0.12, y: 0.8 }, 800, 1000);
+    expect(vertical).toEqual({ x: 0.1, y: 0.8 });
+
+    // Diagonal drag (~45°) remains straight from start to current without axis snapping
+    const diagonal = snapStraightStrokePoint(start, { x: 0.5, y: 0.62 }, 800, 1000);
+    expect(diagonal).toEqual({ x: 0.5, y: 0.62 });
+  });
+
+  it("extracts exact visual DOM sub-range bounds for partial word/sentence selections and merges adjacent same-line segments", () => {
+    const container = document.createElement("div");
+    const page = document.createElement("div");
+    page.dataset.testid = "pdf-page";
+    page.dataset.pageIndex = "0";
+    page.getBoundingClientRect = () => new DOMRect(100, 50, 800, 1000);
+
+    const span0 = document.createElement("span");
+    span0.dataset.testid = "pdf-text-span";
+    span0.dataset.spanIndex = "0";
+    span0.textContent = "iii WWW";
+
+    const span1 = document.createElement("span");
+    span1.dataset.testid = "pdf-text-span";
+    span1.dataset.spanIndex = "1";
+    span1.textContent = "bold";
+
+    page.append(span0, span1);
+    container.append(page);
+    document.body.append(container);
+
+    try {
+      const spansByPage = new Map([
+        [
+          0,
+          [
+            { text: "iii WWW", rect: { left: 0.1, top: 0.2, width: 0.4, height: 0.03 } },
+            { text: "bold", rect: { left: 0.505, top: 0.2, width: 0.12, height: 0.03 } },
+          ],
+        ],
+      ]);
+
+      // Select "WWW" inside span0 (chars 4..7) + "bold" in span1.
+      // Simulate proportional layout where "WWW" starts at x=260px (0.20 normalized) instead of 4/7 (~0.33).
+      const origCreateRange = document.createRange.bind(document);
+      const createRangeSpy = vi.spyOn(document, "createRange").mockImplementation(() => {
+        const r = origCreateRange();
+        r.getBoundingClientRect = () => new DOMRect(100 + 800 * 0.2, 250, 800 * 0.3, 30);
+        return r;
+      });
+
+      const range = origCreateRange();
+      range.setStart(span0.firstChild!, 4);
+      range.setEnd(span1.firstChild!, 4);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+
+      const extracted = extractSelectionFromPdfPages(sel, container, spansByPage);
+      createRangeSpy.mockRestore();
+
+      expect(extracted).not.toBeNull();
+      expect(extracted!.quotedText).toBe("WWW bold");
+      // Same-line adjacent rects merged into 1 seamless bar starting at measured proportional left=0.20 through span1 right=0.625
+      expect(extracted!.rects).toHaveLength(1);
+      expect(extracted!.rects[0].left).toBeCloseTo(0.2, 3);
+      expect(extracted!.rects[0].width).toBeCloseTo(0.425, 3);
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      container.remove();
+    }
   });
 });

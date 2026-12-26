@@ -78,6 +78,8 @@ const SearchHighlight = Extension.create({
 
 export interface MarkdownExtensionsOptions {
   resolveImageSrc: (rawSrc: string) => string;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export function createMarkdownExtensions(
@@ -112,6 +114,29 @@ export function createMarkdownExtensions(
     },
   });
 
+  const UnifiedHistoryShortcuts = Extension.create({
+    name: "jazzUnifiedHistoryShortcuts",
+    addKeyboardShortcuts() {
+      return {
+        "Mod-z": () => {
+          if (!options.onUndo) return false;
+          options.onUndo();
+          return true;
+        },
+        "Mod-y": () => {
+          if (!options.onRedo) return false;
+          options.onRedo();
+          return true;
+        },
+        "Mod-Shift-z": () => {
+          if (!options.onRedo) return false;
+          options.onRedo();
+          return true;
+        },
+      };
+    },
+  });
+
   return [
     StarterKit.configure({
       codeBlock: false,
@@ -119,6 +144,7 @@ export function createMarkdownExtensions(
       link: false,
       trailingNode: false,
     }),
+    UnifiedHistoryShortcuts,
     Link.configure({
       openOnClick: false,
       autolink: true,

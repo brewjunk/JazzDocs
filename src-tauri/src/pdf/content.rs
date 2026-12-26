@@ -111,6 +111,194 @@ fn form_field_id(page_index: usize, annot_idx: usize) -> String {
     format!("form-p{page_index}-{annot_idx}")
 }
 
+struct CollectedTextBlock {
+    object_index: usize,
+    is_nested_form: bool,
+    text: String,
+    page_bounds: PdfRect,
+    baseline_x: PdfPoints,
+    baseline_y: PdfPoints,
+    font_name: String,
+    font_size_pt: f32,
+    is_subset_font: bool,
+    fallback_builtin: PdfFontBuiltin,
+    fallback_name: &'static str,
+    fill_color: PdfColor,
+}
+
+fn transform_rect_by_matrix(rect: PdfRect, matrix: PdfMatrix) -> PdfRect {
+    let corners = [
+        matrix.apply_to_points(rect.left(), rect.bottom()),
+        matrix.apply_to_points(rect.right(), rect.bottom()),
+        matrix.apply_to_points(rect.left(), rect.top()),
+        matrix.apply_to_points(rect.right(), rect.top()),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (x, y) in corners {
+        if x.value < min_x {
+            min_x = x.value;
+        }
+        if x.value > max_x {
+            max_x = x.value;
+        }
+        if y.value < min_y {
+            min_y = y.value;
+        }
+        if y.value > max_y {
+            max_y = y.value;
+        }
+    }
+    PdfRect::new(
+        PdfPoints::new(min_y),
+        PdfPoints::new(min_x),
+        PdfPoints::new(max_y),
+        PdfPoints::new(max_x),
+    )
+}
+
+fn extract_text_block_entry(
+    text_obj: &PdfPageTextObject<'_>,
+    page_text: Option<&PdfPageText<'_>>,
+    object_index: usize,
+    is_nested_form: bool,
+    form_matrix: Option<PdfMatrix>,
+) -> Option<CollectedTextBlock> {
+    if !text_obj.is_visible() {
+        return None;
+    }
+    let orig_text = page_text
+        .map(|pt| pt.for_object(text_obj))
+        .unwrap_or_else(|| text_obj.text());
+    if orig_text.trim().is_empty() {
+        return None;
+    }
+    let local_bounds = text_obj.bounds().ok()?.to_rect();
+    let local_font_size = resolved_text_font_size(text_obj);
+
+    let tx = text_obj.get_horizontal_translation();
+    let ty = text_obj.get_vertical_translation();
+    let use_translation = tx.value.is_finite()
+        && ty.value.is_finite()
+        && tx.value >= local_bounds.left().value - local_font_size
+        && tx.value <= local_bounds.right().value + local_font_size
+        && ty.value >= local_bounds.bottom().value - local_font_size
+        && ty.value <= local_bounds.top().value + local_font_size;
+    let (local_bx, local_by) = if use_translation {
+        (tx, ty)
+    } else {
+        (local_bounds.left(), local_bounds.bottom())
+    };
+
+    let (page_bounds, baseline_x, baseline_y, font_size_pt) = match form_matrix {
+        Some(m) => {
+            let pb = transform_rect_by_matrix(local_bounds, m);
+            let (bx, by) = m.apply_to_points(local_bx, local_by);
+            let v_scale = m.c().hypot(m.d());
+            let scaled_sz = if v_scale.is_finite() && v_scale > 0.01 {
+                (local_font_size * v_scale).max(4.0)
+            } else {
+                local_font_size
+            };
+            (pb, bx, by, scaled_sz)
+        }
+        None => (local_bounds, local_bx, local_by, local_font_size),
+    };
+
+    let font = text_obj.font();
+    let font_name = font.name();
+    let is_subset_font = is_subset_or_non_builtin(&font);
+    let (fallback_builtin, fallback_name) = matching_builtin_font(&font);
+    let fill_color = text_obj.fill_color().unwrap_or(PdfColor::BLACK);
+
+    Some(CollectedTextBlock {
+        object_index,
+        is_nested_form,
+        text: orig_text,
+        page_bounds,
+        baseline_x,
+        baseline_y,
+        font_name,
+        font_size_pt,
+        is_subset_font,
+        fallback_builtin,
+        fallback_name,
+        fill_color,
+    })
+}
+
+fn collect_form_text_blocks(
+    form_obj: &PdfPageXObjectFormObject<'_>,
+    parent_matrix: PdfMatrix,
+    page_text: Option<&PdfPageText<'_>>,
+    next_index: &mut usize,
+    out: &mut Vec<CollectedTextBlock>,
+    depth: usize,
+) {
+    if depth >= 8 {
+        return;
+    }
+    let combined = form_obj
+        .matrix()
+        .map(|m| m.multiply(parent_matrix))
+        .unwrap_or(parent_matrix);
+
+    for child in form_obj.iter() {
+        if let Some(nested_form) = child.as_x_object_form_object() {
+            collect_form_text_blocks(
+                nested_form,
+                combined,
+                page_text,
+                next_index,
+                out,
+                depth + 1,
+            );
+        } else if let Some(text_obj) = child.as_text_object() {
+            let idx = *next_index;
+            *next_index += 1;
+            if let Some(entry) =
+                extract_text_block_entry(text_obj, page_text, idx, true, Some(combined))
+            {
+                out.push(entry);
+            }
+        }
+    }
+}
+
+fn collect_page_text_blocks(page: &PdfPage<'_>) -> Vec<CollectedTextBlock> {
+    let page_text = page.text().ok();
+    let mut blocks = Vec::new();
+    let top_len = page.objects().len() as usize;
+
+    for (object_index, obj) in page.objects().iter().enumerate() {
+        if let Some(text_obj) = obj.as_text_object() {
+            if let Some(entry) =
+                extract_text_block_entry(text_obj, page_text.as_ref(), object_index, false, None)
+            {
+                blocks.push(entry);
+            }
+        }
+    }
+
+    let mut next_nested_index = top_len;
+    for obj in page.objects().iter() {
+        if let Some(form_obj) = obj.as_x_object_form_object() {
+            collect_form_text_blocks(
+                form_obj,
+                PdfMatrix::IDENTITY,
+                page_text.as_ref(),
+                &mut next_nested_index,
+                &mut blocks,
+                0,
+            );
+        }
+    }
+
+    blocks
+}
+
 pub(super) fn read_page_text_blocks(
     doc: &PdfDocument<'_>,
     page_index: usize,
@@ -138,47 +326,25 @@ pub(super) fn read_page_text_blocks(
         .collect();
 
     let mut blocks = Vec::new();
-    for (object_index, obj) in page.objects().iter().enumerate() {
-        let Some(text_obj) = obj.as_text_object() else {
+    for entry in collect_page_text_blocks(&page) {
+        let Some(rect) = normalize_pdf_rect(entry.page_bounds, page_box) else {
             continue;
         };
-        if !text_obj.is_visible() {
-            continue;
-        }
-        let orig_text = text_obj.text();
-        if orig_text.trim().is_empty() {
-            continue;
-        }
         let text = edit_map
-            .get(&object_index)
+            .get(&entry.object_index)
             .map(|s| (*s).to_string())
-            .unwrap_or(orig_text);
-        let Ok(quad) = text_obj.bounds() else {
-            continue;
-        };
-        let Some(rect) = normalize_pdf_rect(quad.to_rect(), page_box) else {
-            continue;
-        };
-        let font = text_obj.font();
-        let font_name = font.name();
-        let is_subset = is_subset_or_non_builtin(&font);
-        let (_, fallback_name) = matching_builtin_font(&font);
-        let font_size_pt = resolved_text_font_size(text_obj);
-        let color = text_obj
-            .fill_color()
-            .map(format_hex_color)
-            .unwrap_or_else(|_| "#000000".to_string());
+            .unwrap_or(entry.text);
 
         blocks.push(PdfTextBlock {
-            object_index,
+            object_index: entry.object_index,
             page_index,
             text,
             rect,
-            font_name,
-            font_size_pt,
-            is_subset_font: is_subset,
-            fallback_font: fallback_name.to_string(),
-            color,
+            font_name: entry.font_name,
+            font_size_pt: entry.font_size_pt,
+            is_subset_font: entry.is_subset_font,
+            fallback_font: entry.fallback_name.to_string(),
+            color: format_hex_color(entry.fill_color),
         });
     }
     Ok(blocks)
@@ -203,6 +369,8 @@ pub(super) fn apply_text_edits_to_doc(
 
     struct ResolvedTextReplacement {
         object_index: usize,
+        is_nested_form: bool,
+        cover_rect: PdfRect,
         x: PdfPoints,
         y: PdfPoints,
         font_size: PdfPoints,
@@ -231,35 +399,37 @@ pub(super) fn apply_text_edits_to_doc(
                 .get(page_index as PdfPageIndex)
                 .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
 
+            let collected = collect_page_text_blocks(&page);
+            let mut by_object_index: HashMap<usize, CollectedTextBlock> = collected
+                .into_iter()
+                .map(|item| (item.object_index, item))
+                .collect();
+
             for (&object_index, new_text) in edits_map {
-                let obj = page.objects().get(object_index).map_err(|e| {
+                let item = by_object_index.remove(&object_index).ok_or_else(|| {
                     CoreError::Pdf(format!(
-                        "Text object {object_index} not found on page {page_index}: {e}"
+                        "Text object {object_index} not found on page {page_index}"
                     ))
                 })?;
-                let Some(text_obj) = obj.as_text_object() else {
-                    return Err(CoreError::Pdf(format!(
-                        "Page object {object_index} on page {page_index} is not a text object"
-                    )));
-                };
-                let bounds = text_obj
-                    .bounds()
-                    .map_err(|e| CoreError::Pdf(format!("Failed to read text bounds: {e}")))?
-                    .to_rect();
-                let font = text_obj.font();
-                let needs_fallback = is_subset_or_non_builtin(&font);
-                let (fallback_builtin, _) = matching_builtin_font(&font);
-                let font_size_val = resolved_text_font_size(text_obj);
-                let fill_color = text_obj.fill_color().unwrap_or(PdfColor::BLACK);
+
+                let pad = PdfPoints::new(1.0);
+                let cover_rect = PdfRect::new(
+                    item.page_bounds.bottom() - pad,
+                    item.page_bounds.left() - pad,
+                    item.page_bounds.top() + pad,
+                    item.page_bounds.right() + pad,
+                );
 
                 replacements.push(ResolvedTextReplacement {
                     object_index,
-                    x: bounds.left(),
-                    y: bounds.bottom(),
-                    font_size: PdfPoints::new(font_size_val),
-                    fill_color,
-                    fallback_builtin,
-                    needs_fallback,
+                    is_nested_form: item.is_nested_form,
+                    cover_rect,
+                    x: item.baseline_x,
+                    y: item.baseline_y,
+                    font_size: PdfPoints::new(item.font_size_pt),
+                    fill_color: item.fill_color,
+                    fallback_builtin: item.fallback_builtin,
+                    needs_fallback: item.is_subset_font || item.is_nested_form,
                     new_text: new_text.clone(),
                 });
             }
@@ -280,6 +450,36 @@ pub(super) fn apply_text_edits_to_doc(
             .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
 
         for (rep, font_token) in replacements.into_iter().zip(font_tokens.into_iter()) {
+            if rep.is_nested_form {
+                // Nested Form XObject content streams are immutable in PDFium; cover the original
+                // glyph bounds with paper fill and place the edited text object cleanly on top.
+                page.objects_mut()
+                    .create_path_object_rect(rep.cover_rect, None, None, Some(PdfColor::WHITE))
+                    .map_err(|e| {
+                        CoreError::Pdf(format!(
+                            "Failed to mask original Form XObject text {}: {e}",
+                            rep.object_index
+                        ))
+                    })?;
+
+                if !rep.new_text.is_empty() {
+                    let mut created = page
+                        .objects_mut()
+                        .create_text_object(
+                            rep.x,
+                            rep.y,
+                            &rep.new_text,
+                            font_token,
+                            rep.font_size,
+                        )
+                        .map_err(|e| {
+                            CoreError::Pdf(format!("Failed to create replacement text object: {e}"))
+                        })?;
+                    let _ = created.set_fill_color(rep.fill_color);
+                }
+                continue;
+            }
+
             let mut updated_in_place = false;
             if !rep.needs_fallback && !rep.new_text.is_empty() {
                 if let Ok(mut existing) = page.objects_mut().get(rep.object_index) {
@@ -952,7 +1152,21 @@ pub(super) fn apply_text_edits_to_entry<'a>(
 ) -> Result<(), CoreError> {
     if let Some(specs) = entry.page_specs.clone() {
         apply_page_plan_to_entry(entry, pdfium, &specs)?;
-        apply_text_edits_to_doc(&mut entry.doc, text_edits)?;
+        if !text_edits.is_empty() {
+            // Keep an un-edited copy of the assembled page-plan doc so subsequent
+            // GetPageTextBlocks calls never see shifted object_index values.
+            if let Some(base_doc) = entry.base_doc.as_ref() {
+                if let Ok(clean_plan_doc) = super::pages::assemble_pdf_from_page_specs(
+                    pdfium,
+                    base_doc,
+                    &entry.external_docs,
+                    &specs,
+                ) {
+                    entry.page_plan_base_doc = Some(clean_plan_doc);
+                }
+            }
+            apply_text_edits_to_doc(&mut entry.doc, text_edits)?;
+        }
         entry.text_edits = text_edits.to_vec();
         return Ok(());
     }

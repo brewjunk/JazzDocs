@@ -731,3 +731,66 @@ pub fn write_test_pdf_with_acroform(path: &Path) {
     doc.trailer.set("Root", catalog_id);
     doc.save(path).expect("save AcroForm PDF fixture");
 }
+
+/// Writes a single-page PDF 1.4 whose text lives inside a translated Form XObject (`/Subtype /Form`),
+/// matching PDFs produced by Chrome, LaTeX, Word, and vector design tools.
+pub fn write_test_pdf_with_form_xobject_text(path: &Path, form_line: &str) {
+    let mut doc = lopdf::Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+
+    let helv_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+
+    let form_stream = format!(
+        "BT\n0 0 0 rg\n/F1 16 Tf\n1 0 0 1 10 20 Tm ({}) Tj\nET\n",
+        escape_pdf_literal(form_line),
+    );
+    let form_xobj_id = doc.add_object(lopdf::Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 400.into(), 80.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => helv_id,
+                },
+            },
+        },
+        form_stream.into_bytes(),
+    ));
+
+    // Place the Form XObject translated to (72, 660) on the page
+    let page_stream = b"q 1 0 0 1 72 660 cm /Fm1 Do Q\n".to_vec();
+    let content_id = doc.add_object(lopdf::Stream::new(dictionary! {}, page_stream));
+
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! {
+                "Fm1" => form_xobj_id,
+            },
+        },
+        "Contents" => content_id,
+    });
+
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.save(path).expect("save Form XObject PDF fixture");
+}

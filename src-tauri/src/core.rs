@@ -3,6 +3,7 @@ use crate::fs_util;
 use crate::markdown_pdf;
 use crate::pdf::PdfStore;
 use crate::recovery;
+use crate::templates;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,6 +14,9 @@ use thiserror::Error;
 
 pub use crate::overlay::{ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot};
 pub use crate::recovery::{RecoverySnapshot, RecoveryTab};
+pub use crate::templates::{
+    MarkdownTemplateCatalog, MarkdownTemplateInfo, MarkdownTemplateSource,
+};
 pub use crate::pdf::{
     OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
     PdfFormFieldInfo, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
@@ -83,6 +87,19 @@ pub struct MarkdownDocument {
     pub path: Option<String>,
     pub title: String,
     pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CreateFromTemplateResult {
+    Created {
+        document: MarkdownDocument,
+    },
+    AlreadyExists {
+        path: String,
+        #[serde(rename = "suggestedPath")]
+        suggested_path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +308,69 @@ impl AppCore {
             title: "Untitled.md".to_string(),
             content: String::new(),
         }
+    }
+
+    pub fn list_markdown_templates(&self) -> Result<MarkdownTemplateCatalog, CoreError> {
+        let builtin_dir = templates::resolve_builtin_templates_dir();
+        let custom_dir = templates::custom_templates_dir(&self.app_data_dir);
+        templates::list_markdown_templates(builtin_dir.as_deref(), &custom_dir)
+    }
+
+    pub fn open_custom_templates_dir(&self) -> Result<String, CoreError> {
+        let custom_dir = templates::ensure_custom_templates_dir(&self.app_data_dir)?;
+        self.desktop_adapter.open_folder_in_explorer(&custom_dir)?;
+        Ok(custom_dir.to_string_lossy().to_string())
+    }
+
+    pub fn create_markdown_from_template(
+        &self,
+        template_id: &str,
+        target_path: &Path,
+        title: Option<&str>,
+        date: Option<&str>,
+        allow_overwrite: bool,
+    ) -> Result<CreateFromTemplateResult, CoreError> {
+        ensure_markdown_extension(target_path)?;
+        let catalog = self.list_markdown_templates()?;
+        let template = catalog
+            .templates
+            .into_iter()
+            .find(|t| t.id == template_id)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("Markdown template not found: {template_id}"),
+                )
+            })?;
+
+        let resolved_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| templates::derive_title_from_path(target_path));
+        let resolved_date = date
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(templates::current_utc_date_iso);
+
+        let rendered = templates::render_template_body(
+            &template.body,
+            &resolved_title,
+            &resolved_date,
+        );
+
+        if let Some(suggested) =
+            templates::write_rendered_template(target_path, &rendered, allow_overwrite)?
+        {
+            return Ok(CreateFromTemplateResult::AlreadyExists {
+                path: target_path.to_string_lossy().to_string(),
+                suggested_path: suggested.to_string_lossy().to_string(),
+            });
+        }
+
+        let document = self.open_markdown_document(target_path)?;
+        Ok(CreateFromTemplateResult::Created { document })
     }
 
     pub fn open_markdown_document(&self, path: &Path) -> Result<MarkdownDocument, CoreError> {

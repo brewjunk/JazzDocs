@@ -61,13 +61,14 @@ export const DEFAULT_INK_COLOR = INK_PALETTE[0].hex;
 export const DEFAULT_INK_STROKE_WIDTH = INK_THICKNESS_OPTIONS[1].widthPt;
 
 export const HIGHLIGHT_BRUSH_THICKNESS_OPTIONS: readonly InkThicknessOption[] = [
+  { id: "extraThin", label: "Extra Thin", widthPt: 6 },
   { id: "thin", label: "Thin", widthPt: 10 },
   { id: "medium", label: "Medium", widthPt: 16 },
   { id: "thick", label: "Thick", widthPt: 24 },
 ] as const;
 
 export const DEFAULT_HIGHLIGHT_BRUSH_WIDTH =
-  HIGHLIGHT_BRUSH_THICKNESS_OPTIONS[1].widthPt;
+  HIGHLIGHT_BRUSH_THICKNESS_OPTIONS[2].widthPt;
 export const MIN_HIGHLIGHT_BRUSH_OPACITY = 0.15;
 export const MAX_HIGHLIGHT_BRUSH_OPACITY = 0.8;
 export const HIGHLIGHT_BRUSH_OPACITY = 0.42;
@@ -254,6 +255,38 @@ export function computeInkBounds(
   };
 }
 
+const STRAIGHT_LINE_AXIS_SNAP_TAN = Math.tan((15 * Math.PI) / 180);
+
+/**
+ * Computes the constrained endpoint for a Shift-held straight-line stroke.
+ * Snaps cleanly to exact horizontal (0°) or vertical (90°) when within 15° of an axis
+ * so highlighting lines of text is effortless, and otherwise preserves a crisp straight
+ * line at any diagonal angle.
+ */
+export function snapStraightStrokePoint(
+  start: PdfNormalizedPoint,
+  current: PdfNormalizedPoint,
+  pageWidth = 1,
+  pageHeight = 1,
+): PdfNormalizedPoint {
+  const w = pageWidth > 0 ? pageWidth : 1;
+  const h = pageHeight > 0 ? pageHeight : 1;
+  const dxPx = (current.x - start.x) * w;
+  const dyPx = (current.y - start.y) * h;
+  const absDx = Math.abs(dxPx);
+  const absDy = Math.abs(dyPx);
+  if (absDx < 1e-6 && absDy < 1e-6) {
+    return { x: start.x, y: start.y };
+  }
+  if (absDy <= absDx * STRAIGHT_LINE_AXIS_SNAP_TAN) {
+    return { x: current.x, y: start.y };
+  }
+  if (absDx <= absDy * STRAIGHT_LINE_AXIS_SNAP_TAN) {
+    return { x: start.x, y: current.y };
+  }
+  return { x: current.x, y: current.y };
+}
+
 export function buildSmoothSvgPath(
   points: PdfNormalizedPoint[],
   pageWidth: number,
@@ -309,6 +342,35 @@ function getSpanOffset(
   return offset;
 }
 
+function mergeSameLineRects(rects: PdfNormalizedRect[]): PdfNormalizedRect[] {
+  if (rects.length <= 1) return rects;
+  const merged: PdfNormalizedRect[] = [{ ...rects[0] }];
+  for (let i = 1; i < rects.length; i += 1) {
+    const cur = rects[i];
+    const prev = merged[merged.length - 1];
+    const prevRight = prev.left + prev.width;
+    const curRight = cur.left + cur.width;
+    const sameLine =
+      Math.abs(prev.top - cur.top) <= Math.max(prev.height, cur.height) * 0.35 &&
+      Math.abs(prev.height - cur.height) <= Math.max(prev.height, cur.height) * 0.4;
+    const closeHorizontally =
+      cur.left <= prevRight + 0.015 && curRight >= prev.left - 0.015;
+    if (sameLine && closeHorizontally) {
+      const nextLeft = Math.min(prev.left, cur.left);
+      const nextTop = Math.min(prev.top, cur.top);
+      const nextRight = Math.max(prevRight, curRight);
+      const nextBottom = Math.max(prev.top + prev.height, cur.top + cur.height);
+      prev.left = nextLeft;
+      prev.top = nextTop;
+      prev.width = nextRight - nextLeft;
+      prev.height = nextBottom - nextTop;
+    } else {
+      merged.push({ ...cur });
+    }
+  }
+  return merged;
+}
+
 export function extractSelectionFromPdfPages(
   selection: Selection | null,
   container: HTMLElement | null,
@@ -347,6 +409,7 @@ export function extractSelectionFromPdfPages(
     return null;
   }
 
+  const pageRect = startPageEl.getBoundingClientRect();
   const spanElements = Array.from(
     startPageEl.querySelectorAll<HTMLElement>('[data-testid="pdf-text-span"]'),
   );
@@ -383,17 +446,68 @@ export function extractSelectionFromPdfPages(
     if (endChar <= startChar) continue;
 
     const slice = fullText.slice(startChar, endChar);
-    if (!slice.trim()) continue;
+    const trimmed = slice.trim();
+    if (!trimmed) continue;
 
-    const startFrac = startChar / len;
-    const endFrac = endChar / len;
+    const leadingWs = slice.length - slice.trimStart().length;
+    const trailingWs = slice.length - slice.trimEnd().length;
+    const trimmedStart = startChar + leadingWs;
+    const trimmedEnd = endChar - trailingWs;
+    const coversWholeSpan = trimmed === fullText.trim();
+
+    let rectLeft: number;
+    let rectWidth: number;
+
+    if (coversWholeSpan) {
+      rectLeft = span.rect.left;
+      rectWidth = Math.max(0.005, span.rect.width);
+    } else {
+      const startFrac = trimmedStart / len;
+      const endFrac = trimmedEnd / len;
+      rectLeft = span.rect.left + span.rect.width * startFrac;
+      rectWidth = Math.max(0.005, span.rect.width * (endFrac - startFrac));
+
+      // Prefer exact visual glyph bounds from the browser's DOM Range (accounting for
+      // proportional font widths and scaleX alignment) when live layout geometry is available.
+      if (pageRect.width > 0) {
+        const textNode = spanEl.firstChild;
+        if (textNode && textNode.nodeType === Node.TEXT_NODE) {
+          try {
+            const subRange = document.createRange();
+            subRange.setStart(textNode, trimmedStart);
+            subRange.setEnd(textNode, trimmedEnd);
+            const subRect = subRange.getBoundingClientRect();
+            if (subRect.width > 0) {
+              const spanRight = span.rect.left + span.rect.width;
+              const measuredLeft = (subRect.left - pageRect.left) / pageRect.width;
+              const measuredRight = (subRect.right - pageRect.left) / pageRect.width;
+              const clampedLeft = Math.max(
+                span.rect.left,
+                Math.min(spanRight, measuredLeft),
+              );
+              const clampedRight = Math.max(
+                clampedLeft,
+                Math.min(spanRight, measuredRight),
+              );
+              if (clampedRight - clampedLeft > 0.001) {
+                rectLeft = clampedLeft;
+                rectWidth = clampedRight - clampedLeft;
+              }
+            }
+          } catch {
+            // Fall back to proportional character fraction above
+          }
+        }
+      }
+    }
+
     rects.push({
-      left: span.rect.left + span.rect.width * startFrac,
+      left: rectLeft,
       top: span.rect.top,
-      width: Math.max(0.005, span.rect.width * (endFrac - startFrac)),
+      width: rectWidth,
       height: span.rect.height,
     });
-    parts.push(slice.trim());
+    parts.push(trimmed);
   }
 
   if (rects.length === 0) {
@@ -403,6 +517,6 @@ export function extractSelectionFromPdfPages(
   return {
     pageIndex,
     quotedText: parts.join(" "),
-    rects,
+    rects: mergeSameLineRects(rects),
   };
 }
