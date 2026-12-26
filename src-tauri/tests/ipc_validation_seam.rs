@@ -157,6 +157,14 @@ fn markdown_and_desktop_commands_reject_path_traversal_and_unexpected_types() {
         core.open_markdown_document(Path::new(r"\\.\CON.md")).is_err(),
         "open_markdown_document must reject Windows device paths"
     );
+    assert!(
+        core.open_markdown_document(Path::new(r"\\./CON.md")).is_err(),
+        "open_markdown_document must reject mixed-separator Windows device paths"
+    );
+    assert!(
+        core.open_markdown_document(Path::new(r"\/?\C:\notes.md")).is_err(),
+        "open_markdown_document must reject mixed-separator Windows verbatim paths"
+    );
     let verbatim_traversal = format!(r"\\?\{}\..\escaped.md", sub.display());
     assert!(
         core.save_markdown_document(Path::new(&verbatim_traversal), "nope")

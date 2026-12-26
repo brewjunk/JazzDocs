@@ -1,6 +1,6 @@
 use crate::core::CoreError;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 pub const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown"];
 pub const PDF_EXTENSIONS: &[&str] = &["pdf"];
@@ -46,8 +46,8 @@ fn ensure_allowed_extension(path: &Path, allowed_extensions: &[&str]) -> Result<
 
 /// Validates raw path syntax before touching the filesystem:
 /// - Rejects empty/whitespace-only paths and ASCII control characters (including NUL).
-/// - Rejects Windows device namespace paths (`\\.\...`).
-/// - Rejects relative paths and any `..` (`Component::ParentDir`) traversal segment.
+/// - Rejects Windows device and verbatim namespace paths (`\\.\...`, `\\?\...`, and mixed-separator forms).
+/// - Rejects relative paths and any `..` (`Component::ParentDir` or verbatim `Normal("..")`) traversal segment.
 /// - Requires a valid file name and an extension in `allowed_extensions`.
 pub fn validate_path_syntax(path: &Path, allowed_extensions: &[&str]) -> Result<(), CoreError> {
     let raw = path.to_string_lossy();
@@ -61,11 +61,8 @@ pub fn validate_path_syntax(path: &Path, allowed_extensions: &[&str]) -> Result<
             "File path contains disallowed control characters.".to_string(),
         ));
     }
-    if raw.starts_with(r"\\.\")
-        || raw.starts_with("//./")
-        || raw.starts_with(r"\\?\")
-        || raw.starts_with("//?/")
-    {
+    let normalized_slashes = raw.replace('/', r"\");
+    if normalized_slashes.starts_with(r"\\.\") || normalized_slashes.starts_with(r"\\?\") {
         return Err(CoreError::InvalidInput(format!(
             "Windows device and verbatim namespace paths are not allowed: {raw}"
         )));
@@ -77,6 +74,19 @@ pub fn validate_path_syntax(path: &Path, allowed_extensions: &[&str]) -> Result<
     }
     for component in path.components() {
         match component {
+            Component::Prefix(prefix)
+                if matches!(
+                    prefix.kind(),
+                    Prefix::DeviceNS(_)
+                        | Prefix::Verbatim(_)
+                        | Prefix::VerbatimUNC(_, _)
+                        | Prefix::VerbatimDisk(_)
+                ) =>
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "Windows device and verbatim namespace paths are not allowed: {raw}"
+                )));
+            }
             Component::ParentDir => {
                 return Err(CoreError::InvalidInput(format!(
                     "Path traversal ('..') is not allowed: {raw}"
