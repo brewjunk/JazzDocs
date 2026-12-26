@@ -71,6 +71,7 @@ const ALLOWED_TAGS = [
   "th",
   "thead",
   "tr",
+  "u",
   "ul",
 ];
 
@@ -80,6 +81,7 @@ const ALLOWED_ATTR = [
   "checked",
   "class",
   "colspan",
+  "data-carried",
   "data-checked",
   "data-type",
   "disabled",

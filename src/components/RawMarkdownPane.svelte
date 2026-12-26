@@ -12,6 +12,7 @@
   import { tags } from "@lezer/highlight";
   import { onDestroy, onMount } from "svelte";
   import type { Theme } from "../lib/ipc";
+  import { restoreLineEndings, toEditorLineEndings } from "../lib/lineEndings";
 
   interface Props {
     content: string;
@@ -122,7 +123,7 @@
     if (!hostEl) return;
 
     const state = EditorState.create({
-      doc: content,
+      doc: toEditorLineEndings(content),
       extensions: [
         markdown({ codeLanguages: languages }),
         EditorView.lineWrapping,
@@ -160,7 +161,7 @@
           if (update.transactions.some((tr) => tr.annotation(externalSync))) {
             return;
           }
-          onChange(update.state.doc.toString());
+          onChange(restoreLineEndings(update.state.doc.toString(), content));
         }),
       ],
     });
@@ -177,7 +178,7 @@
   });
 
   $effect(() => {
-    const nextContent = content;
+    const nextContent = toEditorLineEndings(content);
     applyExternalContent(nextContent);
   });
 

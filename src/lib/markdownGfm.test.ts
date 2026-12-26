@@ -1,22 +1,37 @@
 import { Editor } from "@tiptap/core";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { describe, expect, it } from "vitest";
 import { createMarkdownExtensions } from "./markdownExtensions";
-import {
-  markdownToHtml,
-  proseMirrorDocToMarkdown,
-  resolveMarkdownImageUrl,
-} from "./markdownGfm";
+import { resolveMarkdownImageUrl } from "./markdownGfm";
+import { serializeMarkdown } from "./markdownSerialize";
+import { MarkdownSource } from "./markdownSource";
 
-function roundTripMarkdown(md: string): string {
+function openInEditor(md: string): Editor {
   const editor = new Editor({
     extensions: createMarkdownExtensions({
-      resolveImageSrc: (src) => src,
+      resolveImageSrc: (src) => resolveMarkdownImageUrl(src, null, (path) => path),
     }),
-    content: markdownToHtml(md),
   });
-  const result = proseMirrorDocToMarkdown(editor.state.doc);
+  editor.commands.setContent(new MarkdownSource(md, editor.schema).doc);
+  return editor;
+}
+
+/** Writes what the inline editor shows from scratch, without the help of the source. */
+function roundTripMarkdown(md: string): string {
+  const editor = openInEditor(md);
+  const blocks: PMNode[] = [];
+  editor.state.doc.forEach((node) => blocks.push(node));
+  const result = serializeMarkdown(blocks);
   editor.destroy();
   return result;
+}
+
+/** The HTML the inline editor puts on the page for `md`. */
+function renderedHtml(md: string): string {
+  const editor = openInEditor(md);
+  const html = editor.view.dom.innerHTML;
+  editor.destroy();
+  return html;
 }
 
 describe("GFM Markdown Round-Trip", () => {
@@ -117,7 +132,7 @@ describe("GFM Markdown Round-Trip", () => {
     }
 
     const saved = roundTripMarkdown('<img src="\\\\server\\share\\a.png" alt="Plan">');
-    expect(saved).toBe("![Plan](\\\\server\\share\\a.png)");
+    expect(saved).toBe('<img src="\\\\server\\share\\a.png" alt="Plan">');
   });
 
   it("strips dangerous image URLs in resolveMarkdownImageUrl", () => {
@@ -146,7 +161,7 @@ describe("Markdown XSS and Protocol Sanitization", () => {
       '<a href="https://example.com" onclick="alert(1)" onmouseover="alert(2)">Safe Link</a>',
     ].join("\n");
 
-    const html = markdownToHtml(malicious);
+    const html = renderedHtml(malicious);
 
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toMatch(/onerror/i);
@@ -173,7 +188,7 @@ describe("Markdown XSS and Protocol Sanitization", () => {
       '<a href="file:///C:/secret.txt">Raw File</a>',
     ].join("\n\n");
 
-    const html = markdownToHtml(markdown);
+    const html = renderedHtml(markdown);
     const parser = new DOMParser();
     const doc = parser.parseFromString(`<body>${html}</body>`, "text/html");
     const hrefs = Array.from(doc.body.querySelectorAll("a"))
@@ -185,9 +200,15 @@ describe("Markdown XSS and Protocol Sanitization", () => {
       "http://example.com/docs",
       "mailto:hello@example.com",
     ]);
-    expect(html).not.toMatch(/javascript:/i);
-    expect(html).not.toMatch(/data:text\/html/i);
-    expect(html).not.toMatch(/file:\/\/\//i);
+    // Tags that are not allowed are shown as text, so only attributes could do harm.
+    const attributes = Array.from(doc.body.querySelectorAll("*"))
+      .flatMap((element) => Array.from(element.attributes))
+      .map((attribute) => attribute.value)
+      .join("\n");
+    expect(attributes).toContain("https://jazzdocs.dev");
+    expect(attributes).not.toMatch(/javascript:/i);
+    expect(attributes).not.toMatch(/data:text\/html/i);
+    expect(attributes).not.toMatch(/file:\/\/\//i);
   });
 
   it("strips obfuscated schemes and non-task-list input elements while preserving GFM task checkboxes", () => {
@@ -200,13 +221,13 @@ describe("Markdown XSS and Protocol Sanitization", () => {
       '<a href="  vbscript:msgbox(1)">VBScript</a>',
     ].join("\n");
 
-    const html = markdownToHtml(markdown);
+    const html = renderedHtml(markdown);
     const parser = new DOMParser();
     const doc = parser.parseFromString(`<body>${html}</body>`, "text/html");
 
     const inputs = doc.body.querySelectorAll("input");
     expect(inputs).toHaveLength(1);
-    expect(inputs[0].closest('li[data-type="taskItem"]')).not.toBeNull();
+    expect(inputs[0].closest('ul[data-type="taskList"]')).not.toBeNull();
     expect(inputs[0].getAttribute("onclick")).toBeNull();
 
     const hrefs = Array.from(doc.body.querySelectorAll("a"))

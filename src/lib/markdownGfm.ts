@@ -1,15 +1,144 @@
-import type { Mark, Node as PMNode } from "@tiptap/pm/model";
-import { Marked } from "marked";
+import { DOMParser as PMDOMParser, type Node as PMNode, type Schema } from "@tiptap/pm/model";
+import { Lexer, Marked, type Links, type Token, type Tokens } from "marked";
 import {
   isNetworkImagePath,
   isSafeMarkdownImageUrl,
+  isSafeMarkdownLinkUrl,
   sanitizeMarkdownHtml,
 } from "./markdownSanitize";
 
-const markedInstance = new Marked({
-  gfm: true,
-  breaks: false,
-});
+/** One top-level piece of a Markdown Document and what the inline editor shows for it. */
+export interface MarkdownBlock {
+  source: string;
+  /** Blank space between this block and the next one. */
+  gapAfter: string;
+  nodes: PMNode[];
+}
+
+export interface ParsedMarkdown {
+  leadingGap: string;
+  blocks: MarkdownBlock[];
+  /** Link reference definitions, needed to read a single block on its own. */
+  links: Links;
+}
+
+/** Inline tags the editor can show as formatting without losing anything. */
+const FORMATTING_TAG_RE = /^<(\/?)(strong|b|em|i|s|del|u|code)>$/i;
+const LINK_OPEN_TAG_RE = /^<a\s+href="([^"<>]*)"(?:\s+title="[^"<>]*")?\s*>$/i;
+const LINK_CLOSE_TAG_RE = /^<\/a>$/i;
+const LINE_BREAK_TAG_RE = /^<br\s*\/?>$/i;
+
+function formattingTagName(tag: string): { name: string; closing: boolean } | null {
+  const formatting = FORMATTING_TAG_RE.exec(tag);
+  if (formatting) {
+    return { name: formatting[2].toLowerCase(), closing: formatting[1] === "/" };
+  }
+  const link = LINK_OPEN_TAG_RE.exec(tag);
+  if (link) {
+    return isSafeMarkdownLinkUrl(link[1]) ? { name: "a", closing: false } : null;
+  }
+  return LINK_CLOSE_TAG_RE.test(tag) ? { name: "a", closing: true } : null;
+}
+
+interface TokenRoles {
+  /** HTML tags the editor can show as formatting. All other HTML stays opaque. */
+  formattingTags: Set<Token>;
+  /** Checkboxes in numbered lists, which the editor has no task items for. */
+  numberedCheckboxes: Set<Token>;
+}
+
+function findTokenRoles(
+  tokens: Token[],
+  inNumberedItem = false,
+  roles: TokenRoles = { formattingTags: new Set(), numberedCheckboxes: new Set() },
+): TokenRoles {
+  const open: Array<{ name: string; token: Token }> = [];
+  for (const token of tokens) {
+    if (token.type === "html" && !token.block) {
+      const tag = formattingTagName(token.raw);
+      if (LINE_BREAK_TAG_RE.test(token.raw)) {
+        roles.formattingTags.add(token);
+      } else if (tag && !tag.closing) {
+        open.push({ name: tag.name, token });
+      } else if (tag && open[open.length - 1]?.name === tag.name) {
+        roles.formattingTags.add(open.pop()!.token);
+        roles.formattingTags.add(token);
+      }
+    } else if (token.type === "checkbox" && inNumberedItem) {
+      roles.numberedCheckboxes.add(token);
+    } else if (token.type === "list") {
+      const { ordered, items } = token as Tokens.List;
+      for (const item of items) findTokenRoles(item.tokens, ordered, roles);
+    } else if (token.type === "table") {
+      const { header, rows } = token as Tokens.Table;
+      for (const cell of [header, ...rows].flat()) findTokenRoles(cell.tokens, false, roles);
+    } else if ("tokens" in token && token.tokens) {
+      findTokenRoles(token.tokens, inNumberedItem, roles);
+    }
+  }
+  return roles;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+/**
+ * Renders tokens to HTML for the inline editor. Content the editor has no formatting for
+ * is left out of the HTML and `carry` is given its source instead, so nothing from the
+ * Document reaches the page without passing the sanitizer.
+ */
+function createRenderer(
+  roles: TokenRoles,
+  carry: (attributes: Record<string, string>) => string,
+): Marked {
+  const opaqueBlock = (raw: string) =>
+    `<div data-type="opaqueBlock" ${carry({ "data-source": raw.replace(/\s*\n\s*$/, "") })}></div>`;
+  const opaqueInline = (raw: string) =>
+    `<span data-type="opaqueInline" ${carry({ "data-source": raw })}></span>`;
+
+  return new Marked({
+    gfm: true,
+    breaks: false,
+    renderer: {
+      html(token) {
+        if (token.block) return opaqueBlock(token.raw);
+        return roles.formattingTags.has(token) ? token.text : opaqueInline(token.raw);
+      },
+      def: (token) => opaqueBlock(token.raw),
+      image: (token) => (isSafeMarkdownImageUrl(token.href) ? false : opaqueInline(token.raw)),
+      link(token) {
+        if (isSafeMarkdownLinkUrl(token.href)) return false;
+        const target = { "data-href": token.href, "data-title": token.title ?? "" };
+        return `<span data-type="inertLink" ${carry(target)}>${this.parser.parseInline(token.tokens)}</span>`;
+      },
+      code({ text, lang }) {
+        const language = /^\S*/.exec(lang ?? "")![0];
+        const className = language ? ` class="language-${escapeHtml(language)}"` : "";
+        // A final line break ends the last line. Shown, it would look like an empty line.
+        return `<pre><code${className}>${escapeHtml(text.replace(/\n$/, ""))}</code></pre>\n`;
+      },
+      checkbox(token) {
+        return roles.numberedCheckboxes.has(token) ? opaqueInline(token.raw) : false;
+      },
+      list(token) {
+        const tag = token.ordered ? "ol" : "ul";
+        const marker = /^\s*(?:\d+([.)])|([-+*]))/.exec(token.raw);
+        const style = carry({
+          "data-marker": marker?.[1] ?? marker?.[2] ?? "",
+          "data-loose": String(token.loose),
+        });
+        const start = token.ordered && token.start !== 1 ? ` start="${token.start}"` : "";
+        const items = token.items.map((item) => this.listitem(item)).join("");
+        return `<${tag}${start} ${style}>\n${items}</${tag}>\n`;
+      },
+    },
+  });
+}
 
 function convertTaskListsForTiptap(html: string): string {
   // Marked renders GFM task lists as:
@@ -118,7 +247,7 @@ function convertTaskListsForTiptap(html: string): string {
         convertToTaskItem(li, checkbox!);
       }
       if (!currentRun || currentIsTask !== isTask) {
-        currentRun = doc.createElement("ul");
+        currentRun = ul.cloneNode(false) as HTMLUListElement;
         if (isTask) {
           currentRun.setAttribute("data-type", "taskList");
         }
@@ -133,271 +262,68 @@ function convertTaskListsForTiptap(html: string): string {
   return doc.body.innerHTML;
 }
 
-export function markdownToHtml(markdown: string): string {
-  if (!markdown) {
-    return "<p></p>";
-  }
-  const rendered = markedInstance.parse(markdown, { async: false });
-  const withTaskLists = convertTaskListsForTiptap(rendered);
-  return sanitizeMarkdownHtml(withTaskLists);
-}
+/**
+ * Splits Markdown into its top-level blocks. Together, the leading gap and every block's
+ * source and following gap are exactly the given text.
+ */
+export function parseMarkdownBlocks(
+  markdown: string,
+  schema: Schema,
+  links: Links = {},
+): ParsedMarkdown {
+  const carried: Array<Record<string, string>> = [];
+  const carry = (attributes: Record<string, string>) =>
+    `data-carried="${carried.push(attributes) - 1}"`;
 
-function serializeImage(node: PMNode): string {
-  const alt = String(node.attrs.alt ?? "");
-  const src = String(node.attrs.src ?? "");
-  const title = node.attrs.title ? ` "${String(node.attrs.title)}"` : "";
-  return `![${alt}](${src}${title})`;
-}
+  const lexer = new Lexer({ gfm: true, breaks: false });
+  Object.assign(lexer.tokens.links, links);
+  const tokens = lexer.lex(markdown);
+  const renderer = createRenderer(findTokenRoles(tokens), carry);
 
-function getLinkMark(marks: readonly Mark[]): Mark | undefined {
-  return marks.find((m) => m.type.name === "link");
-}
-
-function sameLinkMark(a: Mark | undefined, b: Mark | undefined): boolean {
-  if (!a || !b) return false;
-  return a.attrs.href === b.attrs.href && a.attrs.title === b.attrs.title;
-}
-
-function serializeInline(node: PMNode): string {
-  const children: PMNode[] = [];
-  node.forEach((child) => children.push(child));
-
-  let out = "";
-  let i = 0;
-  while (i < children.length) {
-    const child = children[i];
-    const linkMark = child.isText ? getLinkMark(child.marks) : undefined;
-    if (linkMark) {
-      let linkContent = "";
-      while (
-        i < children.length &&
-        children[i].isText &&
-        sameLinkMark(getLinkMark(children[i].marks), linkMark)
-      ) {
-        const innerMarks = children[i].marks.filter((m) => m.type.name !== "link");
-        linkContent += wrapWithMarks(children[i].text ?? "", innerMarks);
-        i += 1;
-      }
-      const href = String(linkMark.attrs.href ?? "");
-      const title = linkMark.attrs.title ? ` "${String(linkMark.attrs.title)}"` : "";
-      out += `[${linkContent}](${href}${title})`;
-      continue;
-    }
-
-    if (child.isText) {
-      out += wrapWithMarks(child.text ?? "", child.marks);
-    } else if (child.type.name === "hardBreak") {
-      out += "  \n";
-    } else if (child.type.name === "image") {
-      out += serializeImage(child);
-    }
-    i += 1;
-  }
-  return out;
-}
-
-function wrapWithMarks(text: string, marks: readonly Mark[]): string {
-  if (marks.length === 0) return text;
-
-  const hasCode = marks.some((m) => m.type.name === "code");
-  let result = text;
-
-  if (hasCode) {
-    const fence = result.includes("`") ? "``" : "`";
-    const padded =
-      fence.length > 1 && (result.startsWith("`") || result.endsWith("`"))
-        ? ` ${result} `
-        : result;
-    result = `${fence}${padded}${fence}`;
-  }
-
-  for (const mark of marks) {
-    switch (mark.type.name) {
-      case "bold":
-        result = `**${result}**`;
-        break;
-      case "italic":
-        result = `*${result}*`;
-        break;
-      case "strike":
-        result = `~~${result}~~`;
-        break;
-      case "link": {
-        const href = String(mark.attrs.href ?? "");
-        const title = mark.attrs.title ? ` "${String(mark.attrs.title)}"` : "";
-        result = `[${result}](${href}${title})`;
-        break;
-      }
-      case "code":
-        break;
-      default:
-        break;
-    }
-  }
-
-  return result;
-}
-
-function serializeTableCell(cell: PMNode): string {
-  const parts: string[] = [];
-  cell.forEach((child) => {
-    if (child.type.name === "paragraph") {
-      parts.push(serializeInline(child));
+  // Marked's tokens cover the text without gaps. If that ever fails, one block holding
+  // everything is still safe, just coarser.
+  const isComplete = tokens.map((t) => t.raw).join("") === markdown;
+  const pieces: Array<{ raw: string; tokens: Token[] }> = [];
+  for (const token of isComplete ? tokens : []) {
+    if (token.type === "space" && pieces.length > 0) {
+      pieces[pieces.length - 1].raw += token.raw;
     } else {
-      parts.push(serializeBlock(child, "").trim());
+      pieces.push({ raw: token.raw, tokens: [token] });
     }
-  });
-  return parts.join("<br>").replaceAll("|", "\\|").trim();
-}
+  }
+  if (!isComplete) pieces.push({ raw: markdown, tokens });
+  const leadingGap = pieces[0]?.tokens[0]?.type === "space" ? pieces.shift()!.raw : "";
 
-function serializeTable(node: PMNode): string {
-  const rows: string[][] = [];
-  node.forEach((row) => {
-    if (row.type.name !== "tableRow") return;
-    const cells: string[] = [];
-    row.forEach((cell) => {
-      cells.push(serializeTableCell(cell));
-    });
-    rows.push(cells);
-  });
-
-  if (rows.length === 0) return "";
-  const colCount = Math.max(...rows.map((r) => r.length));
-  const normalizeRow = (r: string[]) => {
-    const padded = [...r];
-    while (padded.length < colCount) padded.push("");
-    return `| ${padded.join(" | ")} |`;
-  };
-
-  const header = normalizeRow(rows[0]);
-  const separator = `| ${Array.from({ length: colCount }, () => "---").join(" | ")} |`;
-  const body = rows.slice(1).map(normalizeRow);
-  return [header, separator, ...body].join("\n");
-}
-
-function serializeListItem(
-  item: PMNode,
-  marker: string,
-  indent: string,
-): string {
-  const lines: string[] = [];
-  const childIndent = `${indent}  `;
-  let first = true;
-
-  item.forEach((child) => {
-    if (child.type.name === "paragraph") {
-      const text = serializeInline(child);
-      if (first) {
-        lines.push(`${indent}${marker}${text}`);
-        first = false;
-      } else {
-        lines.push(`${childIndent}${text}`);
-      }
-    } else if (
-      child.type.name === "bulletList" ||
-      child.type.name === "orderedList" ||
-      child.type.name === "taskList"
-    ) {
-      if (first) {
-        lines.push(`${indent}${marker.trimEnd()}`);
-        first = false;
-      }
-      lines.push(serializeBlock(child, childIndent));
-    } else {
-      const block = serializeBlock(child, "");
-      const prefixed = block
-        .split("\n")
-        .map((line, idx) =>
-          first && idx === 0 ? `${indent}${marker}${line}` : `${childIndent}${line}`,
-        )
-        .join("\n");
-      lines.push(prefixed);
-      first = false;
-    }
-  });
-
-  if (first) {
-    lines.push(`${indent}${marker}`.trimEnd());
+  const html = pieces
+    .map((piece) => `<div data-type="block">${renderer.parser(piece.tokens)}</div>`)
+    .join("");
+  const page = new DOMParser().parseFromString(
+    sanitizeMarkdownHtml(convertTaskListsForTiptap(html)),
+    "text/html",
+  );
+  for (const element of page.querySelectorAll("[data-carried]")) {
+    const attributes = carried[Number(element.getAttribute("data-carried"))] ?? {};
+    element.removeAttribute("data-carried");
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
   }
 
-  return lines.join("\n");
-}
-
-function serializeBlock(node: PMNode, indent: string): string {
-  switch (node.type.name) {
-    case "heading": {
-      const level = Math.min(6, Math.max(1, Number(node.attrs.level ?? 1)));
-      return `${"#".repeat(level)} ${serializeInline(node)}`;
-    }
-    case "paragraph":
-      return serializeInline(node);
-    case "blockquote": {
-      const inner = serializeChildren(node);
-      return inner
-        .split("\n")
-        .map((line) => (line.length > 0 ? `> ${line}` : ">"))
-        .join("\n");
-    }
-    case "bulletList": {
-      const items: string[] = [];
-      node.forEach((item) => {
-        items.push(serializeListItem(item, "- ", indent));
-      });
-      return items.join("\n");
-    }
-    case "orderedList": {
-      const start = Number(node.attrs.start ?? 1);
-      const items: string[] = [];
-      let index = 0;
-      node.forEach((item) => {
-        items.push(serializeListItem(item, `${start + index}. `, indent));
-        index += 1;
-      });
-      return items.join("\n");
-    }
-    case "taskList": {
-      const items: string[] = [];
-      node.forEach((item) => {
-        const checked = Boolean(item.attrs.checked);
-        const marker = checked ? "- [x] " : "- [ ] ";
-        items.push(serializeListItem(item, marker, indent));
-      });
-      return items.join("\n");
-    }
-    case "codeBlock": {
-      const lang = String(node.attrs.language ?? "").trim();
-      const code = node.textContent.replace(/\r?\n$/, "");
-      const fence = code.includes("```") ? "````" : "```";
-      return `${fence}${lang}\n${code}\n${fence}`;
-    }
-    case "table":
-      return serializeTable(node);
-    case "horizontalRule":
-      return "---";
-    case "image":
-      return serializeImage(node);
-    default:
-      return serializeInline(node);
-  }
-}
-
-function serializeChildren(parent: PMNode): string {
-  const blocks: string[] = [];
-  parent.forEach((child) => {
-    blocks.push(serializeBlock(child, ""));
+  const parser = PMDOMParser.fromSchema(schema);
+  const containers = Array.from(page.body.children);
+  const blocks = pieces.map(({ raw }, i) => {
+    const source = raw.replace(/\s*\n\s*$/, "");
+    const nodes: PMNode[] = [];
+    parser.parse(containers[i]).forEach((node) => nodes.push(node));
+    return { source, gapAfter: raw.slice(source.length), nodes };
   });
-  return blocks.join("\n\n");
+  return { leadingGap, blocks, links: lexer.tokens.links };
 }
 
-export function proseMirrorDocToMarkdown(doc: PMNode): string {
-  if (
-    doc.childCount === 1 &&
-    doc.firstChild?.type.name === "paragraph" &&
-    doc.firstChild.childCount === 0
-  ) {
-    return "";
-  }
-  return serializeChildren(doc);
+/** Which kinds of block the Markdown is made of, without reading their contents. */
+export function markdownBlockTypes(markdown: string): string[] {
+  return new Lexer({ gfm: true })
+    .blockTokens(markdown, [])
+    .map((token) => token.type)
+    .filter((type) => type !== "space");
 }
 
 function normalizePosixSegments(baseDir: string, relativePath: string): string {

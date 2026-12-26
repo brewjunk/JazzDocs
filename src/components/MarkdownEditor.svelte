@@ -14,17 +14,14 @@
     createMarkdownExtensions,
     searchHighlightPluginKey,
   } from "../lib/markdownExtensions";
-  import {
-    markdownToHtml,
-    proseMirrorDocToMarkdown,
-    resolveMarkdownImageUrl,
-  } from "../lib/markdownGfm";
+  import { resolveMarkdownImageUrl } from "../lib/markdownGfm";
   import { MarkdownHistory, type EditSource } from "../lib/markdownHistory";
   import {
     findMatches,
     replaceAllMatches,
     replaceMatch,
   } from "../lib/markdownSearch";
+  import { MarkdownSource } from "../lib/markdownSource";
   import FindReplaceBar from "./FindReplaceBar.svelte";
   import RawMarkdownPane from "./RawMarkdownPane.svelte";
 
@@ -55,6 +52,7 @@
   let inlineContainer = $state<HTMLDivElement | null>(null);
   let findBarRef = $state<FindReplaceBar | null>(null);
   let editor: Editor | null = null;
+  let source = $state.raw<MarkdownSource | null>(null);
   let lastSyncedMarkdown = "";
   let lastDocumentId = "";
   let lastDocumentPath: string | null = null;
@@ -122,7 +120,8 @@
     try {
       const prevFrom = editor.state.selection.from;
       const prevTo = editor.state.selection.to;
-      editor.commands.setContent(markdownToHtml(md), { emitUpdate: false });
+      source = new MarkdownSource(md, editor.schema);
+      editor.commands.setContent(source.doc, { emitUpdate: false });
       if (preserveSelection) {
         const maxPos = editor.state.doc.content.size;
         const nextFrom = Math.max(0, Math.min(prevFrom, maxPos));
@@ -229,7 +228,6 @@
         onUndo: undo,
         onRedo: redo,
       }),
-      content: markdownToHtml(content),
       editorProps: {
         attributes: {
           role: "textbox",
@@ -239,13 +237,14 @@
         },
       },
       onUpdate({ editor: activeEditor }) {
-        if (isApplyingExternal) return;
-        const nextMd = proseMirrorDocToMarkdown(activeEditor.state.doc);
+        if (isApplyingExternal || !source) return;
+        const nextMd = source.toMarkdown(activeEditor.state.doc);
         if (nextMd !== lastSyncedMarkdown) {
           applyContentFromSource(nextMd, "inline");
         }
       },
     });
+    syncToInlineEditor(content, false);
   });
 
   onDestroy(() => {
@@ -279,7 +278,9 @@
   $effect(() => {
     const query = findBarMode === "closed" ? "" : searchQuery;
     const cs = caseSensitive;
-    const idx = clampedMatchIndex;
+    // Matches in frontmatter count, but the inline editor has nothing to highlight for them.
+    const idx =
+      clampedMatchIndex - findMatches(source?.frontmatter ?? "", query, cs).length;
     if (!editor) return;
     const prev = searchHighlightPluginKey.getState(editor.state);
     if (
