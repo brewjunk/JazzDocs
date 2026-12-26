@@ -240,6 +240,18 @@
   border-radius: 0.375rem;
 }
 
+/* Source of content that is kept but has nothing to show, such as comments */
+.jazz-opaque-source {
+  font-family: "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
+  font-size: 0.8em;
+  color: #71717a;
+  white-space: pre-wrap;
+}
+
+.dark .jazz-opaque-source {
+  color: #a1a1aa;
+}
+
 /* Search highlight decorations */
 .jazz-search-match {
   background-color: rgba(250, 204, 21, 0.35);

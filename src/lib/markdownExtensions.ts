@@ -1,4 +1,5 @@
 import { Extension, mergeAttributes, type Extensions } from "@tiptap/core";
+import Code from "@tiptap/extension-code";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
@@ -12,6 +13,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { common, createLowlight } from "lowlight";
+import { createOpaqueContentExtensions } from "./markdownOpaque";
 import { findMatches } from "./markdownSearch";
 import { isSafeMarkdownLinkUrl } from "./markdownSanitize";
 
@@ -140,12 +142,15 @@ export function createMarkdownExtensions(
 
   return [
     StarterKit.configure({
+      code: false,
       codeBlock: false,
       undoRedo: false,
       link: false,
       trailingNode: false,
     }),
     UnifiedHistoryShortcuts,
+    // Markdown allows code inside links and bold text, so code must not remove them.
+    Code.extend({ excludes: "" }),
     Link.configure({
       openOnClick: false,
       autolink: true,
@@ -170,5 +175,6 @@ export function createMarkdownExtensions(
       allowBase64: true,
     }),
     SearchHighlight,
+    ...createOpaqueContentExtensions({ resolveImageSrc: options.resolveImageSrc }),
   ];
 }

@@ -28,6 +28,7 @@
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@tiptap/core": "^3.35.3",
+    "@tiptap/extension-code": "^3.35.3",
     "@tiptap/extension-code-block-lowlight": "^3.35.3",
     "@tiptap/extension-image": "^3.35.3",
     "@tiptap/extension-link": "^3.35.3",

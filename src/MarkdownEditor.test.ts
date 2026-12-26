@@ -396,3 +396,32 @@ describe("Live Inline GFM Markdown Editor", () => {
     delete (window as unknown as Record<string, unknown>)[xssFlag];
   });
 });
+
+describe("Windows line endings", () => {
+  it("adds no blank lines to the raw split pane and keeps them when saving", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/crlf.md": "# Title\r\n\r\nOne\r\nTwo\r\n" },
+      nextOpenPath: "C:/Docs/crlf.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }));
+    const rawPane = await screen.findByRole("textbox", { name: /Raw Markdown split pane/i });
+
+    const view = EditorView.findFromDOM(rawPane)!;
+    expect(view.state.doc.toString()).toBe("# Title\n\nOne\nTwo\n");
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "Three\n" } });
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(fake.savedFiles["C:/Docs/crlf.md"]).toBe(
+        "# Title\r\n\r\nOne\r\nTwo\r\nThree\r\n",
+      );
+    });
+    expect(view.state.doc.toString()).toBe("# Title\n\nOne\nTwo\nThree\n");
+  });
+});
