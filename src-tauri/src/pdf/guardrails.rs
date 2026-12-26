@@ -11,19 +11,15 @@ pub const MAX_PDF_PAGE_DIMENSION_PT: f32 = 14_400.0;
 /// Minimum valid page dimension in PDF points.
 pub const MIN_PDF_PAGE_DIMENSION_PT: f32 = 1.0;
 
-pub(super) fn validate_pdf_file_size(
-    path: &Path,
-    byte_len: u64,
-    max_bytes: u64,
-) -> Result<(), CoreError> {
+pub(super) fn validate_pdf_file_size(path: &Path, byte_len: u64) -> Result<(), CoreError> {
     if byte_len == 0 {
         return Err(CoreError::Pdf(format!(
             "PDF Document '{}' is empty.",
             path.display()
         )));
     }
-    if byte_len > max_bytes {
-        let max_mb = max_bytes / (1024 * 1024);
+    if byte_len > MAX_PDF_FILE_SIZE_BYTES {
+        let max_mb = MAX_PDF_FILE_SIZE_BYTES / (1024 * 1024);
         return Err(CoreError::Pdf(format!(
             "PDF Document '{}' exceeds the maximum supported size ({max_mb} MB).",
             path.display()
@@ -40,7 +36,7 @@ pub(super) fn validate_pdf_file_on_disk(path: &Path) -> Result<(), CoreError> {
             path.display()
         )));
     }
-    validate_pdf_file_size(path, meta.len(), MAX_PDF_FILE_SIZE_BYTES)
+    validate_pdf_file_size(path, meta.len())
 }
 
 pub(super) fn validate_pdf_page_count(page_count: usize) -> Result<(), CoreError> {
@@ -80,14 +76,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_empty_and_oversized_files() {
+    fn rejects_empty_and_oversized_pdf_documents() {
         let p = Path::new("sample.pdf");
-        assert!(validate_pdf_file_size(p, 0, MAX_PDF_FILE_SIZE_BYTES).is_err());
-        assert!(validate_pdf_file_size(p, 1024, MAX_PDF_FILE_SIZE_BYTES).is_ok());
-        assert!(validate_pdf_file_size(p, MAX_PDF_FILE_SIZE_BYTES, MAX_PDF_FILE_SIZE_BYTES).is_ok());
-        assert!(
-            validate_pdf_file_size(p, MAX_PDF_FILE_SIZE_BYTES + 1, MAX_PDF_FILE_SIZE_BYTES).is_err()
-        );
+        assert!(validate_pdf_file_size(p, 0).is_err());
+        assert!(validate_pdf_file_size(p, 1024).is_ok());
+        assert!(validate_pdf_file_size(p, MAX_PDF_FILE_SIZE_BYTES).is_ok());
+        assert!(validate_pdf_file_size(p, MAX_PDF_FILE_SIZE_BYTES + 1).is_err());
     }
 
     #[test]

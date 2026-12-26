@@ -73,7 +73,6 @@ const ALLOWED_ATTR = [
   "class",
   "colspan",
   "data-checked",
-  "data-raw-src",
   "data-type",
   "disabled",
   "href",
@@ -113,7 +112,11 @@ function getPurifier(): ReturnType<typeof DOMPurify> | null {
         return;
       }
       if (attr === "src") {
-        if (node.tagName !== "IMG" || !isSafeMarkdownImageUrl(data.attrValue)) {
+        if (node.tagName === "IMG" && isSafeMarkdownImageUrl(data.attrValue)) {
+          // Allow validated Windows drive paths (C:\...) and Tauri asset: URLs
+          // that DOMPurify's default URI regex otherwise treats as unknown schemes.
+          data.forceKeepAttr = true;
+        } else {
           data.keepAttr = false;
           data.forceKeepAttr = false;
         }

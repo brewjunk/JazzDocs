@@ -7,7 +7,9 @@ use super::content::{
     apply_image_placements_to_doc, apply_text_edits_to_doc, apply_text_edits_to_entry,
     embed_form_fields_in_pdf, read_form_fields, read_page_text_blocks,
 };
-use super::guardrails::validate_pdf_page_dimensions;
+use super::guardrails::{
+    validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
+};
 use super::pages::{
     apply_page_plan_to_entry, build_pdf_from_page_specs, extract_pages_to_file,
     is_identity_page_specs, read_page_dimensions,
@@ -233,6 +235,7 @@ fn rename_temp_pdf_and_reload<'a, T>(
         return Err(CoreError::Io(err));
     }
 
+    validate_pdf_file_on_disk(&path)?;
     let reloaded = pdfium
         .load_pdf_from_file(&path, password.as_deref())
         .map_err(|e| {
@@ -546,6 +549,7 @@ fn reload_open_pdf_from_disk<'a>(
     drop(entry.page_plan_base_doc);
     drop(entry.external_docs);
 
+    validate_pdf_file_on_disk(&path)?;
     let reloaded = pdfium
         .load_pdf_from_file(&path, password.as_deref())
         .map_err(|e| {
@@ -601,9 +605,7 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                     ))
                                 })?;
                             let page_count = doc.pages().len() as usize;
-                            if page_count == 0 {
-                                return Ok(Vec::new());
-                            }
+                            validate_pdf_page_count(page_count)?;
                             let start = from_page.min(page_count - 1);
                             let end = to_page.min(page_count - 1);
                             let mut rendered = Vec::with_capacity(end.saturating_sub(start) + 1);
@@ -613,8 +615,9 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                                         "Failed to load page {idx} for printing: {e}"
                                     ))
                                 })?;
-                                let page_w = page.width().value.max(1.0);
-                                let page_h = page.height().value.max(1.0);
+                                let page_w = page.width().value;
+                                let page_h = page.height().value;
+                                validate_pdf_page_dimensions(idx, page_w, page_h)?;
                                 let scale = ((max_width as f32) / page_w)
                                     .min((max_height as f32) / page_h);
                                 let target_w = ((page_w * scale).round() as u32)
