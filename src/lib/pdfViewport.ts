@@ -1,8 +1,8 @@
 import type { PdfPageDimension, RenderedPdfPage } from "./ipc";
 
 const POINTS_TO_CSS_PX = 96 / 72;
-const PDF_MIN_ZOOM = 25;
-const PDF_MAX_ZOOM = 400;
+export const PDF_MIN_ZOOM = 25;
+export const PDF_MAX_ZOOM = 400;
 const PAGE_GAP_PX = 16;
 const VIEWPORT_PADDING_Y = 24;
 const VIEWPORT_PADDING_X = 48;

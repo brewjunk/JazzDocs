@@ -1145,4 +1145,49 @@ describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
       expect(fake.sharedDocuments).toHaveLength(1);
     });
   });
+
+  it("shows floating Zoom Slider by default, hides via X, reopens via View menu, and supports PDF Full Screen with hover exit", async () => {
+    window.localStorage.removeItem("jazzdocs.seenPdfAnnotateTip");
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/slide.pdf": {
+          pages: [{ text: "Page 1" }],
+        },
+      },
+      nextOpenPath: "C:/Docs/slide.pdf",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    // Segmented Dark | Light toggle disables the active theme button
+    expect(screen.getByRole("button", { name: "Switch to Light Mode" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Switch to Dark Mode" })).toBeEnabled();
+
+    // Open PDF: first-time tip appears once, floating zoom slider is visible
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("img", { name: /Page 1 of 1/i });
+    expect(screen.getByTestId("pdf-first-time-tip")).toHaveTextContent(/Ctrl\+Shift\+A/i);
+    await user.click(screen.getByRole("button", { name: "Got it" }));
+    expect(screen.queryByTestId("pdf-first-time-tip")).not.toBeInTheDocument();
+
+    // Floating zoom slider can be dismissed and reopened from View menu
+    expect(screen.getByTestId("floating-zoom-slider")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Hide Zoom Slider" }));
+    expect(screen.queryByTestId("floating-zoom-slider")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Zoom Slider" }));
+    expect(screen.getByTestId("floating-zoom-slider")).toBeInTheDocument();
+
+    // Enter Full Screen from View menu, hover top bar, and click Exit Full Screen
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitem", { name: /Full Screen/i }));
+    expect(fake.fullscreenStates).toEqual([true]);
+    expect(screen.queryByTestId("exit-fullscreen-btn")).not.toBeInTheDocument();
+
+    await user.hover(screen.getByTestId("fullscreen-top-hover-zone"));
+    const exitBtn = await screen.findByTestId("exit-fullscreen-btn");
+    await user.click(exitBtn);
+    expect(fake.fullscreenStates).toEqual([true, false]);
+  });
 });

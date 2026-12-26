@@ -1,3 +1,9 @@
+<script module lang="ts">
+  export type FindBarMode = "closed" | "find" | "replace";
+  export const MARKDOWN_MIN_ZOOM = 50;
+  export const MARKDOWN_MAX_ZOOM = 250;
+</script>
+
 <script lang="ts">
   import { Editor } from "@tiptap/core";
   import { TextSelection } from "@tiptap/pm/state";
@@ -22,10 +28,6 @@
   import RawMarkdownPane from "./RawMarkdownPane.svelte";
   import ZoomPill from "./ZoomPill.svelte";
 
-  export type FindBarMode = "closed" | "find" | "replace";
-
-  const MIN_ZOOM = 50;
-  const MAX_ZOOM = 250;
   const ZOOM_PILL_HIDE_MS = 1500;
 
   interface Props {
@@ -37,6 +39,7 @@
     findBarMode: FindBarMode;
     resolveAssetUrl: (path: string) => string;
     onCloseFindBar: () => void;
+    onZoomChange?: (zoom: number) => void;
   }
 
   let {
@@ -48,6 +51,7 @@
     findBarMode,
     resolveAssetUrl,
     onCloseFindBar,
+    onZoomChange,
   }: Props = $props();
 
   let inlineContainer = $state<HTMLDivElement | null>(null);
@@ -89,8 +93,7 @@
   }
 
   function adjustZoom(deltaPercent: number) {
-    zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(zoom + deltaPercent)));
-    showZoomPill();
+    setZoom(zoom + deltaPercent);
   }
 
   export function zoomIn() {
@@ -105,6 +108,15 @@
     zoom = 100;
     showZoomPill();
   }
+
+  export function setZoom(percent: number) {
+    zoom = Math.min(MARKDOWN_MAX_ZOOM, Math.max(MARKDOWN_MIN_ZOOM, Math.round(percent)));
+    showZoomPill();
+  }
+
+  $effect(() => {
+    onZoomChange?.(zoom);
+  });
 
   export function focusFind() {
     findBarRef?.focusFind();

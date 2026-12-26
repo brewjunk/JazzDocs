@@ -15,7 +15,7 @@
 
 <div
   role="presentation"
-  class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
+  class="absolute inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
   onclick={(e) => {
     if (e.target === e.currentTarget) onClose();
   }}
@@ -42,7 +42,7 @@
         Version {version} · Windows · MIT License
       </p>
       <p class="mt-2.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-        Clean, fast PDF viewer &amp; editor alongside Markdown. Built with Tauri, Rust, and Svelte.
+        Clean, fast PDF &amp; Markdown viewer and editor. Built with Tauri, Rust, and Svelte.
       </p>
     </div>
 

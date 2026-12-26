@@ -1,13 +1,19 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import AboutModal from "./components/AboutModal.svelte";
+  import FloatingZoomSlider from "./components/FloatingZoomSlider.svelte";
   import HelpModal from "./components/HelpModal.svelte";
-  import MarkdownEditor, { type FindBarMode } from "./components/MarkdownEditor.svelte";
+  import MarkdownEditor, {
+    MARKDOWN_MAX_ZOOM,
+    MARKDOWN_MIN_ZOOM,
+    type FindBarMode,
+  } from "./components/MarkdownEditor.svelte";
   import PdfViewer from "./components/PdfViewer.svelte";
   import StartView from "./components/StartView.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
   import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
+  import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
   import type {
     ExternalMarkdownChange,
     ExternalPdfChange,
@@ -45,6 +51,7 @@
   interface DocumentViewportHandle {
     zoomIn: () => void;
     zoomOut: () => void;
+    setZoom: (percent: number) => void;
     resetZoom: () => void;
     focusFind: () => void;
   }
@@ -56,6 +63,7 @@
   let { ipc }: Props = $props();
 
   const APP_VERSION = "0.1.0";
+  const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
   let nextTabSeq = 1;
   let theme = $state<Theme>("light");
@@ -72,6 +80,12 @@
   let helpModalOpen = $state(false);
   let aboutModalOpen = $state(false);
   let updateModalOpen = $state(false);
+  let activeZoom = $state(100);
+  let zoomSliderOpen = $state(true);
+  let isFullscreen = $state(false);
+  let fullscreenTopHover = $state(false);
+  let pdfFirstTimeTipOpen = $state(false);
+  let pdfFirstTimeTipTimer: ReturnType<typeof setTimeout> | null = null;
   let pdfEditChoiceByTab = $state<Record<string, "original" | "copy">>({});
   let errorMessage = $state<string | null>(null);
   let shareBlockedPrompt = $state<{
@@ -160,6 +174,13 @@
 
   const canEditPdf = $derived(
     activePdfSession !== null && !activePdfSession.locked,
+  );
+
+  const zoomMin = $derived(
+    activeTab?.kind === "pdf" ? PDF_MIN_ZOOM : MARKDOWN_MIN_ZOOM,
+  );
+  const zoomMax = $derived(
+    activeTab?.kind === "pdf" ? PDF_MAX_ZOOM : MARKDOWN_MAX_ZOOM,
   );
 
   const canUndoRedo = $derived(
@@ -1081,19 +1102,83 @@
   }
 
   function handleZoomIn() {
-    openMenu = null;
     activeViewport?.zoomIn();
   }
 
   function handleZoomOut() {
-    openMenu = null;
     activeViewport?.zoomOut();
+  }
+
+  function handleSetZoom(percent: number) {
+    activeZoom = percent;
+    activeViewport?.setZoom(percent);
   }
 
   function handleResetZoom() {
     openMenu = null;
     activeViewport?.resetZoom();
   }
+
+  function handleToggleZoomSlider() {
+    openMenu = null;
+    zoomSliderOpen = !zoomSliderOpen;
+  }
+
+  async function setFullscreenState(next: boolean) {
+    if (isFullscreen === next) return;
+    const prev = isFullscreen;
+    isFullscreen = next;
+    fullscreenTopHover = false;
+    try {
+      await ipc.setFullscreen(next);
+    } catch (err) {
+      isFullscreen = prev;
+      errorMessage = formatError(err);
+    }
+  }
+
+  function handleToggleFullscreen() {
+    openMenu = null;
+    if (!isFullscreen && !canEditPdf) return;
+    void setFullscreenState(!isFullscreen);
+  }
+
+  function dismissPdfFirstTimeTip() {
+    pdfFirstTimeTipOpen = false;
+    if (pdfFirstTimeTipTimer !== null) {
+      clearTimeout(pdfFirstTimeTipTimer);
+      pdfFirstTimeTipTimer = null;
+    }
+  }
+
+  $effect(() => {
+    if (!canEditPdf && isFullscreen) {
+      void setFullscreenState(false);
+    }
+  });
+
+  $effect(() => {
+    if (!activePdfSession || activePdfSession.locked) {
+      if (pdfFirstTimeTipOpen) {
+        dismissPdfFirstTimeTip();
+      }
+      return;
+    }
+    try {
+      if (window.localStorage.getItem(PDF_TIP_STORAGE_KEY) === "1") return;
+      window.localStorage.setItem(PDF_TIP_STORAGE_KEY, "1");
+    } catch {
+      return;
+    }
+    pdfFirstTimeTipOpen = true;
+    if (pdfFirstTimeTipTimer !== null) {
+      clearTimeout(pdfFirstTimeTipTimer);
+    }
+    pdfFirstTimeTipTimer = setTimeout(() => {
+      pdfFirstTimeTipOpen = false;
+      pdfFirstTimeTipTimer = null;
+    }, 8000);
+  });
 
   function handleOpenFind(mode: Exclude<FindBarMode, "closed">) {
     openMenu = null;
@@ -1145,9 +1230,20 @@
       helpModalOpen = !helpModalOpen;
       return;
     }
+    if (event.key === "F11") {
+      event.preventDefault();
+      if (isFullscreen || canEditPdf) {
+        handleToggleFullscreen();
+      }
+      return;
+    }
     if (event.key === "Escape") {
       if (shareDialog) {
         shareDialog = null;
+        return;
+      }
+      if (pdfFirstTimeTipOpen) {
+        dismissPdfFirstTimeTip();
         return;
       }
       if (helpModalOpen) {
@@ -1164,6 +1260,10 @@
       }
       if (openMenu !== null) {
         openMenu = null;
+        return;
+      }
+      if (isFullscreen) {
+        void setFullscreenState(false);
         return;
       }
       if (findBarMode !== "closed") {
@@ -1451,6 +1551,10 @@
 
     return () => {
       disposed = true;
+      if (pdfFirstTimeTipTimer !== null) {
+        clearTimeout(pdfFirstTimeTipTimer);
+        pdfFirstTimeTipTimer = null;
+      }
       unlistenDrop?.();
       unlistenOpenDocuments?.();
       unlistenExternal?.();
@@ -1462,80 +1566,118 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div
-  class="flex h-screen flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100"
+  class={`relative flex h-screen flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 ${
+    isFullscreen
+      ? "rounded-none border-0"
+      : "overflow-hidden rounded-xl border border-zinc-300/80 dark:border-zinc-700/80"
+  }`}
   onclick={() => {
-    if (openMenu !== null) openMenu = null;
+    if (openMenu !== null) {
+      openMenu = null;
+      if (isFullscreen) {
+        fullscreenTopHover = false;
+      }
+    }
   }}
   role="presentation"
 >
-  <Titlebar
-    {theme}
-    {reopenLastSession}
-    {autoSave}
-    {splitPaneOpen}
-    {bookmarksDrawerOpen}
-    annotationStripOpen={activePdfSession?.annotationStripOpen ?? false}
-    pageManagerOpen={activePdfSession?.pageManagerOpen ?? false}
-    pdfOverlayMode={activePdfSession?.overlayMode ?? false}
-    activeDocumentKind={activeTab?.kind ?? null}
-    canSave={canSaveActive}
-    {canPdfOverlayActions}
-    canViewDocument={canViewActive}
-    {canToggleBookmarks}
-    {canEditPdf}
-    {canUndoRedo}
-    canPrint={canPrintActive}
-    canShare={canShareActive}
-    tabs={titlebarTabs}
-    {activeTabId}
-    {openMenu}
-    onToggleMenu={handleToggleMenu}
-    onNewMarkdown={() => void handleNewMarkdown()}
-    onNewWindow={() => void handleNewWindow()}
-    onOpenDocument={() => void handleOpenDocument()}
-    onSave={() => void handleSave()}
-    onSaveToPdfOverlay={() => void handleSaveToPdfOverlay()}
-    onTogglePdfOverlayMode={() => void handleTogglePdfOverlayMode()}
-    onEmbedPdfOverlay={() => void handleEmbedPdfOverlay()}
-    onSavePdfCopy={() => void handleSavePdfCopy()}
-    onSaveAs={() => void handleSaveAs()}
-    onSaveAsPdf={() => void handleSaveAsPdf()}
-    onPrint={() => void handlePrint()}
-    onShareOutlook={() => void handleShare("outlook")}
-    onShareGmail={() => void handleShare("gmail")}
-    onOpenHelp={() => {
-      openMenu = null;
-      helpModalOpen = true;
-    }}
-    onCheckForUpdates={() => {
-      openMenu = null;
-      updateModalOpen = true;
-    }}
-    onOpenAbout={() => {
-      openMenu = null;
-      aboutModalOpen = true;
-    }}
-    onCloseDocument={handleCloseDocument}
-    onToggleAutoSave={() => void handleToggleAutoSave()}
-    onToggleReopenLastSession={() => void handleToggleReopenLastSession()}
-    onUndo={handleUndo}
-    onRedo={handleRedo}
-    onFind={() => handleOpenFind("find")}
-    onFindReplace={() => handleOpenFind("replace")}
-    onToggleSplitPane={handleToggleSplitPane}
-    onToggleBookmarksDrawer={handleToggleBookmarksDrawer}
-    onToggleAnnotationStrip={handleToggleAnnotationStrip}
-    onTogglePageManager={handleTogglePageManager}
-    onZoomIn={handleZoomIn}
-    onZoomOut={handleZoomOut}
-    onResetZoom={handleResetZoom}
-    onSelectTab={handleSelectTab}
-    onCloseTab={handleCloseTab}
-    onToggleTheme={() => void handleToggleTheme()}
-    onMinimize={() => void ipc.minimizeWindow()}
-    onToggleMaximize={() => void ipc.toggleMaximizeWindow()}
-    onCloseWindow={handleCloseWindow}
-  />
+  {#if isFullscreen}
+    <div
+      data-testid="fullscreen-top-hover-zone"
+      role="presentation"
+      onmouseenter={() => (fullscreenTopHover = true)}
+      class="fixed inset-x-0 top-0 z-40 h-3"
+    ></div>
+  {/if}
+
+  {#if !isFullscreen || fullscreenTopHover || openMenu !== null}
+    <div
+      role="presentation"
+      onmouseleave={() => {
+        if (isFullscreen && openMenu === null) {
+          fullscreenTopHover = false;
+        }
+      }}
+      class={isFullscreen ? "fixed inset-x-0 top-0 z-50 shadow-lg" : "shrink-0"}
+    >
+      <Titlebar
+        {theme}
+        {reopenLastSession}
+        {autoSave}
+        {splitPaneOpen}
+        {bookmarksDrawerOpen}
+        annotationStripOpen={activePdfSession?.annotationStripOpen ?? false}
+        pageManagerOpen={activePdfSession?.pageManagerOpen ?? false}
+        pdfOverlayMode={activePdfSession?.overlayMode ?? false}
+        zoom={activeZoom}
+        {zoomMin}
+        {zoomMax}
+        {zoomSliderOpen}
+        {isFullscreen}
+        activeDocumentKind={activeTab?.kind ?? null}
+        canSave={canSaveActive}
+        {canPdfOverlayActions}
+        canViewDocument={canViewActive}
+        {canToggleBookmarks}
+        {canEditPdf}
+        {canUndoRedo}
+        canPrint={canPrintActive}
+        canShare={canShareActive}
+        tabs={titlebarTabs}
+        {activeTabId}
+        {openMenu}
+        onToggleMenu={handleToggleMenu}
+        onNewMarkdown={() => void handleNewMarkdown()}
+        onNewWindow={() => void handleNewWindow()}
+        onOpenDocument={() => void handleOpenDocument()}
+        onSave={() => void handleSave()}
+        onSaveToPdfOverlay={() => void handleSaveToPdfOverlay()}
+        onTogglePdfOverlayMode={() => void handleTogglePdfOverlayMode()}
+        onEmbedPdfOverlay={() => void handleEmbedPdfOverlay()}
+        onSavePdfCopy={() => void handleSavePdfCopy()}
+        onSaveAs={() => void handleSaveAs()}
+        onSaveAsPdf={() => void handleSaveAsPdf()}
+        onPrint={() => void handlePrint()}
+        onShareOutlook={() => void handleShare("outlook")}
+        onShareGmail={() => void handleShare("gmail")}
+        onOpenHelp={() => {
+          openMenu = null;
+          helpModalOpen = true;
+        }}
+        onCheckForUpdates={() => {
+          openMenu = null;
+          updateModalOpen = true;
+        }}
+        onOpenAbout={() => {
+          openMenu = null;
+          aboutModalOpen = true;
+        }}
+        onCloseDocument={handleCloseDocument}
+        onToggleAutoSave={() => void handleToggleAutoSave()}
+        onToggleReopenLastSession={() => void handleToggleReopenLastSession()}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onFind={() => handleOpenFind("find")}
+        onFindReplace={() => handleOpenFind("replace")}
+        onToggleSplitPane={handleToggleSplitPane}
+        onToggleBookmarksDrawer={handleToggleBookmarksDrawer}
+        onToggleAnnotationStrip={handleToggleAnnotationStrip}
+        onTogglePageManager={handleTogglePageManager}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onSetZoom={handleSetZoom}
+        onResetZoom={handleResetZoom}
+        onToggleZoomSlider={handleToggleZoomSlider}
+        onToggleFullscreen={handleToggleFullscreen}
+        onSelectTab={handleSelectTab}
+        onCloseTab={handleCloseTab}
+        onToggleTheme={() => void handleToggleTheme()}
+        onMinimize={() => void ipc.minimizeWindow()}
+        onToggleMaximize={() => void ipc.toggleMaximizeWindow()}
+        onCloseWindow={handleCloseWindow}
+      />
+    </div>
+  {/if}
 
   {#if errorMessage}
     <div
@@ -1769,6 +1911,7 @@
         {findBarMode}
         resolveAssetUrl={(path) => ipc.resolveAssetUrl(path)}
         onCloseFindBar={() => (findBarMode = "closed")}
+        onZoomChange={(z) => (activeZoom = z)}
       />
     {:else if activePdfTab}
       <PdfViewer
@@ -1784,6 +1927,7 @@
         onError={(msg) => {
           errorMessage = msg;
         }}
+        onZoomChange={(z) => (activeZoom = z)}
       />
     {:else}
       <StartView
@@ -1804,10 +1948,41 @@
     class="pointer-events-none fixed bottom-4 left-4 z-10 h-44 w-44 select-none object-contain grayscale opacity-[0.045] dark:opacity-[0.06]"
   />
 
+  {#if zoomSliderOpen && canViewActive}
+    <FloatingZoomSlider
+      zoom={activeZoom}
+      min={zoomMin}
+      max={zoomMax}
+      onSetZoom={handleSetZoom}
+      onResetZoom={handleResetZoom}
+      onClose={() => (zoomSliderOpen = false)}
+    />
+  {/if}
+
+  {#if pdfFirstTimeTipOpen}
+    <div
+      data-testid="pdf-first-time-tip"
+      role="status"
+      aria-live="polite"
+      class="fixed left-1/2 top-1/2 z-40 flex -translate-x-1/2 -translate-y-1/2 items-center gap-3 rounded-xl border border-zinc-200 bg-white/95 px-5 py-3.5 text-xs text-zinc-800 shadow-xl backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
+    >
+      <span>
+        Press <kbd class="rounded border border-zinc-300 bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100">Ctrl+Shift+A</kbd> to enter PDF annotation &amp; edit mode.
+      </span>
+      <button
+        type="button"
+        onclick={dismissPdfFirstTimeTip}
+        class="rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+      >
+        Got it
+      </button>
+    </div>
+  {/if}
+
   {#if shareDialog}
     <div
       role="presentation"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
       onclick={(e) => {
         if (e.target === e.currentTarget) shareDialog = null;
       }}

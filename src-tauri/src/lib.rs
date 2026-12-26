@@ -486,6 +486,8 @@ fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
         .inner_size(1120.0, 760.0)
         .min_inner_size(640.0, 420.0)
         .decorations(false)
+        .transparent(true)
+        .shadow(true)
         .resizable(true)
         .build()
         .map(|_| ())

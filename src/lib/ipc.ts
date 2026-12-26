@@ -349,5 +349,6 @@ export interface JazzDocsIpc {
   resolveAssetUrl(path: string): string;
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
+  setFullscreen(fullscreen: boolean): Promise<void>;
   closeWindow(): Promise<void>;
 }

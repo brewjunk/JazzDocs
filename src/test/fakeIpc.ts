@@ -161,6 +161,7 @@ export interface FakeIpcController {
   setNextSavePath(path: string | null): void;
   setNextSavePdfPath(path: string | null): void;
   windowActions: Array<"minimize" | "toggleMaximize" | "close">;
+  fullscreenStates: boolean[];
 }
 
 // 1x1 opaque white PNG
@@ -294,6 +295,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const revealedPaths: string[] = [];
   const openedExternalUrls: string[] = [];
   const windowActions: Array<"minimize" | "toggleMaximize" | "close"> = [];
+  const fullscreenStates: boolean[] = [];
 
   let nextPdfId = 1;
   const openPdfMap = new Map<
@@ -397,6 +399,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     lastSavePdfDefaultName: null,
     newWindowCalls: 0,
     windowActions,
+    fullscreenStates,
     triggerFileDrop(paths: string[]) {
       for (const h of dropHandlers) h(paths);
     },
@@ -1102,6 +1105,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async toggleMaximizeWindow(): Promise<void> {
       windowActions.push("toggleMaximize");
+    },
+    async setFullscreen(fullscreen: boolean): Promise<void> {
+      fullscreenStates.push(fullscreen);
     },
     async closeWindow(): Promise<void> {
       windowActions.push("close");

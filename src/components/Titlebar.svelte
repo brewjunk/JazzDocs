@@ -22,6 +22,11 @@
     annotationStripOpen: boolean;
     pageManagerOpen: boolean;
     pdfOverlayMode: boolean;
+    zoom: number;
+    zoomMin: number;
+    zoomMax: number;
+    zoomSliderOpen: boolean;
+    isFullscreen: boolean;
     activeDocumentKind: DocumentKind | null;
     canSave: boolean;
     canPdfOverlayActions: boolean;
@@ -64,7 +69,10 @@
     onTogglePageManager: () => void;
     onZoomIn: () => void;
     onZoomOut: () => void;
+    onSetZoom: (zoom: number) => void;
     onResetZoom: () => void;
+    onToggleZoomSlider: () => void;
+    onToggleFullscreen: () => void;
     onSelectTab: (id: string) => void;
     onCloseTab: (id: string) => void;
     onToggleTheme: () => void;
@@ -82,6 +90,11 @@
     annotationStripOpen,
     pageManagerOpen,
     pdfOverlayMode,
+    zoom,
+    zoomMin,
+    zoomMax,
+    zoomSliderOpen,
+    isFullscreen,
     activeDocumentKind,
     canSave,
     canPdfOverlayActions,
@@ -124,7 +137,10 @@
     onTogglePageManager,
     onZoomIn,
     onZoomOut,
+    onSetZoom,
     onResetZoom,
+    onToggleZoomSlider,
+    onToggleFullscreen,
     onSelectTab,
     onCloseTab,
     onToggleTheme,
@@ -156,6 +172,15 @@
     }
   }
 </script>
+
+{#snippet menuTooltip(text: string)}
+  <div
+    role="tooltip"
+    class="pointer-events-none invisible absolute left-full top-1/2 z-50 ml-2 w-56 -translate-y-1/2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[11px] leading-snug text-zinc-600 opacity-0 shadow-lg transition-opacity group-hover/tip:visible group-hover/tip:opacity-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+  >
+    {text}
+  </div>
+{/snippet}
 
 <header
   data-tauri-drag-region
@@ -245,37 +270,51 @@
             <span class="text-zinc-400">Ctrl+S</span>
           </button>
           {#if activeDocumentKind === "pdf"}
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!canPdfOverlayActions}
-              onclick={onSaveToPdfOverlay}
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>Save to PDF Overlay</span>
-            </button>
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={pdfOverlayMode}
-              disabled={!canPdfOverlayActions}
-              onclick={onTogglePdfOverlayMode}
-              class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>Overlay Mode</span>
-              <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
-                {pdfOverlayMode ? "✓" : ""}
-              </span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!canPdfOverlayActions}
-              onclick={onEmbedPdfOverlay}
-              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span>Embed into PDF</span>
-            </button>
+            <div class="group/tip relative">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canPdfOverlayActions}
+                onclick={onSaveToPdfOverlay}
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <span>Save to PDF Overlay</span>
+                <span aria-hidden="true" class="text-[10px] text-zinc-400">?</span>
+              </button>
+              {@render menuTooltip("Saves your edits in a separate local layer without modifying the original PDF Document.")}
+            </div>
+            <div class="group/tip relative">
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={pdfOverlayMode}
+                disabled={!canPdfOverlayActions}
+                onclick={onTogglePdfOverlayMode}
+                class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <span>Overlay Mode</span>
+                <span class="flex items-center gap-1.5">
+                  <span aria-hidden="true" class="text-[10px] text-zinc-400">?</span>
+                  <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+                    {pdfOverlayMode ? "✓" : ""}
+                  </span>
+                </span>
+              </button>
+              {@render menuTooltip("When enabled, Ctrl+S saves to the PDF Overlay instead of writing directly into the PDF Document.")}
+            </div>
+            <div class="group/tip relative">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canPdfOverlayActions}
+                onclick={onEmbedPdfOverlay}
+                class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <span>Embed into PDF</span>
+                <span aria-hidden="true" class="text-[10px] text-zinc-400">?</span>
+              </button>
+              {@render menuTooltip("Writes all annotations, bookmarks, and edits permanently into the PDF Document.")}
+            </div>
             <button
               type="button"
               role="menuitem"
@@ -481,35 +520,85 @@
             </span>
           </button>
           <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <div class="px-3 py-2" onclick={(e) => e.stopPropagation()} role="presentation">
+            <div class="mb-1.5 flex items-center justify-between text-xs">
+              <span class="font-medium text-zinc-700 dark:text-zinc-200">Zoom</span>
+              <div class="flex items-center gap-2">
+                <span class="tabular-nums text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {zoom}%
+                </span>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canViewDocument}
+                  onclick={onResetZoom}
+                  title="Reset Zoom (Ctrl+0)"
+                  class="rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="Zoom Out"
+                title="Zoom Out (Ctrl+-)"
+                disabled={!canViewDocument}
+                onclick={onZoomOut}
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                &#x2212;
+              </button>
+              <input
+                type="range"
+                aria-label="Zoom level"
+                min={zoomMin}
+                max={zoomMax}
+                step={5}
+                value={zoom}
+                disabled={!canViewDocument}
+                oninput={(e) => onSetZoom(Number((e.currentTarget as HTMLInputElement).value))}
+                class="h-1.5 min-w-0 flex-1 cursor-pointer accent-zinc-800 disabled:cursor-default disabled:opacity-40 dark:accent-zinc-200"
+              />
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="Zoom In"
+                title="Zoom In (Ctrl++)"
+                disabled={!canViewDocument}
+                onclick={onZoomIn}
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                +
+              </button>
+            </div>
+          </div>
+          <div class="group/tip relative">
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={zoomSliderOpen}
+              onclick={onToggleZoomSlider}
+              class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <span>Zoom Slider</span>
+              <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+                {zoomSliderOpen ? "✓" : ""}
+              </span>
+            </button>
+            {@render menuTooltip("Show or hide the floating zoom slider in the bottom-right corner of the document.")}
+          </div>
           <button
             type="button"
             role="menuitem"
-            disabled={!canViewDocument}
-            onclick={onZoomIn}
+            disabled={!canEditPdf && !isFullscreen}
+            onclick={onToggleFullscreen}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
-            <span>Zoom In</span>
-            <span class="text-zinc-400">Ctrl++</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!canViewDocument}
-            onclick={onZoomOut}
-            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <span>Zoom Out</span>
-            <span class="text-zinc-400">Ctrl+-</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!canViewDocument}
-            onclick={onResetZoom}
-            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <span>Reset Zoom</span>
-            <span class="text-zinc-400">Ctrl+0</span>
+            <span>{isFullscreen ? "Exit Full Screen" : "Full Screen"}</span>
+            <span class="text-zinc-400">F11</span>
           </button>
           <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
           <button
@@ -701,15 +790,55 @@
       </span>
     </button>
     <div class="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
-    <button
-      type="button"
-      onclick={onToggleTheme}
-      aria-label={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
-      title={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
-      class="rounded px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+    {#if isFullscreen}
+      <button
+        type="button"
+        data-testid="exit-fullscreen-btn"
+        onclick={onToggleFullscreen}
+        class="mr-1 rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+      >
+        Exit Full Screen
+      </button>
+    {/if}
+    <div
+      role="group"
+      aria-label="Theme"
+      class="inline-flex items-center overflow-hidden rounded-md border border-zinc-200 bg-zinc-100/80 p-0.5 text-[11px] font-medium dark:border-zinc-700 dark:bg-zinc-800/80"
     >
-      {theme === "light" ? "Dark" : "Light"}
-    </button>
+      <button
+        type="button"
+        aria-label="Switch to Dark Mode"
+        aria-pressed={theme === "dark"}
+        disabled={theme === "dark"}
+        onclick={() => {
+          if (theme !== "dark") onToggleTheme();
+        }}
+        class={`rounded px-1.5 py-0.5 transition-colors ${
+          theme === "dark"
+            ? "cursor-default bg-zinc-700/80 text-zinc-400"
+            : "text-zinc-700 hover:bg-zinc-200/80 hover:text-zinc-950"
+        }`}
+      >
+        Dark
+      </button>
+      <span class="px-0.5 text-[10px] text-zinc-300 dark:text-zinc-600" aria-hidden="true">|</span>
+      <button
+        type="button"
+        aria-label="Switch to Light Mode"
+        aria-pressed={theme === "light"}
+        disabled={theme === "light"}
+        onclick={() => {
+          if (theme !== "light") onToggleTheme();
+        }}
+        class={`rounded px-1.5 py-0.5 transition-colors ${
+          theme === "light"
+            ? "cursor-default bg-zinc-200/90 text-zinc-400"
+            : "text-zinc-200 hover:bg-zinc-700/80 hover:text-white"
+        }`}
+      >
+        Light
+      </button>
+    </div>
     <button
       type="button"
       onclick={onMinimize}

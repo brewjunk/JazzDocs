@@ -305,6 +305,9 @@ export function createTauriIpc(): JazzDocsIpc {
     async toggleMaximizeWindow() {
       await getCurrentWindow().toggleMaximize();
     },
+    async setFullscreen(fullscreen: boolean) {
+      await getCurrentWindow().setFullscreen(fullscreen);
+    },
     async closeWindow() {
       await getCurrentWindow().close();
     },

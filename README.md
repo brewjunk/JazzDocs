@@ -1,7 +1,7 @@
 # JazzDocs 
 Clean and simple
 
-A minimalist Windows desktop app for viewing, annotating, and editing PDFs alongside writing Markdown. Built with Tauri, Rust, and Svelte.
+A minimalist Windows desktop PDF & Markdown viewer and editor. Built with Tauri, Rust, and Svelte.
 
 ## Download
 

@@ -90,6 +90,7 @@
     onCloseFindBar: () => void;
     onCloseBookmarksDrawer: () => void;
     onError: (message: string) => void;
+    onZoomChange?: (zoom: number) => void;
   }
 
   let {
@@ -102,6 +103,7 @@
     onCloseFindBar,
     onCloseBookmarksDrawer,
     onError,
+    onZoomChange,
   }: Props = $props();
 
   const docId = $derived(session.docId);
@@ -417,6 +419,15 @@
     const fitZoom = computeFitWidthZoom(pages, width);
     applyZoom(fitZoom);
   }
+
+  export function setZoom(percent: number) {
+    if (locked) return;
+    applyZoom(percent);
+  }
+
+  $effect(() => {
+    onZoomChange?.(zoom);
+  });
 
   export function focusFind() {
     findBarRef?.focusFind();
