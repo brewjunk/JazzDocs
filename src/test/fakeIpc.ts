@@ -24,6 +24,7 @@ import type {
   RecentDocument,
   RecoverySnapshot,
   RenderedPdfPage,
+  SaveMarkdownResult,
   SessionState,
   ShareDocumentRequest,
   ShareDocumentResponse,
@@ -650,13 +651,25 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         content: files[path],
       };
     },
-    async saveMarkdownDocument(path: string, content: string): Promise<MarkdownDocument> {
+    async saveMarkdownDocument(
+      path: string,
+      content: string,
+      expectedContent?: string | null,
+    ): Promise<SaveMarkdownResult> {
+      const current = files[path];
+      if (
+        expectedContent != null &&
+        current !== undefined &&
+        current !== expectedContent &&
+        current !== content
+      ) {
+        return { status: "conflict", path, content: current };
+      }
       files[path] = content;
       recordRecent(path, "markdown");
       return {
-        path,
-        title: titleFromPath(path),
-        content,
+        status: "saved",
+        document: { path, title: titleFromPath(path), content },
       };
     },
     async unwatchMarkdownDocument(path: string): Promise<void> {

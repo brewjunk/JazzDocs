@@ -1,9 +1,17 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
+
+/// Characters of the target's name used in a temporary name. Windows allows 255 per name,
+/// and the rest of the temporary name has to fit as well.
+const MAX_TEMP_STEM_CHARS: usize = 100;
+
+/// Waits between attempts to replace a file that a virus scanner or sync client holds open.
+const REPLACE_RETRY_DELAYS_MS: [u64; 5] = [10, 20, 40, 80, 160];
 
 /// Normalizes a path string for cross-source equality/deduplication.
 /// On Windows, normalizes `/` to `\` and ASCII-lowercases.
@@ -32,21 +40,66 @@ pub fn temp_sibling_path(target: &Path, label: &str) -> PathBuf {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(label);
+    let file_name: String = file_name.chars().take(MAX_TEMP_STEM_CHARS).collect();
     parent_dir.join(format!(".{file_name}.{label}-{nanos}-{seq}.tmp"))
 }
 
 /// Atomically writes `bytes` to `target` via a sibling temporary file and rename.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_file(target, bytes, false)
+}
+
+/// Like [`write_atomic`], and also makes sure the bytes are on disk before they replace the
+/// previous version, so that a power cut cannot leave an empty **Document** behind.
+pub fn write_document_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_file(target, bytes, true)
+}
+
+fn replace_file(target: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
+    // Renaming could replace a read-only file, which writing to it never did.
+    if fs::metadata(target).is_ok_and(|metadata| metadata.permissions().readonly()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is read-only", target.display()),
+        ));
+    }
     let tmp_path = temp_sibling_path(target, "jazzdocs");
-    fs::write(&tmp_path, bytes)?;
-    if let Err(err) = fs::rename(&tmp_path, target) {
+    let result = write_new_file(&tmp_path, bytes, sync)
+        .and_then(|()| rename_with_retry(&tmp_path, target));
+    if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
-        return Err(err);
+    }
+    result
+}
+
+fn write_new_file(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    if sync {
+        file.sync_all()?;
     }
     Ok(())
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    for delay in REPLACE_RETRY_DELAYS_MS {
+        match fs::rename(from, to) {
+            Err(err) if is_transient_lock(&err) => {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
+}
+
+/// Access denied, sharing violation and lock violation: what Windows reports while another
+/// process has the file open.
+fn is_transient_lock(err: &io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33))
 }

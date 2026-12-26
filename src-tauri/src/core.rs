@@ -3,6 +3,7 @@ use crate::fs_util;
 use crate::ipc_validation::{
     self, DOCUMENT_EXTENSIONS, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS,
 };
+use crate::launch::InstanceWindowAdapter;
 use crate::markdown_pdf;
 use crate::pdf::PdfStore;
 use crate::recovery;
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 
 pub use crate::overlay::{ExternalPdfChange, PdfOverlayData, PdfOverlaySnapshot};
@@ -108,6 +109,19 @@ pub enum CreateFromTemplateResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum SaveMarkdownResult {
+    Saved {
+        document: MarkdownDocument,
+    },
+    /// The **Document** on disk is not the version the author was editing. Nothing was written.
+    Conflict {
+        path: String,
+        content: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalMarkdownChange {
     pub path: String,
     pub content: String,
@@ -166,6 +180,9 @@ pub struct AppCore {
     app_data_dir: PathBuf,
     desktop_adapter: Arc<dyn DesktopAdapter>,
     watched_markdown: Mutex<HashMap<String, WatchedMarkdown>>,
+    /// Held while the text of a Markdown **Document** and its watched baseline are out of
+    /// step, so that polling never mistakes a save in progress for an external change.
+    markdown_io: Mutex<()>,
     pdf_store: PdfStore,
 }
 
@@ -184,6 +201,7 @@ impl AppCore {
             app_data_dir,
             desktop_adapter,
             watched_markdown: Mutex::new(HashMap::new()),
+            markdown_io: Mutex::new(()),
             pdf_store,
         })
     }
@@ -381,9 +399,13 @@ impl AppCore {
 
     pub fn open_markdown_document(&self, path: &Path) -> Result<MarkdownDocument, CoreError> {
         let path = ipc_validation::validate_existing_file_path(path, MARKDOWN_EXTENSIONS)?;
-        let content = fs::read_to_string(&path)?;
+        let content = {
+            let _io = self.lock_markdown_io();
+            let content = fs::read_to_string(&path)?;
+            self.watch_markdown(&path, &content);
+            content
+        };
         self.record_recent_document(&path, DocumentKind::Markdown)?;
-        self.track_watched_markdown(&path, &content, true);
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
             title: document_title(&path),
@@ -502,14 +524,9 @@ impl AppCore {
         let validated_source = validate_optional_markdown_source(source_path)?;
         let output_path =
             ipc_validation::validate_writable_file_path(output_path, PDF_EXTENSIONS)?;
-        if let Some(parent) = output_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
         let pdf_bytes =
             markdown_pdf::render_markdown_to_pdf_bytes(content, validated_source.as_deref())?;
-        fs::write(&output_path, pdf_bytes)?;
+        fs_util::write_document_atomic(&output_path, &pdf_bytes)?;
         Ok(())
     }
 
@@ -539,41 +556,99 @@ impl AppCore {
         content: &str,
     ) -> Result<MarkdownDocument, CoreError> {
         let path = ipc_validation::validate_writable_file_path(path, MARKDOWN_EXTENSIONS)?;
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
+        let _io = self.lock_markdown_io();
+        self.write_markdown(&path, content)
+    }
+
+    /// Saves for the window `label` and tells the other windows about the new text.
+    ///
+    /// `expected_content` is the text on disk that the author's changes are based on. If the
+    /// **Document** holds something else by now, nothing is written.
+    pub fn save_markdown_document_in_window(
+        &self,
+        windows: &dyn InstanceWindowAdapter,
+        label: &str,
+        path: &Path,
+        content: &str,
+        expected_content: Option<&str>,
+    ) -> Result<SaveMarkdownResult, CoreError> {
+        let path = ipc_validation::validate_writable_file_path(path, MARKDOWN_EXTENSIONS)?;
+        let document = {
+            let _io = self.lock_markdown_io();
+            if let Some(expected) = expected_content {
+                match fs::read_to_string(&path) {
+                    Ok(current) if current != expected && current != content => {
+                        return Ok(SaveMarkdownResult::Conflict {
+                            path: path.to_string_lossy().to_string(),
+                            content: current,
+                        });
+                    }
+                    Ok(_) => {}
+                    // A deleted **Document** is written again: there is nothing newer to lose.
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            self.write_markdown(&path, content)?
+        };
+
+        let change = ExternalMarkdownChange {
+            path: path.to_string_lossy().to_string(),
+            content: content.to_string(),
+        };
+        for window in windows.list_windows() {
+            if window.label != label {
+                windows.emit_markdown_change(&window.label, &change);
             }
         }
-        // Update watched baseline before writing so background polling never
-        // observes JazzDocs's own save as an external modification.
-        let prev_entry = self.track_watched_markdown(&path, content, false);
-        if let Err(err) = fs::write(&path, content) {
-            self.restore_watched_markdown(&path, prev_entry);
+        Ok(SaveMarkdownResult::Saved { document })
+    }
+
+    fn lock_markdown_io(&self) -> MutexGuard<'_, ()> {
+        self.markdown_io
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes a Markdown **Document**. The caller holds the `markdown_io` lock.
+    fn write_markdown(&self, path: &Path, content: &str) -> Result<MarkdownDocument, CoreError> {
+        let prev_entry = self.track_saved_markdown(path, content);
+        if let Err(err) = fs_util::write_document_atomic(path, content.as_bytes()) {
+            self.restore_watched_markdown(path, prev_entry);
             return Err(err.into());
         }
-        self.record_recent_document(&path, DocumentKind::Markdown)?;
+        self.record_recent_document(path, DocumentKind::Markdown)?;
         Ok(MarkdownDocument {
             path: Some(path.to_string_lossy().to_string()),
-            title: document_title(&path),
+            title: document_title(path),
             content: content.to_string(),
         })
     }
 
-    fn track_watched_markdown(
-        &self,
-        path: &Path,
-        content: &str,
-        increment_ref: bool,
-    ) -> Option<WatchedMarkdown> {
+    /// Starts watching for a window that opened `path`. If another window watches it already,
+    /// the baseline stays, so that window still hears about a change this one has just read.
+    fn watch_markdown(&self, path: &Path, content: &str) {
+        let path_str = path.to_string_lossy().to_string();
+        if let Ok(mut watched) = self.watched_markdown.lock() {
+            watched
+                .entry(normalize_path_key(&path_str))
+                .and_modify(|entry| entry.ref_count += 1)
+                .or_insert_with(|| WatchedMarkdown {
+                    path: path.to_path_buf(),
+                    path_str,
+                    last_known_content: content.to_string(),
+                    ref_count: 1,
+                });
+        }
+    }
+
+    fn track_saved_markdown(&self, path: &Path, content: &str) -> Option<WatchedMarkdown> {
         let path_str = path.to_string_lossy().to_string();
         let key = normalize_path_key(&path_str);
         if let Ok(mut watched) = self.watched_markdown.lock() {
             let previous = watched.get(&key).cloned();
             if let Some(entry) = watched.get_mut(&key) {
                 entry.last_known_content = content.to_string();
-                if increment_ref {
-                    entry.ref_count += 1;
-                }
             } else {
                 watched.insert(
                     key,
@@ -618,37 +693,29 @@ impl AppCore {
     }
 
     pub fn poll_external_changes(&self) -> Vec<ExternalMarkdownChange> {
-        let snapshot: Vec<(String, PathBuf, String)> = match self.watched_markdown.lock() {
-            Ok(watched) => watched
-                .iter()
-                .map(|(k, v)| (k.clone(), v.path.clone(), v.last_known_content.clone()))
-                .collect(),
+        let keys: Vec<String> = match self.watched_markdown.lock() {
+            Ok(watched) => watched.keys().cloned().collect(),
             Err(_) => return Vec::new(),
         };
+        keys.iter()
+            .filter_map(|key| self.poll_markdown(key))
+            .collect()
+    }
 
-        let mut changes = Vec::new();
-        for (key, path, prev_content) in snapshot {
-            let Ok(disk_content) = fs::read_to_string(&path) else {
-                continue;
-            };
-            if disk_content == prev_content {
-                continue;
-            }
-            if let Ok(mut watched) = self.watched_markdown.lock() {
-                if let Some(entry) = watched.get_mut(&key) {
-                    if entry.last_known_content == prev_content
-                        && entry.last_known_content != disk_content
-                    {
-                        entry.last_known_content = disk_content.clone();
-                        changes.push(ExternalMarkdownChange {
-                            path: entry.path_str.clone(),
-                            content: disk_content,
-                        });
-                    }
-                }
-            }
+    fn poll_markdown(&self, key: &str) -> Option<ExternalMarkdownChange> {
+        let _io = self.lock_markdown_io();
+        let path = self.watched_markdown.lock().ok()?.get(key)?.path.clone();
+        let content = fs::read_to_string(&path).ok()?;
+        let mut watched = self.watched_markdown.lock().ok()?;
+        let entry = watched.get_mut(key)?;
+        if entry.last_known_content == content {
+            return None;
         }
-        changes
+        entry.last_known_content = content.clone();
+        Some(ExternalMarkdownChange {
+            path: entry.path_str.clone(),
+            content,
+        })
     }
 }
 

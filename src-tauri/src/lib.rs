@@ -12,9 +12,9 @@ pub mod templates;
 
 use core::{
     AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownTemplateCatalog,
-    OpenPdfResponse, PdfDocumentInfo, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
+    ExternalMarkdownChange, OpenPdfResponse, PdfDocumentInfo, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
     PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument,
-    RecoverySnapshot, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
+    RecoverySnapshot, SaveMarkdownResult, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
 use launch::{InstanceWindowAdapter, LaunchRouter, WindowInfo};
 use std::path::{Path, PathBuf};
@@ -122,12 +122,20 @@ fn open_markdown_document(
 
 #[tauri::command]
 fn save_markdown_document(
+    window: tauri::Window,
     core: State<'_, Arc<AppCore>>,
     path: String,
     content: String,
-) -> Result<MarkdownDocument, String> {
-    core.save_markdown_document(&PathBuf::from(path), &content)
-        .map_err(|e| e.to_string())
+    expected_content: Option<String>,
+) -> Result<SaveMarkdownResult, String> {
+    core.save_markdown_document_in_window(
+        &TauriWindowAdapter(window.app_handle()),
+        window.label(),
+        &PathBuf::from(path),
+        &content,
+        expected_content.as_deref(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -454,6 +462,10 @@ impl InstanceWindowAdapter for TauriWindowAdapter<'_> {
 
     fn emit_open_documents(&self, label: &str, paths: &[String]) {
         let _ = self.0.emit_to(label, "open-documents", paths);
+    }
+
+    fn emit_markdown_change(&self, label: &str, change: &ExternalMarkdownChange) {
+        let _ = self.0.emit_to(label, "markdown-external-change", change);
     }
 }
 
