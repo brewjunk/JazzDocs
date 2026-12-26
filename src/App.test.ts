@@ -785,14 +785,14 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     const originalSave = fake.ipc.saveMarkdownDocument;
     let releaseFirstSave: (() => void) | null = null;
     let saveCalls = 0;
-    fake.ipc.saveMarkdownDocument = async (path, content) => {
+    fake.ipc.saveMarkdownDocument = async (...args) => {
       saveCalls += 1;
       if (saveCalls === 1) {
         await new Promise<void>((resolve) => {
           releaseFirstSave = resolve;
         });
       }
-      return originalSave(path, content);
+      return originalSave(...args);
     };
 
     render(App, { props: { ipc: fake.ipc } });
@@ -912,6 +912,27 @@ describe("Never replacing newer work", () => {
     await user.click(screen.getByRole("button", { name: "Keep mine" }));
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(fake.savedFiles[PATH]).toBe("# Mine"));
+    expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("updates an open Markdown Document that Save a Copy replaces", async () => {
+    const other = "C:/Docs/other.md";
+    const fake = createFakeIpc({
+      files: { [PATH]: "# Original", [other]: "# Other" },
+      nextOpenPath: other,
+    });
+    const { user } = await openDocument(fake);
+    fake.triggerOpenDocuments([PATH]);
+    await findHeading("Original");
+    await editViaSplitPane(user, "# Copied");
+    fake.setNextSavePath(other);
+    await user.click(screen.getByRole("button", { name: /Close shared\.md/i }));
+    const prompt = await screen.findByTestId("unsaved-changes-modal");
+    await user.click(within(prompt).getByRole("button", { name: "Save a Copy" }));
+
+    await findHeading("Copied");
+    expect(screen.getByText("other.md")).toBeInTheDocument();
+    expect(fake.savedFiles).toMatchObject({ [PATH]: "# Original", [other]: "# Copied" });
     expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument();
   });
 

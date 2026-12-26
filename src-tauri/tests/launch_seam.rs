@@ -364,3 +364,68 @@ fn opening_a_changed_markdown_document_in_a_second_window_still_updates_the_firs
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].content, "# Two");
 }
+
+#[test]
+fn replacing_a_markdown_document_from_a_template_notifies_every_other_window() {
+    let data_dir = tempfile::TempDir::new().expect("temp data dir");
+    let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = docs_dir.path().join("shared.md");
+    std::fs::write(&doc_path, "# One").expect("seed");
+    let windows = windows(&["main", "window-2"]);
+    core.open_markdown_document(&doc_path).expect("open in main");
+
+    core.create_markdown_from_template_in_window(
+        &windows,
+        "window-2",
+        "builtin:everyday-notes/meeting-notes.md",
+        &doc_path,
+        Some("Two"),
+        None,
+        true,
+    )
+    .expect("create");
+
+    let changes = windows.take_markdown_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].0, "main");
+    assert_eq!(
+        changes[0].1.content,
+        std::fs::read_to_string(&doc_path).expect("read")
+    );
+    assert!(core.poll_external_changes().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_save_waits_out_a_short_lock_by_another_program() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let data_dir = tempfile::TempDir::new().expect("temp data dir");
+    let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = docs_dir.path().join("scanned.md");
+    std::fs::write(&doc_path, "# One").expect("seed");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&doc_path)
+        .expect("hold exclusively");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(held);
+    });
+
+    let saved = core
+        .save_markdown_document_in_window(
+            &windows(&["main"]),
+            "main",
+            &doc_path,
+            "# Two",
+            Some("# One"),
+        )
+        .expect("save");
+    release.join().expect("release");
+    assert!(matches!(saved, SaveMarkdownResult::Saved { .. }));
+    assert_eq!(std::fs::read_to_string(&doc_path).expect("read"), "# Two");
+}

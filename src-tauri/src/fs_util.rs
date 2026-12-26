@@ -10,8 +10,8 @@ static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 /// and the rest of the temporary name has to fit as well.
 const MAX_TEMP_STEM_CHARS: usize = 100;
 
-/// Waits between attempts to replace a file that a virus scanner or sync client holds open.
-const REPLACE_RETRY_DELAYS_MS: [u64; 5] = [10, 20, 40, 80, 160];
+/// Waits between attempts to use a file that a virus scanner or sync client holds open.
+const LOCK_RETRY_DELAYS_MS: [u64; 5] = [10, 20, 40, 80, 160];
 
 /// Normalizes a path string for cross-source equality/deduplication.
 /// On Windows, normalizes `/` to `\` and ASCII-lowercases.
@@ -70,7 +70,7 @@ fn replace_file(target: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     }
     let tmp_path = temp_sibling_path(target, "jazzdocs");
     let result = write_new_file(&tmp_path, bytes, sync)
-        .and_then(|()| rename_with_retry(&tmp_path, target));
+        .and_then(|()| retry_while_locked(|| fs::rename(&tmp_path, target)));
     if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
     }
@@ -86,16 +86,21 @@ fn write_new_file(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
-    for delay in REPLACE_RETRY_DELAYS_MS {
-        match fs::rename(from, to) {
+/// Reads text, waiting out a short lock by another program.
+pub fn read_to_string(path: &Path) -> io::Result<String> {
+    retry_while_locked(|| fs::read_to_string(path))
+}
+
+fn retry_while_locked<T>(attempt: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    for delay in LOCK_RETRY_DELAYS_MS {
+        match attempt() {
             Err(err) if is_transient_lock(&err) => {
                 std::thread::sleep(Duration::from_millis(delay));
             }
             result => return result,
         }
     }
-    fs::rename(from, to)
+    attempt()
 }
 
 /// Access denied, sharing violation and lock violation: what Windows reports while another

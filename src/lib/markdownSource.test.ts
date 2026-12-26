@@ -379,3 +379,144 @@ describe("Formatting made in the inline editor", () => {
     );
   });
 });
+
+describe("Edits that Markdown makes difficult", () => {
+  /** Inserts a new last paragraph. */
+  const append = (text: string) => (editor: Editor) => {
+    const paragraph = editor.schema.nodes.paragraph.create(null, editor.schema.text(text));
+    editor.view.dispatch(editor.state.tr.insert(editor.state.doc.content.size, paragraph));
+  };
+
+  function reopenedText(markdown: string): string[] {
+    const { editor } = openMarkdown(markdown);
+    const texts: string[] = [];
+    editor.state.doc.forEach((node) => texts.push(`${node.type.name}: ${node.textContent}`));
+    editor.destroy();
+    return texts;
+  }
+
+  it("never leaves a code block open for what follows it", () => {
+    for (const markdown of [
+      "    one two\n\nThen.\n",
+      "    one two\n    three\n\nThen.\n",
+      "- a\n\n      one two\n\nThen.\n",
+    ]) {
+      const saved = editInline(markdown, typeAfter("one", "\n"));
+      expect(saved.match(/```/g)?.length ?? 0, saved).not.toBe(1);
+      expect(reopenedText(saved).at(-1), saved).toBe("paragraph: Then.");
+    }
+  });
+
+  it.each(["```\ncode", "~~~js\ncode\n", "<!-- foo", "<pre>\nfoo"])(
+    "keeps new text out of the unclosed %j at the end",
+    (unclosed) => {
+      const saved = editInline(`Hi\n\n${unclosed}`, append("New"));
+      expect(saved).toContain(unclosed.trimEnd());
+      expect(reopenedText(saved).at(-1), saved).toBe("paragraph: New");
+      // Without anything after it, it stays as the author wrote it.
+      expect(editInline(`Hi\n\n${unclosed}`, typeAfter("Hi", "!"))).toBe(`Hi!\n\n${unclosed}`);
+    },
+  );
+
+  it("starts a new line after frontmatter that ends the Document", () => {
+    expect(
+      editInline("---\ntitle: x\n---", (editor) => {
+        editor.commands.insertContentAt(1, "Hello");
+      }),
+    ).toBe("---\ntitle: x\n---\nHello");
+  });
+
+  it("keeps list items together that do not start with text", () => {
+    const starts = ["```\n   a\n   ```", "- a", "> a", "# a", "<div>a</div>", "***"];
+    for (const start of starts) {
+      const markdown = `1. x\n2. ${start}\n3. y\n`;
+      const saved = editInline(markdown, (editor) => {
+        expect(editor.state.doc.childCount, markdown).toBe(1);
+        editor.commands.setTextSelection(positionAfter(editor, "y"));
+        editor.commands.splitListItem("listItem");
+        editor.commands.insertContent("new");
+      });
+      expect(saved).toBe(`1. x\n2. ${start}\n3. y\n4. new\n`);
+    }
+  });
+
+  it("keeps empty tasks as tasks", () => {
+    const markdown = "- [ ] a\n- [x] b\n";
+    const saved = editInline(markdown, (editor) => {
+      editor.commands.setTextSelection(positionAfter(editor, "a"));
+      editor.commands.splitListItem("taskItem");
+    });
+    expect(saved).toBe("- [ ] a\n- [ ]\n- [x] b\n");
+    const { editor } = openMarkdown(saved);
+    expect(editor.state.doc.childCount).toBe(1);
+    expect(editor.state.doc.child(0).childCount).toBe(3);
+    editor.destroy();
+  });
+
+  it("rewrites nothing else when the edit itself reads back differently", () => {
+    const rest = '- _here_ is [x][r] text\n  wrapped\n- ~~~js {1,3} title="a"\n  code\n  ~~~\n';
+    const link = "\n[r]: http://a.b/c \"T\"\n";
+    const list = `- one\n${rest}${link}`;
+    for (const typed of [" me@foo.com", " www.foo.com", " (https://foo.com)"]) {
+      expect(editInline(list, typeAfter("one", typed))).toBe(`- one${typed}\n${rest}${link}`);
+      expect(editInline("One _two_\nthree\n", typeAfter("three", typed))).toBe(
+        `One _two_\nthree${typed}\n`,
+      );
+    }
+    expect(
+      editInline('A **"quoted"** b _c_\nd\n', (editor) => {
+        const end = positionAfter(editor, '"quoted"');
+        editor.view.dispatch(editor.state.tr.delete(end, end + 1));
+      }),
+    ).toBe('A <strong>"quoted"</strong>b _c_\nd\n');
+    const breaks = editInline("One _two_\nthree\n", (editor) => {
+      editor.commands.setTextSelection(positionAfter(editor, "three"));
+      editor.commands.setHardBreak();
+      editor.commands.setHardBreak();
+      editor.commands.insertContent("four");
+    });
+    expect(breaks).toContain("One _two_\nthree");
+    expect(reopenedText(breaks)).toHaveLength(1);
+  });
+
+  it("keeps the code block's info text when its code changes", () => {
+    expect(editInline('~~~js {1} title="a"\ncode\n~~~\n', typeAfter("code", "\nmore"))).toBe(
+      '~~~js {1} title="a"\ncode\nmore\n~~~\n',
+    );
+  });
+
+  it("does not pull an indented paragraph into a list when what separates them is deleted", () => {
+    const saved = editInline("- a\n\nmid\n\n   foo\n", (editor) => {
+      const from = editor.state.doc.child(0).nodeSize;
+      editor.view.dispatch(editor.state.tr.delete(from, from + editor.state.doc.child(1).nodeSize));
+    });
+    expect(saved).toBe("- a\n\nfoo\n");
+  });
+
+  it("stays fast in a very long list", () => {
+    const item = "* item _with_ [text][r] and\n  a second line\n";
+    const markdown = `${item.repeat(1500)}\n[r]: https://a.b\n`;
+    const { editor, save } = openMarkdown(markdown);
+    const at = Math.floor(editor.state.doc.content.size / 2);
+    let position = -1;
+    editor.state.doc.nodesBetween(at, at + 200, (node, pos) => {
+      if (position < 0 && node.isText) position = pos + 3;
+    });
+    editor.view.dispatch(editor.state.tr.insertText("Ω", position));
+    const start = performance.now();
+    const saved = save();
+    const elapsed = performance.now() - start;
+    editor.destroy();
+    expect(saved.replace("Ω", "")).toBe(markdown);
+    // Far below what copying every item takes, with room for a busy computer.
+    expect(elapsed).toBeLessThan(400);
+  });
+
+  it("shows HTML without the page's own styles, which could cover the window", () => {
+    const { editor } = openMarkdown('<div class="fixed inset-0 z-50">Hi</div>\n');
+    const shown = editor.view.dom.querySelector('[data-type="opaqueBlock"]')!;
+    expect(shown.textContent).toBe("Hi");
+    expect(shown.querySelector("[class]")).toBeNull();
+    editor.destroy();
+  });
+});

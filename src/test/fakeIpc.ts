@@ -654,11 +654,11 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     async saveMarkdownDocument(
       path: string,
       content: string,
-      expectedContent?: string | null,
+      expectedContent: string | null,
     ): Promise<SaveMarkdownResult> {
       const current = files[path];
       if (
-        expectedContent != null &&
+        expectedContent !== null &&
         current !== undefined &&
         current !== expectedContent &&
         current !== content

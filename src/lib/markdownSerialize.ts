@@ -2,14 +2,17 @@ import type { Mark, Node as PMNode } from "@tiptap/pm/model";
 
 export interface SerializeOptions {
   /**
-   * Writes emphasis as HTML tags. Markdown's own delimiters do not work everywhere, for
-   * example around `"quoted"` text that touches a letter.
+   * Which emphasis to write as HTML tags. Markdown's own delimiters do not work everywhere,
+   * for example around `"quoted"` text that touches a letter.
    */
-  emphasisAsHtml?: boolean;
+  emphasisAsHtml?: "whereNeeded" | "always";
   /** Leaves out the backslashes that stop literal text from being read as Markdown. */
   unescaped?: boolean;
-  /** Joins runs of spaces, which Markdown shows as one, so that results can be compared. */
-  collapseSpaces?: boolean;
+  /**
+   * Leaves out what does not change the meaning, so that results can be compared: runs of
+   * spaces, blank lines between list items, and links that Markdown makes from an address.
+   */
+  forComparison?: boolean;
 }
 
 interface InlineContext extends SerializeOptions {
@@ -126,6 +129,14 @@ function moveSpacesOutOfEmphasis(pieces: InlinePiece[]): InlinePiece[] {
   return result;
 }
 
+function withoutAutolink(piece: InlinePiece): InlinePiece {
+  const isAutolink = (mark: Mark) =>
+    mark.type.name === "link" &&
+    !mark.attrs.title &&
+    ["", "mailto:", "http://"].some((scheme) => mark.attrs.href === scheme + piece.text);
+  return { ...piece, marks: piece.marks.filter((mark) => !isAutolink(mark)) };
+}
+
 function collapseSpaces(pieces: InlinePiece[]): InlinePiece[] {
   let afterSpace = true;
   return pieces.map((piece) => {
@@ -219,10 +230,22 @@ function serializeAutolink(link: Mark, text: string, before: string, after: stri
   return standsAlone && /[\p{L}\p{N}/]$/u.test(href) ? href : `<${href}>`;
 }
 
+/** Whether Markdown's delimiters would work around `full[from, to)`. */
+function canUseDelimiters(full: string, from: number, to: number): boolean {
+  const isSpace = (char: string) => char === "" || /\s/.test(char);
+  const isPunctuation = (char: string) => /[\p{P}\p{S}]/u.test(char);
+  const works = (inner: string, outer: string) =>
+    !isSpace(inner) && (!isPunctuation(inner) || isSpace(outer) || isPunctuation(outer));
+  return (
+    works(full.charAt(from), full.charAt(from - 1)) && works(full.charAt(to - 1), full.charAt(to))
+  );
+}
+
 function serializeInline(node: PMNode, context: InlineContext): string {
-  const delimiters = context.emphasisAsHtml ? HTML_DELIMITERS : MARKDOWN_DELIMITERS;
   const spacedPieces = moveSpacesOutOfEmphasis(piecesOf(node));
-  const pieces = context.collapseSpaces ? collapseSpaces(spacedPieces) : spacedPieces;
+  const pieces = context.forComparison
+    ? collapseSpaces(spacedPieces.map(withoutAutolink))
+    : spacedPieces;
   // Stand-ins keep the positions of line breaks and other nodes in the plain text.
   const plain = pieces.map((piece) =>
     piece.node ? (piece.node.type.name === "hardBreak" ? "\n" : "\ufffc") : piece.text,
@@ -231,21 +254,23 @@ function serializeInline(node: PMNode, context: InlineContext): string {
   let usedDelimiters = "";
   for (const piece of pieces) {
     for (const mark of piece.marks) {
-      usedDelimiters += mark.type.name === "code" ? "`" : (delimiters[mark.type.name]?.[0] ?? "");
+      usedDelimiters += mark.type.name === "code" ? "`" : (MARKDOWN_DELIMITERS[mark.type.name]?.[0] ?? "");
     }
   }
 
   const isLink = (mark: Mark) => mark.type.name === "link" || mark.type.name === "inertLink";
   const open: Mark[] = [];
+  const openDelimiters: Array<[string, string]> = [];
   let out = "";
   let offset = 0;
 
   const closeDownTo = (depth: number) => {
     while (open.length > depth) {
       const mark = open.pop()!;
+      const [, end] = openDelimiters.pop()!;
       out += isLink(mark)
         ? `](${serializeDestination(String(mark.attrs.href ?? ""))}${serializeTitle(mark.attrs.title)})`
-        : delimiters[mark.type.name][1];
+        : end;
     }
   };
   const emit = (text: string) => {
@@ -255,7 +280,7 @@ function serializeInline(node: PMNode, context: InlineContext): string {
   };
 
   pieces.forEach((piece, index) => {
-    const marks = piece.marks.filter((mark) => isLink(mark) || mark.type.name in delimiters);
+    const marks = piece.marks.filter((mark) => isLink(mark) || mark.type.name in MARKDOWN_DELIMITERS);
     let shared = 0;
     while (shared < open.length && open[shared].isInSet(marks)) shared += 1;
     closeDownTo(shared);
@@ -280,8 +305,16 @@ function serializeInline(node: PMNode, context: InlineContext): string {
         : null;
     if (address !== null) toOpen.pop();
     for (const mark of toOpen) {
-      emit(isLink(mark) ? "[" : delimiters[mark.type.name][0]);
+      const end = offset + plain.slice(index, lastsFor(mark)).join("").length;
+      const asHtml =
+        context.emphasisAsHtml === "always" ||
+        (context.emphasisAsHtml === "whereNeeded" && !canUseDelimiters(full, offset, end));
+      const delimiters = isLink(mark)
+        ? (["[", ""] as [string, string])
+        : (asHtml ? HTML_DELIMITERS : MARKDOWN_DELIMITERS)[mark.type.name];
+      emit(delimiters[0]);
       open.push(mark);
+      openDelimiters.push(delimiters);
     }
 
     if (address !== null) {
@@ -289,7 +322,12 @@ function serializeInline(node: PMNode, context: InlineContext): string {
     } else if (piece.node) {
       switch (piece.node.type.name) {
         case "hardBreak":
-          out += context.singleLine ? "<br>" : pieceEnd === full.length ? "" : "  \n";
+          // Two line breaks in a row would end the paragraph.
+          if (context.singleLine || full[offset - 1] === "\n" || full[pieceEnd] === "\n") {
+            out += "<br>";
+          } else if (pieceEnd < full.length) {
+            out += "  \n";
+          }
           break;
         case "image":
           out += serializeImage(piece.node);
@@ -346,7 +384,7 @@ function indentAfterFirstLine(text: string, indent: string): string {
 function serializeList(list: PMNode, options: SerializeOptions): string {
   const items = childrenOf(list).map(itemBlocks);
   const loose =
-    list.attrs.loose === true ||
+    (list.attrs.loose === true && !options.forComparison) ||
     items.some((blocks) => blocks.some((b, i) => i > 0 && !canFollowDirectly(blocks[i - 1], b)));
 
   const lines = items.map((blocks, index) => {

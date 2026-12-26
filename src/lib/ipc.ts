@@ -308,12 +308,13 @@ export interface JazzDocsIpc {
   openMarkdownDocument(path: string): Promise<MarkdownDocument>;
   /**
    * `expectedContent` is the version on disk that the changes are based on. If the Document
-   * holds something else, nothing is saved. Without it, the Document is replaced.
+   * holds something else, nothing is saved. Null replaces whatever is there, which is only
+   * right for a path the author has just picked.
    */
   saveMarkdownDocument(
     path: string,
     content: string,
-    expectedContent?: string | null,
+    expectedContent: string | null,
   ): Promise<SaveMarkdownResult>;
   unwatchMarkdownDocument(path: string): Promise<void>;
   onExternalMarkdownChange(

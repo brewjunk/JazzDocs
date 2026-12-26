@@ -17,6 +17,10 @@ const sourceAttribute = {
 function renderOpaque(element: HTMLElement, source: string, options: OpaqueContentOptions) {
   const preview = document.createElement("template");
   preview.innerHTML = sanitizeMarkdownHtml(source);
+  // JazzDocs' own classes could make the content cover or imitate the rest of the window.
+  for (const styled of preview.content.querySelectorAll("[class]")) {
+    styled.removeAttribute("class");
+  }
   // The template's content is inert, so no image loads before its address is resolved.
   const images = preview.content.querySelectorAll("img");
   for (const image of images) {

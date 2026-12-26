@@ -781,7 +781,7 @@ fn file_names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn saving_and_exporting_replace_the_previous_file_instead_of_overwriting_it_in_place() {
+fn saving_and_exporting_never_write_into_the_previous_document() {
     let data_dir = TempDir::new().expect("temp data dir");
     let docs_dir = TempDir::new().expect("temp docs dir");
     let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
@@ -813,7 +813,7 @@ fn saving_and_exporting_replace_the_previous_file_instead_of_overwriting_it_in_p
 
 #[cfg(windows)]
 #[test]
-fn a_failed_save_or_export_leaves_the_previous_file_intact() {
+fn a_failed_save_or_export_leaves_the_previous_document_intact() {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ_WRITE: u32 = 0x3;
 
@@ -885,4 +885,28 @@ fn polling_during_saves_never_reports_an_older_version_of_the_document() {
     }
     saver.join().expect("saver thread");
     assert_eq!(reported, vec![]);
+}
+
+#[test]
+fn a_read_only_document_is_not_replaced() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = docs_dir.path().join("locked.md");
+    fs::write(&doc_path, "# Previous").expect("seed");
+    let mut permissions = fs::metadata(&doc_path).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&doc_path, permissions).expect("make read-only");
+
+    core.save_markdown_document(&doc_path, "# Next")
+        .expect_err("save fails");
+    assert_eq!(fs::read_to_string(&doc_path).expect("read"), "# Previous");
+    assert_eq!(file_names(docs_dir.path()), ["locked.md"]);
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        let mut permissions = fs::metadata(&doc_path).expect("metadata").permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&doc_path, permissions).expect("restore for cleanup");
+    }
 }

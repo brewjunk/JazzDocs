@@ -11,7 +11,7 @@ Judgement-call standards and cross-file invariants enforced during `/code-review
 ## Persistence & Concurrency Invariants (Rust)
 
 - **Atomic writes**: Persist JSON state, **Recovery Cache**, **PDF Overlays**, and mutated `.pdf` files through `src-tauri/src/fs_util.rs` (`write_atomic` / `temp_sibling_path`) so crashes or concurrent writers never leave truncated files. Save Markdown **Documents** and exports with `write_document_atomic`, which also flushes to disk first.
-- **No blind overwrites**: Save a Markdown **Document** with the disk content its changes are based on, so a newer version from another window or program becomes a conflict instead of being replaced.
+- **No blind overwrites**: Save a Markdown **Document** with the disk content its changes are based on, so a newer version from another window or program becomes a conflict instead of being replaced. Only a path the author has just picked (Save As, Save a Copy) is replaced without that check.
 - **Source-preserving Markdown**: Turn inline edits into Markdown through `src/lib/markdownSource.ts`, which rewrites only what changed. Never save a freshly serialized **Document**.
 - **Path equality**: Compare and key file paths through `fs_util::normalize_path_key` / `fs_util::paths_equal` so Windows `/` vs `\` and case differences never split state or duplicate tabs.
 - **Self-write suppression**: Update file-watcher / hash baselines (or hold the poll guard) before writing to disk so JazzDocs never flags its own save as an external modification.
