@@ -107,7 +107,8 @@
   let splitPaneOpen = $state(false);
   let bookmarksDrawerOpen = $state(false);
   let findBarMode = $state<FindBarMode>("closed");
-  let markdownEditorRef = $state<MarkdownEditor | null>(null);
+  /** The editor of each open Markdown Document, by tab id. */
+  const markdownEditors = $state<Record<string, MarkdownEditor | null>>({});
   let pdfViewerRef = $state<PdfViewer | null>(null);
 
   const host: AppHost = {
@@ -150,6 +151,7 @@
   });
   documents.onClosed((id) => {
     delete pdfEditChoiceByTab[id];
+    delete markdownEditors[id];
     if (documents.all.length === 0) {
       errorMessage = null;
       findBarMode = "closed";
@@ -166,9 +168,13 @@
       (activePdfSession !== null && !activePdfSession.locked),
   );
 
+  const activeMarkdownEditor = $derived(
+    activeMarkdownTab ? (markdownEditors[activeMarkdownTab.id] ?? null) : null,
+  );
+
   const activeViewport = $derived<DocumentViewportHandle | null>(
     activeMarkdownTab
-      ? markdownEditorRef
+      ? activeMarkdownEditor
       : activePdfSession && !activePdfSession.locked
         ? pdfViewerRef
         : null,
@@ -706,6 +712,10 @@
     activeViewport?.zoomOut();
   }
 
+  function setActiveZoom(percent: number) {
+    activeZoom = percent;
+  }
+
   function handleSetZoom(percent: number) {
     activeZoom = percent;
     activeViewport?.setZoom(percent);
@@ -792,7 +802,7 @@
   function handleUndo() {
     openMenu = null;
     if (activeMarkdownTab) {
-      markdownEditorRef?.undo();
+      activeMarkdownEditor?.undo();
       return;
     }
     void applyPdfHistoryStep("undo");
@@ -801,7 +811,7 @@
   function handleRedo() {
     openMenu = null;
     if (activeMarkdownTab) {
-      markdownEditorRef?.redo();
+      activeMarkdownEditor?.redo();
       return;
     }
     void applyPdfHistoryStep("redo");
@@ -1355,20 +1365,27 @@
   {/if}
 
   <main class="relative flex flex-1 flex-col overflow-hidden">
-    {#if activeMarkdownTab}
-      <MarkdownEditor
-        bind:this={markdownEditorRef}
-        documentId={activeMarkdownTab.id}
-        documentPath={activeMarkdownTab.path}
-        bind:content={activeMarkdownTab.content}
-        theme={preferences.theme}
-        {splitPaneOpen}
-        {findBarMode}
-        resolveAssetUrl={(path) => ipc.resolveAssetUrl(path)}
-        onCloseFindBar={() => (findBarMode = "closed")}
-        onZoomChange={(z) => (activeZoom = z)}
-      />
-    {:else if activePdfTab}
+    <!-- Each Markdown Document keeps its editor, and with it its undo steps, until it closes. -->
+    {#each documents.all as tab (tab.id)}
+      {#if tab.kind === "markdown"}
+        {const isShown = $derived(tab.id === documents.activeId)}
+        <div class="contents" hidden={!isShown} inert={!isShown}>
+          <MarkdownEditor
+            bind:this={markdownEditors[tab.id]}
+            documentPath={tab.path}
+            bind:content={tab.content}
+            theme={preferences.theme}
+            {splitPaneOpen}
+            findBarMode={isShown ? findBarMode : "closed"}
+            resolveAssetUrl={(path) => ipc.resolveAssetUrl(path)}
+            onCloseFindBar={() => (findBarMode = "closed")}
+            onZoomChange={isShown ? setActiveZoom : undefined}
+          />
+        </div>
+      {/if}
+    {/each}
+
+    {#if activePdfTab}
       <PdfViewer
         bind:this={pdfViewerRef}
         {ipc}
@@ -1382,9 +1399,9 @@
         onError={(msg) => {
           errorMessage = msg;
         }}
-        onZoomChange={(z) => (activeZoom = z)}
+        onZoomChange={setActiveZoom}
       />
-    {:else}
+    {:else if !activeMarkdownTab}
       <StartView
         recentDocuments={recent.list}
         openingPath={opening.current?.path ?? null}

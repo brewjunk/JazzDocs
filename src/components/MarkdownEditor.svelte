@@ -26,7 +26,6 @@
   import RawMarkdownPane from "./RawMarkdownPane.svelte";
 
   interface Props {
-    documentId: string;
     documentPath: string | null;
     content: string;
     theme: Theme;
@@ -34,11 +33,11 @@
     findBarMode: FindBarMode;
     resolveAssetUrl: (path: string) => string;
     onCloseFindBar: () => void;
+    /** Called with the zoom when it changes, and when this is passed to an editor again. */
     onZoomChange?: (zoom: number) => void;
   }
 
   let {
-    documentId,
     documentPath,
     content = $bindable(),
     theme,
@@ -54,7 +53,6 @@
   let editor: Editor | null = null;
   let source = $state.raw<MarkdownSource | null>(null);
   let lastSyncedMarkdown = "";
-  let lastDocumentId = "";
   let lastDocumentPath: string | null = null;
   let isApplyingExternal = false;
 
@@ -65,7 +63,7 @@
 
   let zoom = $state(100);
 
-  const histories = new Map<string, MarkdownHistory>();
+  const history = new MarkdownHistory("");
 
   const matches = $derived(
     findBarMode === "closed"
@@ -105,15 +103,6 @@
     findBarRef?.focusFind();
   }
 
-  function getHistory(docId: string, initialContent: string): MarkdownHistory {
-    let history = histories.get(docId);
-    if (!history) {
-      history = new MarkdownHistory(initialContent);
-      histories.set(docId, history);
-    }
-    return history;
-  }
-
   function syncToInlineEditor(md: string, preserveSelection = true) {
     if (!editor) return;
     isApplyingExternal = true;
@@ -144,7 +133,6 @@
 
   function applyContentFromSource(nextMd: string, source: EditSource) {
     if (nextMd === lastSyncedMarkdown) return;
-    const history = getHistory(documentId, lastSyncedMarkdown);
     history.push(nextMd, source);
     lastSyncedMarkdown = nextMd;
     content = nextMd;
@@ -154,7 +142,6 @@
   }
 
   export function undo() {
-    const history = getHistory(documentId, content);
     const prev = history.undo();
     if (prev === null) return;
     lastSyncedMarkdown = prev;
@@ -163,7 +150,6 @@
   }
 
   export function redo() {
-    const history = getHistory(documentId, content);
     const next = history.redo();
     if (next === null) return;
     lastSyncedMarkdown = next;
@@ -216,9 +202,8 @@
   onMount(() => {
     if (!inlineContainer) return;
     lastSyncedMarkdown = content;
-    lastDocumentId = documentId;
     lastDocumentPath = documentPath;
-    getHistory(documentId, content);
+    history.reset(content);
 
     editor = new Editor({
       element: inlineContainer,
@@ -253,24 +238,21 @@
   });
 
   $effect(() => {
-    const nextId = documentId;
     const nextPath = documentPath;
     const nextContent = content;
 
     if (!editor) return;
 
-    const switchedDoc = nextId !== lastDocumentId || nextPath !== lastDocumentPath;
-    if (switchedDoc) {
-      lastDocumentId = nextId;
+    if (nextPath !== lastDocumentPath) {
+      // Images are looked up relative to the new path.
       lastDocumentPath = nextPath;
-      getHistory(nextId, nextContent);
       syncToInlineEditor(nextContent, false);
       return;
     }
 
     if (nextContent !== lastSyncedMarkdown) {
       // External content replacement (e.g. disk reload)
-      getHistory(nextId, nextContent).reset(nextContent);
+      history.reset(nextContent);
       syncToInlineEditor(nextContent, false);
     }
   });

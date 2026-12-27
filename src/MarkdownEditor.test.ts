@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view";
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
@@ -455,5 +455,156 @@ describe("Windows line endings", () => {
     await waitFor(() =>
       expect(screen.queryByLabelText("Unsaved changes")).not.toBeInTheDocument(),
     );
+  });
+});
+
+describe("Several open Documents", () => {
+  const A = "C:/Docs/a.md";
+  const B = "C:/Docs/b.md";
+  const PDF = "C:/Docs/spec.pdf";
+
+  async function openAll(paths: string[]) {
+    const fake = createFakeIpc({
+      files: { [A]: "- [ ] Task A", [B]: "- [ ] Task B" },
+      pdfs: { [PDF]: { pages: [{ text: "Page 1" }] } },
+      initialLaunchPaths: paths,
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    const tab = (path: string) => screen.findByRole("tab", { name: new RegExp(path.slice(8)) });
+    for (const path of paths) await tab(path);
+    return { fake, user, show: async (path: string) => user.click(await tab(path)) };
+  }
+
+  /** Fails if more than one editor is shown. Hidden ones do not count. */
+  const editor = () => screen.getByRole("textbox", { name: /Markdown Document editor/i });
+  const task = () => editor().querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const mountedEditors = () => screen.queryAllByTestId("markdown-editor-viewport");
+
+  it("still undoes an edit after the user has looked at a PDF Document", async () => {
+    const { user, show } = await openAll([PDF, A]);
+    await show(A);
+    await user.click(task());
+    expect(task()).toBeChecked();
+
+    await show(PDF);
+    await screen.findByTestId("pdf-page");
+    expect(screen.queryByRole("textbox", { name: /Markdown Document editor/i })).toBeNull();
+    expect(mountedEditors()[0]).not.toBeVisible();
+    expect(mountedEditors()[0].parentElement!.inert).toBe(true);
+
+    await show(A);
+    expect(screen.queryByTestId("pdf-page")).not.toBeInTheDocument();
+    expect(mountedEditors()[0].parentElement!.inert).toBe(false);
+    expect(task()).toBeChecked();
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(task()).not.toBeChecked());
+    await user.keyboard("{Control>}y{/Control}");
+    await waitFor(() => expect(task()).toBeChecked());
+  });
+
+  it("undoes only in the Document that is shown", async () => {
+    const { user, show } = await openAll([A, B]);
+    await show(A);
+    await user.click(task());
+    await show(B);
+    await user.click(task());
+
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(task()).not.toBeChecked());
+    // B has nothing left to undo, and A must not be touched instead.
+    await user.keyboard("{Control>}z{/Control}");
+    await show(A);
+    expect(task()).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("menuitem", { name: /Undo/i }));
+    await waitFor(() => expect(task()).not.toBeChecked());
+    await show(B);
+    expect(task()).not.toBeChecked();
+  });
+
+  it("keeps the undo steps of the raw split pane for each Document", async () => {
+    const { user, show } = await openAll([A, PDF, B]);
+    await show(A);
+    await user.click(screen.getByRole("switch", { name: "Split View" }));
+    const rawPane = () => screen.getByRole("textbox", { name: /Raw Markdown split pane/i });
+    replaceRawPaneText(rawPane(), "- [ ] Raw A");
+    await show(B);
+    replaceRawPaneText(rawPane(), "- [ ] Raw B");
+    await show(PDF);
+    await show(A);
+
+    rawPane().focus();
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(rawPane()).toHaveTextContent("Task A"));
+    expect(editor()).toHaveTextContent("Task A");
+    await show(B);
+    expect(rawPane()).toHaveTextContent("Raw B");
+    expect(editor()).toHaveTextContent("Raw B");
+  });
+
+  it("takes in a change on disk while another Document is shown", async () => {
+    const { fake, user, show } = await openAll([A, B]);
+    await show(B);
+    fake.triggerExternalChange(A, "- [x] Changed on disk");
+    expect(editor()).toHaveTextContent("Task B");
+
+    await show(A);
+    expect(editor()).toHaveTextContent("Changed on disk");
+    // The version before it is not an edit of the user.
+    await user.keyboard("{Control>}z{/Control}");
+    expect(editor()).toHaveTextContent("Changed on disk");
+  });
+
+  it("removes only the editor of a Document that closes", async () => {
+    const { user, show } = await openAll([A, B]);
+    await show(A);
+    await user.click(task());
+    await show(B);
+    expect(mountedEditors()).toHaveLength(2);
+
+    await user.click(screen.getByRole("button", { name: "Close b.md" }));
+    await waitFor(() => expect(mountedEditors()).toHaveLength(1));
+    expect(editor()).toHaveTextContent("Task A");
+    // The menus and keys work on the editor that is left.
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(task()).not.toBeChecked());
+
+    await user.click(screen.getByRole("button", { name: "Close a.md" }));
+    await waitFor(() => expect(mountedEditors()).toHaveLength(0));
+    expect(await screen.findByRole("button", { name: "New Markdown" })).toBeInTheDocument();
+  });
+
+  it("shows the Find bar only for the Document that is shown", async () => {
+    const { user, show } = await openAll([A, B]);
+    await show(A);
+    await user.keyboard("{Control>}f{/Control}");
+    await user.type(await screen.findByRole("textbox", { name: /Find/i }), "task");
+    expect(editor().querySelector(".jazz-search-match-active")).not.toBeNull();
+
+    await show(B);
+    expect(document.querySelectorAll('input[aria-label*="Find"]')).toHaveLength(1);
+    const [hidden] = mountedEditors();
+    expect(within(hidden).queryByText("Task A")).not.toBeNull();
+    expect(hidden.querySelector(".jazz-search-match-active")).toBeNull();
+    await user.keyboard("{Escape}");
+    await show(A);
+    expect(document.querySelector('input[aria-label*="Find"]')).toBeNull();
+  });
+
+  it("shows the zoom of the Document that is shown", async () => {
+    const { user, show } = await openAll([A, B]);
+    await show(A);
+    const slider = () => screen.getByRole("slider");
+    await user.keyboard("{Control>}={/Control}");
+    await waitFor(() => expect(slider()).toHaveValue("110"));
+
+    await show(B);
+    expect(slider()).toHaveValue("100");
+    await user.keyboard("{Control>}-{/Control}");
+    await waitFor(() => expect(slider()).toHaveValue("90"));
+    await show(A);
+    expect(slider()).toHaveValue("110");
   });
 });
