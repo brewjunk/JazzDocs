@@ -38,6 +38,7 @@ function devicePixelRatio(): number {
 export class PdfPageView {
   private readonly host: PdfViewerHost;
   private readonly pageRequest: () => PdfPageRequest | null;
+  private readonly inset: () => number;
 
   scrollContainer = $state<HTMLDivElement | null>(null);
   zoom = $state(100);
@@ -91,8 +92,16 @@ export class PdfPageView {
     }));
   });
 
-  /** `pageRequest` returns what else to ask for once the visible pages settle, if anything. */
-  constructor(host: PdfViewerHost, pageRequest: () => PdfPageRequest | null) {
+  /**
+   * `pageRequest` returns what else to ask for once the visible pages settle, if anything.
+   * `inset` returns the height of what lies over the top of the page area.
+   */
+  constructor(
+    host: PdfViewerHost,
+    pageRequest: () => PdfPageRequest | null,
+    inset: () => number = () => 0,
+  ) {
+    this.inset = inset;
     this.host = host;
     this.pageRequest = pageRequest;
     $effect(() => this.observeSize());
@@ -132,6 +141,11 @@ export class PdfPageView {
     this.pageTextCache.clear();
     this.inFlightText.clear();
     this.initialViewportDispatched = false;
+  }
+
+  /** Room above the first page. Scroll positions count from below it, so targets stay in view. */
+  get topInset(): number {
+    return this.inset();
   }
 
   zoomBy(delta: number): void {
@@ -177,7 +191,7 @@ export class PdfPageView {
         scrollLeft: currentScrollLeft,
         scrollTop: currentScrollTop,
         cursorX: effectiveAnchor.cursorX,
-        cursorY: effectiveAnchor.cursorY,
+        cursorY: effectiveAnchor.cursorY - this.topInset,
       });
       container.scrollLeft = nextScroll.scrollLeft;
       container.scrollTop = nextScroll.scrollTop;

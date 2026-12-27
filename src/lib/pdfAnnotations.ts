@@ -27,6 +27,15 @@ export const HIGHLIGHT_PALETTE: readonly AnnotationColorSwatch[] = [
   { id: "lavender", name: "Lavender", hex: "#C9BCE8" },
 ] as const;
 
+/** Bright marker colors for the Highlight Brush. */
+export const FLUORESCENT_PALETTE: readonly AnnotationColorSwatch[] = [
+  { id: "fluorescentYellow", name: "Fluorescent Yellow", hex: "#F5FF00" },
+  { id: "fluorescentGreen", name: "Fluorescent Green", hex: "#39FF14" },
+  { id: "fluorescentPink", name: "Fluorescent Pink", hex: "#FF3EB5" },
+  { id: "fluorescentOrange", name: "Fluorescent Orange", hex: "#FF9100" },
+  { id: "fluorescentBlue", name: "Fluorescent Blue", hex: "#00E5FF" },
+] as const;
+
 export const DEFAULT_HIGHLIGHT_COLOR = HIGHLIGHT_PALETTE[0].hex;
 export const DEFAULT_UNDERLINE_COLOR = "#3B82F6";
 export const DEFAULT_STRIKETHROUGH_COLOR = "#DC2626";
@@ -73,6 +82,8 @@ export const DEFAULT_HIGHLIGHT_BRUSH_WIDTH =
 export const MIN_HIGHLIGHT_BRUSH_OPACITY = 0.15;
 export const MAX_HIGHLIGHT_BRUSH_OPACITY = 0.8;
 export const HIGHLIGHT_BRUSH_OPACITY = 0.42;
+/** Fluorescent colors look like pastels when they are as transparent as those. */
+export const FLUORESCENT_BRUSH_OPACITY = 0.75;
 
 export function clampHighlightBrushOpacity(opacity: number): number {
   if (!Number.isFinite(opacity)) return HIGHLIGHT_BRUSH_OPACITY;
@@ -80,6 +91,23 @@ export function clampHighlightBrushOpacity(opacity: number): number {
     MIN_HIGHLIGHT_BRUSH_OPACITY,
     Math.min(MAX_HIGHLIGHT_BRUSH_OPACITY, opacity),
   );
+}
+
+function defaultBrushOpacity(color: string): number {
+  return FLUORESCENT_PALETTE.some((swatch) => sameHexColor(swatch.hex, color))
+    ? FLUORESCENT_BRUSH_OPACITY
+    : HIGHLIGHT_BRUSH_OPACITY;
+}
+
+/** The opacity follows the new color, unless the user has set one of their own. */
+export function brushOpacityForColor(
+  oldColor: string,
+  newColor: string,
+  opacity: number,
+): number {
+  return Math.abs(opacity - defaultBrushOpacity(oldColor)) < 0.005
+    ? defaultBrushOpacity(newColor)
+    : opacity;
 }
 
 export const NOTE_PIN_SIZE_NORM = 0.032;

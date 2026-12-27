@@ -1,4 +1,5 @@
 use super::bookmarks::encode_pdf_string;
+use super::brush::{draw_brush_stroke, is_brush_stroke};
 use super::geometry::{quarter_turn, PageBox};
 use super::objects::{
     has_subtype, lopdf_object_to_f64, page_annotations, resolve_lopdf_array, resolve_lopdf_dict,
@@ -340,7 +341,7 @@ pub(super) fn read_annotations(
     result
 }
 
-fn resolved_stroke_width(annot: &PdfAnnotation) -> f64 {
+pub(super) fn resolved_stroke_width(annot: &PdfAnnotation) -> f64 {
     f64::from(
         annot
             .stroke_width
@@ -628,8 +629,12 @@ pub(super) fn write_annotations(
                 .as_ref()
                 .and_then(|entry| resolve_lopdf_dict(doc, entry))
                 .and_then(|dict| dict.get(b"AP").ok());
-            let needs_drawing = annotation.kind == PdfAnnotationKind::TextBox
-                && (!is_unchanged || (purpose == EditPurpose::Print && drawing.is_none()));
+            let needs_drawing = match annotation.kind {
+                PdfAnnotationKind::TextBox => {
+                    !is_unchanged || (purpose == EditPurpose::Print && drawing.is_none())
+                }
+                _ => !is_unchanged && edited.is_some_and(is_brush_stroke),
+            };
             if !is_unchanged {
                 old_drawings.extend(drawing.into_iter().flat_map(|d| objects_below(doc, d)));
             }
@@ -666,11 +671,15 @@ pub(super) fn write_annotations(
                         id
                     }
                 };
-                text_boxes.push(TextBoxToDraw {
-                    id,
-                    annotation: edited,
-                    page_rotation: page_box.rotation,
-                });
+                if edited.kind == PdfAnnotationKind::TextBox {
+                    text_boxes.push(TextBoxToDraw {
+                        id,
+                        annotation: edited,
+                        page_rotation: page_box.rotation,
+                    });
+                } else {
+                    draw_brush_stroke(doc, id, edited, page_box);
+                }
             }
         }
 
@@ -688,6 +697,8 @@ pub(super) fn write_annotations(
                         annotation: annot,
                         page_rotation: page_box.rotation,
                     });
+                } else if is_brush_stroke(annot) {
+                    draw_brush_stroke(doc, id, annot, page_box);
                 }
                 has_new_entries = true;
             }

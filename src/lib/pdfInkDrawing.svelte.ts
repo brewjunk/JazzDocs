@@ -1,5 +1,6 @@
 import type { PdfAnnotation, PdfNormalizedPoint } from "./ipc";
 import {
+  brushOpacityForColor,
   computeInkBounds,
   DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
   DEFAULT_HIGHLIGHT_COLOR,
@@ -39,6 +40,11 @@ export class PdfInkDrawing {
     this.host = host;
     this.tools = tools;
     this.windowDrag = windowDrag;
+  }
+
+  pickBrushColor(color: string): void {
+    this.brushOpacity = brushOpacityForColor(this.brushColor, color, this.brushOpacity);
+    this.brushColor = color;
   }
 
   get isDrawing(): boolean {

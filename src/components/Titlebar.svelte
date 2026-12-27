@@ -174,6 +174,33 @@
   }
 </script>
 
+{#snippet modeSwitch(label: string, on: boolean, onToggle: () => void)}
+  <button
+    type="button"
+    role="switch"
+    aria-checked={on}
+    aria-label={label}
+    title={`${label} is ${on ? "on" : "off"}`}
+    onclick={onToggle}
+    class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+  >
+    <span>{label}</span>
+    <span
+      class={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+        on
+          ? "bg-emerald-500 dark:bg-emerald-500"
+          : "bg-zinc-300 dark:bg-zinc-700"
+      }`}
+    >
+      <span
+        class={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-transform ${
+          on ? "translate-x-3" : "translate-x-0.5"
+        }`}
+      ></span>
+    </span>
+  </button>
+{/snippet}
+
 {#snippet menuTooltip(text: string)}
   <div
     role="tooltip"
@@ -767,30 +794,10 @@
   </div>
 
   <div class="flex shrink-0 items-center gap-1">
-    <button
-      type="button"
-      role="switch"
-      aria-checked={autoSave}
-      aria-label="Auto-Save"
-      title={autoSave ? "Auto-Save is on" : "Auto-Save is off"}
-      onclick={onToggleAutoSave}
-      class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-    >
-      <span>Auto-Save</span>
-      <span
-        class={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
-          autoSave
-            ? "bg-emerald-500 dark:bg-emerald-500"
-            : "bg-zinc-300 dark:bg-zinc-700"
-        }`}
-      >
-        <span
-          class={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-transform ${
-            autoSave ? "translate-x-3" : "translate-x-0.5"
-          }`}
-        ></span>
-      </span>
-    </button>
+    {#if canEditPdf}
+      {@render modeSwitch("Edit Mode", annotationStripOpen, onToggleAnnotationStrip)}
+    {/if}
+    {@render modeSwitch("Auto-Save", autoSave, onToggleAutoSave)}
     <div class="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>
     {#if isFullscreen}
       <button

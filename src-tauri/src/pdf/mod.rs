@@ -1,5 +1,6 @@
 mod annotations;
 mod bookmarks;
+mod brush;
 mod content;
 mod disk_state;
 mod form_fields;

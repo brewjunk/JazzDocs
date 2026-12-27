@@ -689,7 +689,8 @@
   function handleToggleAnnotationStrip() {
     openMenu = null;
     if (!activePdfSession || activePdfSession.locked) return;
-    activePdfSession.annotationStripOpen = !activePdfSession.annotationStripOpen;
+    if (activePdfSession.annotationStripOpen) pdfViewerRef?.leaveEditMode();
+    else activePdfSession.annotationStripOpen = true;
   }
 
   function handleTogglePageManager() {

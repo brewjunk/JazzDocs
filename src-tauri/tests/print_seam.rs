@@ -8,7 +8,7 @@ use common::pdf_fixtures::{write_test_pdf, write_test_pdf_with_acroform, PageSpe
 use image::RgbaImage;
 use jazzdocs_lib::core::{
     AppCore, EmbedPdfResult, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfDocumentInfo, PdfImagePlacement,
-    PdfNormalizedRect, PdfOverlayData, PdfPageSource, PdfPageSpec, PdfTextEdit, PrintPdfResult,
+    PdfNormalizedPoint, PdfNormalizedRect, PdfOverlayData, PdfPageSource, PdfPageSpec, PdfTextEdit, PrintPdfResult,
 };
 use printing::{Printout, RecordingPrinter};
 use std::fs;
@@ -464,4 +464,41 @@ fn saved_text_boxes_carry_a_drawing_and_leave_no_old_text_behind() {
     // Other viewers may know how to show this, so it is not replaced with question marks.
     embed(&saved.doc_id, vec![text_box("שלום", rect.clone())]);
     assert_eq!(drawings(), Vec::<String>::new());
+}
+
+#[test]
+fn brush_strokes_color_the_paper_and_leave_the_text_readable() {
+    let fixture = Fixture::new();
+    let path = fixture.write(&["Brush over this line of text"], None);
+    let doc = fixture.open(&path, None);
+    let plain = fixture.print(&doc, unedited(&doc));
+    let dark = count(&plain.pages[0], &WHOLE_PAGE, is_dark);
+    assert!(dark > 0);
+
+    let mut data = unedited(&doc);
+    // Wide enough to cover every line on the page.
+    data.annotations.push(PdfAnnotation {
+        kind: PdfAnnotationKind::Ink,
+        color: "#F5FF00".to_string(),
+        ink_strokes: vec![vec![
+            PdfNormalizedPoint { x: 0.0, y: 0.5 },
+            PdfNormalizedPoint { x: 0.5, y: 0.5 },
+            PdfNormalizedPoint { x: 1.0, y: 0.5 },
+        ]],
+        stroke_width: Some(1000.0),
+        opacity: Some(0.75),
+        ..highlight(0, WHOLE_PAGE)
+    });
+    let brushed = fixture.print(&doc, data.clone());
+    let is_yellow = |[r, g, b, _]: [u8; 4]| r > 230 && g > 230 && b < 90;
+    assert!(count(&brushed.pages[0], &WHOLE_PAGE, is_yellow) > 100_000);
+    assert!(count(&brushed.pages[0], &WHOLE_PAGE, is_dark) >= dark);
+
+    // The stroke is still the same one when the saved document is opened again.
+    fixture.core.pdf().embed_pdf_document(&doc.doc_id, data).expect("embed");
+    let reopened = fixture.open(&path, None);
+    assert_eq!(reopened.annotations.len(), 1);
+    assert_eq!(reopened.annotations[0].kind, PdfAnnotationKind::Ink);
+    assert_eq!(reopened.annotations[0].color, "#F5FF00");
+    assert_eq!(reopened.annotations[0].opacity, Some(0.75));
 }

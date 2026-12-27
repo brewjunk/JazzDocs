@@ -72,6 +72,7 @@
   const locked = $derived(session.locked);
   const pageManagerOpen = $derived(session.pageManagerOpen);
 
+  let stripHeight = $state(0);
   let findBarRef = $state<FindReplaceBar | null>(null);
   let bookmarksDrawerRef = $state<BookmarksDrawer | null>(null);
 
@@ -179,7 +180,8 @@
     tools.putDown();
   }
 
-  function handleCloseStrip() {
+  /** Leaves Edit Mode and puts down the tool the user was working with. */
+  export function leaveEditMode() {
     finishForAnotherTool();
     windowDrag.cancel();
     annotations.reset();
@@ -318,6 +320,7 @@
   const windowDrag = new WindowDrag();
   const view = new PdfPageView(host, () =>
     tools.active === "editText" ? textEditing.requestBlocks : null,
+    () => (session.annotationStripOpen ? stripHeight : 0),
   );
   const annotations = new PdfAnnotationEditing(host, view, tools, windowDrag);
   const ink = new PdfInkDrawing(host, tools, windowDrag);
@@ -327,10 +330,7 @@
     tools,
     windowDrag,
     commitTyping: commitPageTyping,
-    onSelect: () => {
-      session.annotationStripOpen = true;
-      annotations.deselect();
-    },
+    onSelect: () => annotations.deselect(),
     onError: (message) => onError(message),
   });
   const forms = new PdfFormFilling(host);
@@ -388,50 +388,6 @@
       />
     {/if}
 
-    {#if session.annotationStripOpen}
-      <PdfAnnotationStrip
-        activeTool={tools.active}
-        activeHighlightColor={annotations.highlightColor}
-        activeBrushColor={ink.brushColor}
-        activeBrushWidth={ink.brushWidth}
-        activeBrushOpacity={ink.brushOpacity}
-        activeInkColor={ink.penColor}
-        activeInkWidth={ink.penWidth}
-        hasTextSelection={annotations.hasPendingSelection}
-        editTextNoBlocks={textEditing.findsNothingOn(view.visibleLayouts)}
-        selectedTextBoxColor={annotations.selectedTextBox?.color ?? null}
-        selectedTextBoxFontSize={annotations.selectedTextBox?.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE}
-        onSelectPointer={handleSelectPointer}
-        onSelectHighlight={(colorHex) => {
-          if (colorHex) annotations.highlightColor = colorHex;
-          handleSelectMarkup("highlight");
-        }}
-        onToggleHighlightBrush={() => toggleTool("highlightBrush")}
-        onSelectHighlightColor={handleSelectHighlightColor}
-        onSelectBrushColor={(colorHex) => (ink.brushColor = colorHex)}
-        onSelectBrushWidth={(widthPt) => (ink.brushWidth = widthPt)}
-        onSelectBrushOpacity={(opacity) => (ink.brushOpacity = clampHighlightBrushOpacity(opacity))}
-        onSelectUnderline={() => handleSelectMarkup("underline")}
-        onSelectStrikethrough={() => handleSelectMarkup("strikethrough")}
-        onTogglePinNote={() => toggleTool("note")}
-        onToggleTextBox={() => toggleTool("textBox")}
-        onSelectTextBoxColor={(colorHex) => {
-          const textBox = annotations.selectedTextBox;
-          if (textBox) annotations.recolor(textBox.id, colorHex);
-        }}
-        onSelectTextBoxFontSize={(fontSizePt) => {
-          const textBox = annotations.selectedTextBox;
-          if (textBox) annotations.setFontSize(textBox.id, fontSizePt);
-        }}
-        onToggleInk={() => toggleTool("ink")}
-        onSelectInkColor={(colorHex) => (ink.penColor = colorHex)}
-        onSelectInkWidth={(widthPt) => (ink.penWidth = widthPt)}
-        onToggleEditText={() => toggleTool("editText")}
-        onInsertImage={() => void images.insert()}
-        onClose={handleCloseStrip}
-      />
-    {/if}
-
     <div class="flex flex-1 overflow-hidden">
       {#if bookmarksDrawerOpen}
         <BookmarksDrawer
@@ -453,6 +409,51 @@
         />
       {/if}
 
+      <div class="relative flex min-w-0 flex-1">
+      {#if session.annotationStripOpen}
+        <PdfAnnotationStrip
+          bind:height={stripHeight}
+          activeTool={tools.active}
+          activeHighlightColor={annotations.highlightColor}
+          activeBrushColor={ink.brushColor}
+          activeBrushWidth={ink.brushWidth}
+          activeBrushOpacity={ink.brushOpacity}
+          activeInkColor={ink.penColor}
+          activeInkWidth={ink.penWidth}
+          hasTextSelection={annotations.hasPendingSelection}
+          editTextNoBlocks={textEditing.findsNothingOn(view.visibleLayouts)}
+          selectedTextBoxColor={annotations.selectedTextBox?.color ?? null}
+          selectedTextBoxFontSize={annotations.selectedTextBox?.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE}
+          onSelectPointer={handleSelectPointer}
+          onSelectHighlight={(colorHex) => {
+            if (colorHex) annotations.highlightColor = colorHex;
+            handleSelectMarkup("highlight");
+          }}
+          onToggleHighlightBrush={() => toggleTool("highlightBrush")}
+          onSelectHighlightColor={handleSelectHighlightColor}
+          onSelectBrushColor={(colorHex) => ink.pickBrushColor(colorHex)}
+          onSelectBrushWidth={(widthPt) => (ink.brushWidth = widthPt)}
+          onSelectBrushOpacity={(opacity) => (ink.brushOpacity = clampHighlightBrushOpacity(opacity))}
+          onSelectUnderline={() => handleSelectMarkup("underline")}
+          onSelectStrikethrough={() => handleSelectMarkup("strikethrough")}
+          onTogglePinNote={() => toggleTool("note")}
+          onToggleTextBox={() => toggleTool("textBox")}
+          onSelectTextBoxColor={(colorHex) => {
+            const textBox = annotations.selectedTextBox;
+            if (textBox) annotations.recolor(textBox.id, colorHex);
+          }}
+          onSelectTextBoxFontSize={(fontSizePt) => {
+            const textBox = annotations.selectedTextBox;
+            if (textBox) annotations.setFontSize(textBox.id, fontSizePt);
+          }}
+          onToggleInk={() => toggleTool("ink")}
+          onSelectInkColor={(colorHex) => (ink.penColor = colorHex)}
+          onSelectInkWidth={(widthPt) => (ink.penWidth = widthPt)}
+          onToggleEditText={() => toggleTool("editText")}
+          onInsertImage={() => void images.insert()}
+          onClose={leaveEditMode}
+        />
+      {/if}
       <div
         bind:this={view.scrollContainer}
         data-testid="pdf-scroll-container"
@@ -460,6 +461,7 @@
         onmouseup={handlePageMouseUp}
         onclick={handleBackdropClick}
         role="presentation"
+        style={`padding-top: ${view.topInset}px;`}
         class="relative flex-1 overflow-auto"
       >
       <div
@@ -543,6 +545,7 @@
             />
           </div>
         {/each}
+      </div>
       </div>
       </div>
     </div>

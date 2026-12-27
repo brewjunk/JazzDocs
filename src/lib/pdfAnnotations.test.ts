@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { PdfAnnotation } from "./ipc";
 import {
   annotationDisplayLabel,
+  brushOpacityForColor,
   clampHighlightBrushOpacity,
+  FLUORESCENT_BRUSH_OPACITY,
+  FLUORESCENT_PALETTE,
+  HIGHLIGHT_PALETTE,
   DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
   extendStroke,
   extractSelectionFromPdfPages,
@@ -64,6 +68,18 @@ describe("pdfAnnotations helpers", () => {
     expect(clampHighlightBrushOpacity(0.95)).toBe(MAX_HIGHLIGHT_BRUSH_OPACITY);
     expect(clampHighlightBrushOpacity(0.5)).toBe(0.5);
     expect(clampHighlightBrushOpacity(Number.NaN)).toBe(HIGHLIGHT_BRUSH_OPACITY);
+  });
+
+  it("follows a new brush color with the opacity, but keeps one the user has set", () => {
+    const pastel = HIGHLIGHT_PALETTE[0].hex;
+    const fluorescent = FLUORESCENT_PALETTE[0].hex;
+    expect(brushOpacityForColor(pastel, fluorescent, HIGHLIGHT_BRUSH_OPACITY)).toBe(
+      FLUORESCENT_BRUSH_OPACITY,
+    );
+    expect(brushOpacityForColor(fluorescent, pastel, FLUORESCENT_BRUSH_OPACITY)).toBe(
+      HIGHLIGHT_BRUSH_OPACITY,
+    );
+    expect(brushOpacityForColor(pastel, fluorescent, 0.6)).toBe(0.6);
   });
 
   it("includes Extra Thin (6pt) for Highlight Brush while keeping Medium (16pt) as default", () => {

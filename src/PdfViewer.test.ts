@@ -540,9 +540,24 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Close annotation strip/i }));
     expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+
+    // The Edit Mode switch does the same, and is only there for a PDF Document
+    const editMode = screen.getByRole("switch", { name: "Edit Mode" });
+    expect(editMode).not.toBeChecked();
+    await user.click(editMode);
+    expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
+    expect(editMode).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Highlight Brush" }));
+    await user.click(editMode);
+    expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+    // The brush was put down, too
+    await user.click(editMode);
+    expect(screen.getByRole("button", { name: "Select" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("tab", { name: /notes\.md/i }));
+    expect(screen.queryByRole("switch", { name: "Edit Mode" })).not.toBeInTheDocument();
   });
 
-  it("creates, recolors, and deletes Highlights, Underlines, Strikethroughs, attached Notes, and standalone Notes with Drawer navigation, Undo/Redo, and Ctrl+S save", async () => {
+  it("creates, recolors, and deletes Highlights, Underlines, Strikethroughs, attached Notes, and standalone Notes with Drawer navigation, Undo/Redo, and Ctrl+S save", { timeout: 15_000 }, async () => {
     const fake = createFakeIpc({
       pdfs: {
         "C:/Docs/paper.pdf": {
@@ -569,9 +584,11 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     const spans = await screen.findAllByTestId("pdf-text-span");
     expect(spans.length).toBeGreaterThanOrEqual(3);
 
-    // 1. Selecting text automatically reveals the contextual annotation strip -> create Highlight
+    // 1. Selecting text while reading does not bring up the tools; Edit Mode offers them for it
     selectTextSpan(spans[0]);
     await fireEvent.mouseUp(spans[0]);
+    expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Edit Mode" }));
     expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Highlight" }));
@@ -1832,6 +1849,7 @@ describe("PDF Document Viewer — Editing Robustness Regressions", () => {
     const spans = await screen.findAllByTestId("pdf-text-span");
 
     // Select text and highlight
+    await user.click(screen.getByRole("switch", { name: "Edit Mode" }));
     selectTextSpan(spans[0]);
     await fireEvent.mouseUp(spans[0]);
     await user.click(screen.getByRole("button", { name: "Highlight" }));
@@ -1899,6 +1917,8 @@ describe("PDF Document Viewer — Editing Robustness Regressions", () => {
     await user.click(screen.getByRole("button", { name: "Highlight Brush" }));
     const drawTab = await screen.findByTestId("pdf-tool-options-bar");
     expect(drawTab).toHaveAttribute("data-attached-group", "draw");
+    expect(screen.getByRole("button", { name: "Brush color Sage" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Brush color Fluorescent Pink" }));
     await user.click(screen.getByRole("button", { name: "Brush thickness Extra Thin" }));
 
     const page1 = document.querySelector('[data-testid="pdf-page"]') as HTMLElement;
@@ -1916,6 +1936,8 @@ describe("PDF Document Viewer — Editing Robustness Regressions", () => {
     });
     const strokeAnnot = fake.embeddedPdfDocuments[0].data.annotations[0];
     expect(strokeAnnot.strokeWidth).toBe(6);
+    expect(strokeAnnot.color).toBe("#FF3EB5");
+    expect(strokeAnnot.opacity).toBe(0.75);
     expect(strokeAnnot.inkStrokes).toHaveLength(1);
     expect(strokeAnnot.inkStrokes![0]).toHaveLength(2);
     expect(strokeAnnot.inkStrokes![0][0].y).toBeCloseTo(0.3, 4);

@@ -1,9 +1,11 @@
 <script lang="ts">
+  import type { PdfAnnotation } from "../lib/ipc";
   import type { PdfAnnotationEditing } from "../lib/pdfAnnotationEditing.svelte";
   import {
     annotationDisplayLabel,
     DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
     DEFAULT_INK_STROKE_WIDTH,
+    FLUORESCENT_PALETTE,
     HIGHLIGHT_BRUSH_OPACITY,
     HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
     HIGHLIGHT_PALETTE,
@@ -13,6 +15,7 @@
     MAX_HIGHLIGHT_BRUSH_OPACITY,
     MIN_HIGHLIGHT_BRUSH_OPACITY,
     sameHexColor,
+    type AnnotationColorSwatch,
   } from "../lib/pdfAnnotations";
 
   /** Details of the selected Annotation, shown on its page. Text boxes are edited in place. */
@@ -25,7 +28,6 @@
 
   const selected = $derived(annotations.selected);
   const isBrush = $derived(selected ? isHighlightBrushAnnotation(selected) : false);
-  const strokePalette = $derived(isBrush ? HIGHLIGHT_PALETTE : INK_PALETTE);
   const strokeOptions = $derived(
     isBrush ? HIGHLIGHT_BRUSH_THICKNESS_OPTIONS : INK_THICKNESS_OPTIONS,
   );
@@ -33,6 +35,32 @@
     isBrush ? DEFAULT_HIGHLIGHT_BRUSH_WIDTH : DEFAULT_INK_STROKE_WIDTH,
   );
 </script>
+
+{#snippet colorRow(
+  label: string,
+  palette: readonly AnnotationColorSwatch[],
+  annotation: PdfAnnotation,
+)}
+  <div class="mt-2 flex items-center gap-1.5">
+    <span class="w-16 text-[11px] text-zinc-500 dark:text-zinc-400">{label}</span>
+    {#each palette as swatch (swatch.id)}
+      <button
+        type="button"
+        aria-label={`Recolor ${swatch.name}`}
+        title={swatch.name}
+        onclick={() =>
+          annotations.recolor(annotation.id, swatch.hex)
+        }
+        style={`background-color: ${swatch.hex};`}
+        class={`h-4 w-4 rounded-full ${
+          sameHexColor(annotation.color, swatch.hex)
+            ? "ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
+            : "ring-1 ring-black/15"
+        }`}
+      ></button>
+    {/each}
+  </div>
+{/snippet}
 
 {#if selected && selected.kind !== "textBox" && selected.pageIndex === pageIndex && selected.rects[0]}
   <div
@@ -82,25 +110,12 @@
     {/if}
 
     {#if selected.kind === "ink"}
-      <div class="mt-2 flex items-center gap-1.5">
-        <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
-        {#each strokePalette as swatch (swatch.id)}
-          <button
-            type="button"
-            aria-label={`Recolor ${swatch.name}`}
-            title={swatch.name}
-            onclick={() =>
-              annotations.recolor(selected.id, swatch.hex)
-            }
-            style={`background-color: ${swatch.hex};`}
-            class={`h-4 w-4 rounded-full ${
-              sameHexColor(selected.color, swatch.hex)
-                ? "ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
-                : "ring-1 ring-black/15"
-            }`}
-          ></button>
-        {/each}
-      </div>
+      {#if isBrush}
+        {@render colorRow("Fluorescent", FLUORESCENT_PALETTE, selected)}
+        {@render colorRow("Pastel", HIGHLIGHT_PALETTE, selected)}
+      {:else}
+        {@render colorRow("Color", INK_PALETTE, selected)}
+      {/if}
       <div class="mt-2 flex items-center gap-1">
         <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Size</span>
         {#each strokeOptions as opt (opt.id)}
@@ -140,25 +155,7 @@
         </div>
       {/if}
     {:else if selected.kind !== "note"}
-      <div class="mt-2 flex items-center gap-1.5">
-        <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
-        {#each HIGHLIGHT_PALETTE as swatch (swatch.id)}
-          <button
-            type="button"
-            aria-label={`Recolor ${swatch.name}`}
-            title={swatch.name}
-            onclick={() =>
-              annotations.recolor(selected.id, swatch.hex)
-            }
-            style={`background-color: ${swatch.hex};`}
-            class={`h-4 w-4 rounded-full ${
-              sameHexColor(selected.color, swatch.hex)
-                ? "ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
-                : "ring-1 ring-black/15"
-            }`}
-          ></button>
-        {/each}
-      </div>
+      {@render colorRow("Color", HIGHLIGHT_PALETTE, selected)}
     {/if}
 
     {#if selected.kind === "highlight" || selected.kind === "note"}

@@ -3,6 +3,7 @@ import type { PdfAnnotation, PdfNormalizedRect } from "./ipc";
 import { keepTyping } from "./keepTyping";
 import {
   annotationScrollTop,
+  brushOpacityForColor,
   clampHighlightBrushOpacity,
   clampTextBoxRect,
   clampTextBoxResizeRect,
@@ -16,6 +17,7 @@ import {
   DEFAULT_TEXT_BOX_WIDTH_NORM,
   DEFAULT_UNDERLINE_COLOR,
   hasEditableText,
+  isHighlightBrushAnnotation,
   isTextMarkupKind,
   nextUniqueAnnotationId,
   notePinRect,
@@ -130,7 +132,6 @@ export class PdfAnnotationEditing {
 
   select(annot: PdfAnnotation, focusText = false): void {
     this.commitText();
-    this.host.session.annotationStripOpen = true;
     this.setSelected(annot);
     if (focusText) {
       void tick().then(() => {
@@ -228,7 +229,6 @@ export class PdfAnnotationEditing {
       this.pendingSelection = null;
       return;
     }
-    this.host.session.annotationStripOpen = true;
     if (!markupKind) {
       this.pendingSelection = selection;
       return;
@@ -302,7 +302,6 @@ export class PdfAnnotationEditing {
     event.stopPropagation();
     event.preventDefault();
     this.commitText();
-    this.host.session.annotationStripOpen = true;
     if (!this.isSelected(annot)) this.setSelected(annot);
     this.drag.start(event, pageEl, { id: annot.id, rect }, mode);
   }
@@ -313,7 +312,12 @@ export class PdfAnnotationEditing {
     this.commitText();
     const existing = this.find(id);
     if (!existing || sameHexColor(existing.color, color)) return;
-    this.change(id, { color });
+    this.change(
+      id,
+      isHighlightBrushAnnotation(existing) && existing.opacity !== undefined
+        ? { color, opacity: brushOpacityForColor(existing.color, color, existing.opacity) }
+        : { color },
+    );
   }
 
   /** Returns false when no marked text is selected. */
