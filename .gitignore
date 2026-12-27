@@ -16,5 +16,15 @@ src-tauri/resources/pdfium.dll
 Thumbs.db
 *.log
 
-# .claude stuff
+# Personal notes, project docs and agent tooling
 .claude/
+.agents/
+/AGENTS.md
+/CODING_STANDARDS.md
+/GLOSSARY.md
+/docs/
+/skills-lock.json
+
+# Local compiled-app test suite
+/e2e/
+/vitest.e2e.config.ts
