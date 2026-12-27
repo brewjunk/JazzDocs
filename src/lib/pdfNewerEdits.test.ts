@@ -105,4 +105,34 @@ describe("newerEdits", () => {
       bookmark("bm-1", "Theirs"),
     ]);
   });
+
+  it("does not rename a Bookmark of another program that has the same title", () => {
+    const mine = { ...bookmark("bm-1", "Notes"), pageIndex: 0 };
+    const theirs = { ...bookmark("bm-1", "Notes"), pageIndex: 5 };
+    const saved = edits({ bookmarks: [theirs, { ...mine, id: "bm-2" }] });
+    const newer = newerEdits(sent({ bookmarks: [mine] }), saved, null);
+    const { bookmarks } = newer.onSaved(edits({ bookmarks: [{ ...mine, title: "Mine" }] }));
+    expect(bookmarks.map(({ id, title, pageIndex }) => [id, title, pageIndex])).toEqual([
+      ["bm-2", "Mine", 0],
+      ["bm-1", "Notes", 5],
+    ]);
+  });
+
+  it("does not replace an Annotation of another program that took over a position", () => {
+    const [x, y] = [annotation("annot-p0-0", "X"), annotation("annot-p0-1", "Y")];
+    const saved = edits({ annotations: [annotation("annot-p0-0", "Y by them")] });
+    const newer = newerEdits(sent({ annotations: [x, y] }), saved, null);
+    const { annotations } = newer.onSaved(edits({ annotations: [{ ...x, note: "X2" }, y] }));
+    expect(annotations.map((item) => item.note)).toEqual(["Y by them", "X2"]);
+    expect(new Set(annotations.map((item) => item.id)).size).toBe(2);
+  });
+
+  it("follows a form field without a name whose page was moved before the save", () => {
+    const before = field("form-p1-1", "form-p0-1", "", 1);
+    const saved = edits({ formFields: [field("form-p1-1", "form-p1-1", "", 1)] });
+    const { formFields } = newerEdits(sent({ formFields: [before] }), saved).onSaved(
+      edits({ formFields: [{ ...before, value: "Lyon" }] }),
+    );
+    expect(formFields[0].value).toBe("Lyon");
+  });
 });

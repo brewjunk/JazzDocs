@@ -444,8 +444,11 @@ export class PdfEditHistory {
     return cloneSnapshot(next);
   }
 
-  /** Updates the undo steps recorded since `stepsRecorded` was `since`. */
-  updateNewerSteps(
+  /**
+   * Updates the steps recorded since `stepsRecorded` was `since`. Without `keepOlder`, the ones
+   * before that and those to redo are dropped.
+   */
+  continueAfterSave(
     since: number,
     update: (state: PdfEditSnapshot) => PdfEditSnapshot,
     keepOlder: boolean,

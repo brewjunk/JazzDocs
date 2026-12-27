@@ -98,29 +98,29 @@ function sameAnnotationContent(a: PdfAnnotation, b: PdfAnnotation): boolean {
   return annotationsEqual([content(a)], [content(b)]);
 }
 
+/** Whether an id is a position, as made by `read_annotations` and `form_field_id` in Rust. */
+function isPositionId(id: string): boolean {
+  return /^(annot|form)-p\d+-\d+$/.test(id);
+}
+
 function pairAnnotations(sent: PdfAnnotation[], saved: PdfAnnotation[], isEmbedded: boolean) {
-  const sameEntry = (a: PdfAnnotation, b: PdfAnnotation) =>
-    a.id === b.id && a.kind === b.kind && a.pageIndex === b.pageIndex;
-  // An embed keeps the order of the list and does not add entries of its own, so what is left
-  // pairs up in order. Ids made from a position are no proof, because the positions change.
-  const lastPasses = isEmbedded
-    ? [
-        (a: PdfAnnotation, b: PdfAnnotation) => !a.id.startsWith("annot-p") && sameEntry(a, b),
-        (a: PdfAnnotation, b: PdfAnnotation) => a.kind === b.kind && a.pageIndex === b.pageIndex,
-      ]
-    : [sameEntry];
+  const samePlace = (a: PdfAnnotation, b: PdfAnnotation) =>
+    a.kind === b.kind && a.pageIndex === b.pageIndex;
   return pairItems(sent, saved, [
     (a, b) => a.id === b.id && sameAnnotationContent(a, b),
     sameAnnotationContent,
-    ...lastPasses,
+    // A position is no proof, because another Annotation can have it now.
+    (a, b) => a.id === b.id && !isPositionId(a.id) && samePlace(a, b),
+    // An embed keeps the order and adds no entries of its own, so what is left pairs up in order.
+    ...(isEmbedded ? [samePlace] : []),
   ]);
 }
 
 /** The ids of form fields are positions, but the fields of a page never change places. */
 function pairFormFields(sent: PdfFormFieldInfo[], saved: PdfFormFieldInfo[]) {
   const sameField = (a: PdfFormFieldInfo, b: PdfFormFieldInfo) => {
-    // A field without a name is called by its id.
-    const name = (field: PdfFormFieldInfo) => (field.name === field.id ? "" : field.name);
+    // A field without a name is called by the id it had when it was read.
+    const name = (field: PdfFormFieldInfo) => (isPositionId(field.name) ? "" : field.name);
     return (
       a.pageIndex === b.pageIndex &&
       a.kind === b.kind &&
@@ -135,11 +135,16 @@ function flatBookmarks(items: PdfBookmarkItem[]): PdfBookmarkItem[] {
   return items.flatMap((item) => [item, ...flatBookmarks(item.children)]);
 }
 
-function pairBookmarks(sentTree: PdfBookmarkItem[], savedTree: PdfBookmarkItem[]) {
+function pairBookmarks(
+  sentTree: PdfBookmarkItem[],
+  savedTree: PdfBookmarkItem[],
+  isEmbedded: boolean,
+) {
   const sent = flatBookmarks(sentTree);
   const saved = flatBookmarks(savedTree);
-  // Saving keeps the order, and Keep Overlay adds what another program added at the end.
-  if (sent.every((item, index) => saved[index]?.title === item.title)) {
+  // An embed writes exactly what was sent. Keep Overlay can bring in Bookmarks of another
+  // program anywhere, so there the order proves nothing.
+  if (isEmbedded && sent.length === saved.length) {
     return new Map(sent.map((item, index) => [item, saved[index]]));
   }
   return pairItems(sent, saved, [
@@ -253,12 +258,9 @@ export function newerEdits(
   const placed = (edits: PdfFreeEdits) => (lostPlan ? withoutPagePlan(edits, lostPlan) : edits);
   const sentNow = placed(sent);
 
-  const bookmarks = pairBookmarks(sentNow.bookmarks, saved.bookmarks);
-  const annotations = pairAnnotations(
-    sentNow.annotations,
-    saved.annotations,
-    keptPageSpecs === undefined,
-  );
+  const isEmbedded = keptPageSpecs === undefined;
+  const bookmarks = pairBookmarks(sentNow.bookmarks, saved.bookmarks, isEmbedded);
+  const annotations = pairAnnotations(sentNow.annotations, saved.annotations, isEmbedded);
   const images = pairItems(sentNow.images, saved.images, [(a, b) => a.id === b.id]);
   const formFields = pairFormFields(sentNow.formFields, saved.formFields);
 

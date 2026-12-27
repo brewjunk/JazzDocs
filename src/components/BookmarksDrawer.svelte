@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { PdfAnnotation, PdfBookmarkItem } from "../lib/ipc";
+  import { keepTyping } from "../lib/keepTyping";
   import { drawerSlide } from "../lib/motion";
   import { annotationDisplayLabel } from "../lib/pdfAnnotations";
   import { followId, followKeys, type PdfFollowedIds } from "../lib/pdfNewerEdits";
@@ -98,17 +99,16 @@
 
   /** Goes on with the same items after saving gave them other ids. */
   export async function followIds(ids: PdfFollowedIds) {
-    const active = document.activeElement;
-    const isTypingTitle = active !== null && active === renameInputEl;
-    const isTypingNote = active !== null && active === noteEditInputEl;
+    const keepTypingTitle = keepTyping(renameInputEl);
+    const keepTypingNote = keepTyping(noteEditInputEl);
     isFollowingIds = true;
     collapsedIds = followKeys(ids.bookmarks, collapsedIds);
     editingId = followId(ids.bookmarks, editingId);
     editingAnnotId = followId(ids.annotations, editingAnnotId);
     await tick();
     isFollowingIds = false;
-    if (isTypingTitle) renameInputEl?.focus();
-    if (isTypingNote) noteEditInputEl?.focus();
+    keepTypingTitle(renameInputEl);
+    keepTypingNote(noteEditInputEl);
   }
 
   export function commitPendingRename() {

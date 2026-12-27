@@ -354,6 +354,10 @@ describe("PDF Document Viewer — typing while saving", () => {
             storedNote("annot-p0-1", "Second", 0.3),
             storedNote("annot-p0-2", "Third", 0.5),
           ],
+          formFields: [
+            { ...cityField(), id: "form-p0-3" },
+            { ...cityField(), id: "form-p0-4", name: "street" },
+          ],
         },
       },
       nextOpenPath: REPORT,
@@ -372,6 +376,10 @@ describe("PDF Document Viewer — typing while saving", () => {
           ...document,
           bookmarks: document.bookmarks.map((item, i) => ({ ...item, id: `bm-${i + 1}` })),
           annotations: document.annotations.map((item, i) => ({ ...item, id: `annot-p0-${i}` })),
+          formFields: document.formFields!.map((item, i) => ({
+            ...item,
+            id: `form-p0-${document.annotations.length + i}`,
+          })),
         },
       };
     };
@@ -426,6 +434,31 @@ describe("PDF Document Viewer — typing while saving", () => {
     expect(fake.embeddedPdfDocuments[1].data.annotations.map((item) => item.note)).toEqual([
       "Second thought",
       "Third",
+    ]);
+  });
+
+  it("lets the user type on in the same form field, although its id has moved", async () => {
+    const { user, fake, finishSave } = await openWithSlowSave();
+    await user.click(screen.getAllByTestId("pdf-annotation")[0]);
+    await user.click(await screen.findByRole("button", { name: /^Delete Annotation/i }));
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    await user.click(screen.getByRole("textbox", { name: "city" }));
+    await user.keyboard("Lyn{ArrowLeft}");
+    finishSave();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "city" })).toHaveAttribute(
+        "data-field-id",
+        "form-p0-2",
+      ),
+    );
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "city" })).toHaveFocus());
+    await user.keyboard("o{Control>}s{/Control}");
+
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(2));
+    expect(fake.embeddedPdfDocuments[1].data.formFields.map((item) => item.value)).toEqual([
+      "Lyon",
+      "",
     ]);
   });
 });

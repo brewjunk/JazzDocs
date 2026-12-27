@@ -82,6 +82,7 @@
     scrollTopToBookmarkLocation,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
+  import { keepTyping } from "../lib/keepTyping";
   import { followId, followKeys, type PdfFollowedIds } from "../lib/pdfNewerEdits";
   import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
   import BookmarksDrawer from "./BookmarksDrawer.svelte";
@@ -1709,7 +1710,12 @@
   }
 
   /** Goes on with the same items after saving gave them other ids. */
-  function followIds(ids: PdfFollowedIds) {
+  async function followIds(ids: PdfFollowedIds) {
+    const keepTypingTextBox = keepTyping(textBoxTextareaEl);
+    const formInput =
+      document.activeElement?.closest<HTMLInputElement>("[data-field-id]") ?? null;
+    const formFieldId = followId(ids.formFields, formInput?.dataset.fieldId ?? null);
+    const keepTypingInForm = keepTyping(formInput);
     selectedAnnotationId = followId(ids.annotations, selectedAnnotationId);
     lastDraftAnnotationId = followId(ids.annotations, lastDraftAnnotationId);
     if (textBoxDrag) {
@@ -1719,9 +1725,16 @@
     formTextDrafts = followKeys(ids.formFields, formTextDrafts);
     committedFormTexts = followKeys(ids.formFields, committedFormTexts);
     void bookmarksDrawerRef?.followIds(ids);
+    await tick();
+    keepTypingTextBox(textBoxTextareaEl);
+    if (formFieldId !== null) {
+      keepTypingInForm(
+        scrollContainer?.querySelector<HTMLInputElement>(`[data-field-id="${formFieldId}"]`),
+      );
+    }
   }
 
-  $effect(() => session.onIdsFollowed(followIds));
+  $effect(() => session.onIdsFollowed((ids) => void followIds(ids)));
 
   // Reset per-document state when switching PDF tabs or unlocking
   $effect(() => {

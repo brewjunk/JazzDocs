@@ -288,7 +288,7 @@ export class PdfDocumentSession {
     this.applyOpenedDocument(doc, false);
     const saved = this.snapshot();
     const newer = newerEdits(sent, saved, doc.overlay ? doc.overlay.pageSpecs : undefined);
-    this.editHistory.updateNewerSteps(
+    this.editHistory.continueAfterSave(
       since,
       (state) => ({ ...saved, ...newer.onSaved(state) }),
       keepOlderHistory,
