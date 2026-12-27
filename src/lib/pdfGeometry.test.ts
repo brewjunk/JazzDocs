@@ -3,6 +3,8 @@ import {
   clampNormalizedRect,
   clampNormalizedResizeRect,
   nextUniqueId,
+  rotateNormalizedPoint,
+  rotateNormalizedRect,
 } from "./pdfGeometry";
 
 describe("pdfGeometry", () => {
@@ -56,5 +58,27 @@ describe("pdfGeometry", () => {
       0.05,
     );
     expect(shrunk).toEqual({ left: 0.2, top: 0.2, width: 0.08, height: 0.05 });
+  });
+});
+
+describe("turning positions along with their page", () => {
+  const rect = { left: 0.1, top: 0.2, width: 0.3, height: 0.05 };
+  const close = (actual: object, expected: Record<string, number>) => {
+    for (const [key, value] of Object.entries(expected)) {
+      expect((actual as Record<string, number>)[key]).toBeCloseTo(value, 6);
+    }
+  };
+
+  it("turns a rectangle clockwise", () => {
+    // A strip near the upper left ends up near the upper right, standing on its end.
+    close(rotateNormalizedRect(rect, 90), { left: 0.75, top: 0.1, width: 0.05, height: 0.3 });
+    close(rotateNormalizedRect(rect, 180), { left: 0.6, top: 0.75, width: 0.3, height: 0.05 });
+    close(rotateNormalizedRect(rect, 270), { left: 0.2, top: 0.6, width: 0.05, height: 0.3 });
+    close(rotateNormalizedRect(rect, -90), { left: 0.2, top: 0.6, width: 0.05, height: 0.3 });
+  });
+
+  it("turns a point clockwise", () => {
+    close(rotateNormalizedPoint({ x: 0.1, y: 0.2 }, 90), { x: 0.8, y: 0.1 });
+    close(rotateNormalizedPoint({ x: 0.1, y: 0.2 }, 360), { x: 0.1, y: 0.2 });
   });
 });

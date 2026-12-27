@@ -1,6 +1,6 @@
 //! Helpers for reading PDF objects with lopdf, which sees entries that PDFium does not expose.
 
-use super::types::PageBox;
+use super::geometry::{quarter_turn, PageBox};
 use lopdf::ObjectId;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -135,12 +135,12 @@ pub(super) fn lopdf_object_to_f64(obj: &lopdf::Object) -> Option<f64> {
     }
 }
 
-pub(super) fn lopdf_rect_from_dict(
+fn inherited_page_box(
     doc: &lopdf::Document,
-    dict: &lopdf::Dictionary,
+    page: &lopdf::Dictionary,
     key: &[u8],
 ) -> Option<PageBox> {
-    let obj = dict.get(key).ok()?;
+    let obj = resolve_lopdf_inherited(doc, page, key)?;
     let arr = match obj {
         lopdf::Object::Array(a) => a,
         lopdf::Object::Reference(r) => doc.get_object(*r).ok()?.as_array().ok()?,
@@ -161,36 +161,35 @@ pub(super) fn lopdf_rect_from_dict(
             origin_y: y1.min(y2),
             width,
             height,
+            rotation: 0,
         })
     } else {
         None
     }
 }
 
-pub(super) fn resolve_lopdf_page_box(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> PageBox {
-    let mut current = Some(page_id);
-    for _ in 0..MAX_TREE_DEPTH {
-        let Some(obj_id) = current else {
-            break;
-        };
-        let Ok(dict) = doc.get_object(obj_id).and_then(lopdf::Object::as_dict) else {
-            break;
-        };
-        if let Some(crop) = lopdf_rect_from_dict(doc, dict, b"CropBox") {
-            return crop;
-        }
-        if let Some(media) = lopdf_rect_from_dict(doc, dict, b"MediaBox") {
-            return media;
-        }
-        current = dict
-            .get(b"Parent")
-            .ok()
-            .and_then(|o| o.as_reference().ok());
-    }
-    PageBox {
+/// The same page box that [`PageBox::of_page`] gets from PDFium.
+pub(super) fn resolve_lopdf_page_box(doc: &lopdf::Document, page_id: ObjectId) -> PageBox {
+    let mut page_box = PageBox {
         origin_x: 0.0,
         origin_y: 0.0,
         width: 612.0,
         height: 792.0,
+        rotation: 0,
+    };
+    let Ok(page) = doc.get_dictionary(page_id) else {
+        return page_box;
+    };
+    if let Some(media) = inherited_page_box(doc, page, b"MediaBox") {
+        page_box = media;
     }
+    if let Some(crop) = inherited_page_box(doc, page, b"CropBox") {
+        page_box = page_box.intersection(&crop).unwrap_or(page_box);
+    }
+    let rotation = resolve_lopdf_inherited(doc, page, b"Rotate").and_then(|rotate| match rotate {
+        lopdf::Object::Reference(id) => lopdf_object_to_f64(doc.get_object(*id).ok()?),
+        direct => lopdf_object_to_f64(direct),
+    });
+    page_box.rotation = i32::from(quarter_turn(rotation.unwrap_or(0.0)));
+    page_box
 }

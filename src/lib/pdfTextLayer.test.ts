@@ -29,6 +29,25 @@ describe("textSpanStyle", () => {
     expect(style).toContain("scaleX(0.8333)");
   });
 
+  it("turns the text with a rotated page, so that it still covers the words", () => {
+    // On a 1000px by 400px page, the box is 20px wide and 200px high: 17px text, 200px long.
+    const box = { left: 0.25, top: 0.1, width: 0.02, height: 0.5 };
+
+    // Reading downwards starts at the upper right corner of the box, upwards at the lower left.
+    expect(textSpanStyle({ text: "passage", rect: box, rotation: 90 }, 1000, 400, () => 4)).toBe(
+      "left: 27%; top: 10%; height: 5%; font-size: 17px; transform: rotate(90deg) scaleX(2.9412);",
+    );
+    expect(textSpanStyle({ text: "passage", rect: box, rotation: 270 }, 1000, 400, () => 4)).toBe(
+      "left: 25%; top: 60%; height: 5%; font-size: 17px; transform: rotate(270deg) scaleX(2.9412);",
+    );
+  });
+
+  it("turns upside-down text around the lower right corner", () => {
+    expect(textSpanStyle({ ...span, rotation: 180 }, 400, 1000, () => 4)).toBe(
+      "left: 60%; top: 27%; height: 2%; font-size: 17px; transform: rotate(180deg) scaleX(2.9412);",
+    );
+  });
+
   it("leaves text unscaled when it cannot be measured or would be distorted", () => {
     expect(textSpanStyle(span, 400, 1000, () => null)).not.toContain("transform");
     expect(textSpanStyle(span, 400, 1000, () => 0)).not.toContain("transform");

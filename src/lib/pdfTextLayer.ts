@@ -1,4 +1,5 @@
 import type { PdfTextSpan } from "./ipc";
+import { normalizeRotationDegrees } from "./pdfGeometry";
 
 /**
  * The text layer is invisible, so it uses a font that ships with Windows instead of
@@ -34,6 +35,10 @@ const measureTextEm: MeasureTextEm = (text) => {
     : null;
 };
 
+function percent(fraction: number): string {
+  return `${Number((fraction * 100).toFixed(4))}%`;
+}
+
 /** Inline style that places a span over its text on a page of the given CSS pixel size. */
 export function textSpanStyle(
   span: PdfTextSpan,
@@ -42,15 +47,25 @@ export function textSpanStyle(
   measure: MeasureTextEm = measureTextEm,
 ): string {
   const { left, top, width, height } = span.rect;
+  const rotation = normalizeRotationDegrees(span.rotation ?? 0);
+  const isSideways = rotation === 90 || rotation === 270;
+  const lineLength = isSideways ? height * pageHeight : width * pageWidth;
+  const lineHeight = isSideways ? width * pageWidth : height * pageHeight;
   const fontSize = Math.max(
     MIN_FONT_SIZE_PX,
-    Math.round(height * pageHeight * FONT_TO_SPAN_HEIGHT_RATIO),
+    Math.round(lineHeight * FONT_TO_SPAN_HEIGHT_RATIO),
   );
-  const style = `left: ${left * 100}%; top: ${top * 100}%; height: ${height * 100}%; font-size: ${fontSize}px;`;
+  // The text is turned around the corner of the box where it starts.
+  const startX = rotation === 90 || rotation === 180 ? left + width : left;
+  const startY = rotation === 180 || rotation === 270 ? top + height : top;
+  const style = `left: ${percent(startX)}; top: ${percent(startY)}; height: ${percent(lineHeight / pageHeight)}; font-size: ${fontSize}px;`;
 
   const naturalWidth = (measure(span.text) ?? 0) * fontSize;
-  const scale = naturalWidth > 0 ? (width * pageWidth) / naturalWidth : 0;
-  return scale >= MIN_WIDTH_SCALE && scale <= MAX_WIDTH_SCALE
-    ? `${style} transform: scaleX(${scale.toFixed(4)});`
-    : style;
+  const scale = naturalWidth > 0 ? lineLength / naturalWidth : 0;
+  const transforms: string[] = [];
+  if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
+  if (scale >= MIN_WIDTH_SCALE && scale <= MAX_WIDTH_SCALE) {
+    transforms.push(`scaleX(${scale.toFixed(4)})`);
+  }
+  return transforms.length > 0 ? `${style} transform: ${transforms.join(" ")};` : style;
 }

@@ -619,6 +619,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         },
         PdfAnnotation {
             id: "ann-ul-1".to_string(),
@@ -632,6 +633,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         },
         PdfAnnotation {
             id: "ann-st-1".to_string(),
@@ -645,6 +647,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         },
         PdfAnnotation {
             id: "ann-note-1".to_string(),
@@ -663,6 +666,7 @@ fn embeds_text_markup_and_dual_mode_notes_and_verifies_on_reopen_with_pdfium() {
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         },
     ];
 
@@ -812,6 +816,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
             stroke_width: None,
             opacity: None,
             font_size: Some(14.0),
+            text_rotation: 0,
         },
         PdfAnnotation {
             id: "ann-ink-1".to_string(),
@@ -834,6 +839,7 @@ fn embeds_text_box_and_freehand_ink_annotations_and_verifies_on_reopen_with_pdfi
             stroke_width: Some(3.5),
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         },
     ];
 
@@ -1612,6 +1618,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         },
         PdfAnnotation {
             id: "ann-2".to_string(),
@@ -1630,6 +1637,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         },
     ];
     let overlay_page_specs = vec![
@@ -1783,6 +1791,7 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         }],
         page_specs: Some(vec![
             PdfPageSpec {
@@ -1940,6 +1949,7 @@ fn detects_external_pdf_hash_mismatch_on_open_and_poll_with_keep_copy_and_clear_
             stroke_width: None,
             opacity: None,
             font_size: None,
+            text_rotation: 0,
         }],
         page_specs: None,
         text_edits: vec![],

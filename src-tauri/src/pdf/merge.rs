@@ -1,21 +1,21 @@
 //! Brings the user's edits together with a **PDF Document** that is not as it was when they were
 //! made: its pages have moved, or another program has changed it.
 
-use super::annotations::{is_same_entry, same_annotation, unused_id};
+use super::annotations::{is_same_entry, same_annotation, same_shape, unused_id};
 use super::form_fields::{find_stored_field, form_field_id, parse_form_field_id};
 use super::types::*;
-use crate::overlay::{PdfOverlayData, PdfSourceContent};
+use crate::overlay::{PdfOverlayData, PdfOverlayRecord, PdfSourceContent};
 use std::collections::{HashMap, HashSet};
 
-/// Where the pages on disk are after the user's page operations.
-pub(super) struct PlannedPages(HashMap<usize, usize>);
+/// Where the pages on disk are after the user's page operations, and how far they were turned.
+pub(super) struct PlannedPages(HashMap<usize, (usize, i32)>);
 
 impl PlannedPages {
     pub(super) fn new(specs: &[PdfPageSpec]) -> Self {
         let mut pages = HashMap::new();
         for (planned, spec) in specs.iter().enumerate() {
             if let PdfPageSource::Original { page_index } = spec.source {
-                pages.entry(page_index).or_insert(planned);
+                pages.entry(page_index).or_insert((planned, spec.rotation_delta));
             }
         }
         Self(pages)
@@ -23,20 +23,24 @@ impl PlannedPages {
 
     /// Returns whether the page still exists.
     pub(super) fn move_annotation(&self, annotation: &mut PdfAnnotation) -> bool {
-        let planned = self.0.get(&annotation.page_index);
-        annotation.page_index = planned.copied().unwrap_or(annotation.page_index);
-        planned.is_some()
+        let Some((planned, turn)) = self.0.get(&annotation.page_index) else {
+            return false;
+        };
+        annotation.page_index = *planned;
+        annotation.turn(*turn);
+        true
     }
 
     pub(super) fn move_form_fields(&self, fields: &mut Vec<PdfFormFieldInfo>) {
         fields.retain_mut(|field| {
-            let Some(planned) = self.0.get(&field.page_index) else {
+            let Some((planned, turn)) = self.0.get(&field.page_index) else {
                 return false;
             };
             if let Some((_, annot_index)) = parse_form_field_id(&field.id) {
                 field.id = form_field_id(*planned, annot_index);
             }
             field.page_index = *planned;
+            field.rect = field.rect.turned(*turn);
             true
         });
     }
@@ -45,8 +49,56 @@ impl PlannedPages {
         for bookmark in bookmarks {
             bookmark.page_index = bookmark
                 .page_index
-                .and_then(|page_index| self.0.get(&page_index).copied());
+                .and_then(|page_index| self.0.get(&page_index))
+                .map(|(planned, _)| *planned);
             self.move_bookmarks(&mut bookmark.children);
+        }
+    }
+}
+
+/// Corrects a **PDF Overlay** from a version that ignored the rotation of pages when it read the
+/// **PDF Document**. What the user drew was placed on the page as they saw it, so it stays.
+pub(super) fn apply_page_rotation(record: &mut PdfOverlayRecord, document: &PdfDocumentInfo) {
+    let rotation_of = |page_index: usize| {
+        document.pages.get(page_index).map_or(0, |page| i32::from(page.rotation_degrees))
+    };
+    if let Some(base) = &mut record.base {
+        for annotation in &mut base.annotations {
+            annotation.turn(rotation_of(annotation.page_index));
+        }
+        for field in &mut base.form_fields {
+            field.rect = field.rect.turned(rotation_of(field.page_index));
+        }
+    }
+    let mut stored = match &record.base {
+        Some(base) => base.clone(),
+        None => PdfSourceContent::of_document(document),
+    };
+    let data = &mut record.data;
+    let planned = data.page_specs.as_deref().map(PlannedPages::new);
+
+    for stored in stored.annotations {
+        let mut correct = stored.clone();
+        if planned.as_ref().is_some_and(|planned| !planned.move_annotation(&mut correct)) {
+            continue;
+        }
+        let mut uncorrected = stored;
+        uncorrected.turn(-rotation_of(uncorrected.page_index));
+        uncorrected.page_index = correct.page_index;
+        let entry = data.annotations.iter_mut().find(|a| is_same_entry(a, &uncorrected));
+        if let Some(entry) = entry.filter(|entry| same_shape(entry, &uncorrected)) {
+            entry.rects = correct.rects;
+            entry.ink_strokes = correct.ink_strokes;
+            entry.text_rotation = correct.text_rotation;
+        }
+    }
+
+    if let Some(planned) = &planned {
+        planned.move_form_fields(&mut stored.form_fields);
+    }
+    for field in &mut data.form_fields {
+        if let Some(stored) = stored.form_fields.iter().find(|stored| stored.id == field.id) {
+            field.rect = stored.rect.clone();
         }
     }
 }
@@ -153,13 +205,22 @@ pub(super) fn undo_page_plan(data: &mut PdfOverlayData, made_on: &PdfSourceConte
         })
     };
 
+    let turn_back = |planned: usize| specs.get(planned).map_or(0, |spec| -spec.rotation_delta);
+
     data.text_edits.retain_mut(|edit| move_back(&mut edit.page_index));
-    data.images.retain_mut(|image| move_back(&mut image.page_index));
-    data.annotations.retain_mut(|a| move_back(&mut a.page_index));
+    data.images.retain_mut(|image| {
+        image.rect = image.rect.turned(turn_back(image.page_index));
+        move_back(&mut image.page_index)
+    });
+    data.annotations.retain_mut(|a| {
+        a.turn(turn_back(a.page_index));
+        move_back(&mut a.page_index)
+    });
     data.annotations.extend(
         made_on.annotations.iter().filter(|a| is_deleted(a.page_index)).cloned(),
     );
     data.form_fields.retain_mut(|field| {
+        field.rect = field.rect.turned(turn_back(field.page_index));
         let is_kept = move_back(&mut field.page_index);
         if let Some((_, annot_index)) = parse_form_field_id(&field.id) {
             field.id = form_field_id(field.page_index, annot_index);

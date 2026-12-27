@@ -125,7 +125,21 @@ fn with_page_plan(mut data: PdfOverlayData, specs: Vec<PdfPageSpec>) -> PdfOverl
         )
     };
     data.annotations.retain_mut(|a| {
-        new_index(a.page_index).map(|page| a.page_index = page).is_some()
+        let Some(page) = new_index(a.page_index) else {
+            return false;
+        };
+        a.page_index = page;
+        for rect in &mut a.rects {
+            for _ in 0..specs[page].rotation_delta / 90 {
+                *rect = PdfNormalizedRect {
+                    left: 1.0 - rect.top - rect.height,
+                    top: rect.left,
+                    width: rect.height,
+                    height: rect.width,
+                };
+            }
+        }
+        true
     });
     data.form_fields.retain_mut(|f| {
         let Some(page) = new_index(f.page_index) else {
@@ -207,6 +221,7 @@ fn new_note(page_index: usize, note: &str) -> PdfAnnotation {
         stroke_width: None,
         opacity: None,
         font_size: None,
+        text_rotation: 0,
     }
 }
 

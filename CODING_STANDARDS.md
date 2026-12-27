@@ -24,6 +24,7 @@ Judgement-call standards and cross-file invariants enforced during `/code-review
 
 - **Changed-on-disk guard**: While a **PDF Document** has an unresolved change by another program, with or without a **PDF Overlay**, block `Ctrl+S`, Save to **PDF Overlay**, and Embed until the user resolves the banner (Reload, Keep Overlay, or Clear). Embed to Copy stays available and does not resolve it.
 - **Edit only what changed**: Embedding compares the user's edits with what is stored in the **PDF Document** and writes only the differences. Never rebuild **Annotations**, form fields, or **Bookmarks** that the user did not touch.
+- **One place for page geometry**: Positions in the app are relative to the displayed page, with its rotation and visible part applied. Convert them with `PageBox` in `src-tauri/src/pdf/geometry.rs`, and turn them with the page through `pdfGeometry.ts` or `turned`/`turn`.
 - **No empty overlays**: Toggling **Overlay Mode** on a clean **PDF Document** with no existing **PDF Overlay** must leave disk untouched so **Share** is not falsely blocked.
 - **Share preconditions**: Refuse to **Share** untitled **Documents**, dirty **Documents**, or **PDF Documents** with an un-embedded **PDF Overlay**.
 

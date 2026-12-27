@@ -8,22 +8,22 @@ import type {
   PdfPageSpec,
   PdfTextEdit,
 } from "./ipc";
-import { cloneAnnotations } from "./pdfAnnotations";
+import { cloneAnnotations, isTextMarkupKind } from "./pdfAnnotations";
 import { cloneBookmarkTree } from "./pdfBookmarks";
 import {
   cloneFormFields,
   cloneImagePlacements,
   cloneTextEdits,
 } from "./pdfContentEdits";
+import {
+  normalizeRotationDegrees,
+  rotateNormalizedPoint,
+  rotateNormalizedRect,
+} from "./pdfGeometry";
 
 const MAX_PDF_HISTORY_STEPS = 100;
 const DEFAULT_BLANK_WIDTH_PT = 612;
 const DEFAULT_BLANK_HEIGHT_PT = 792;
-
-function normalizeRotationDegrees(degrees: number): number {
-  const mod = Math.round(degrees) % 360;
-  return mod < 0 ? mod + 360 : mod;
-}
 
 export function createInitialPageSpecs(pageCount: number): PdfPageSpec[] {
   return Array.from({ length: pageCount }, (_, pageIndex) => ({
@@ -330,15 +330,41 @@ export function mergeExternalPagesInPlan(
   };
 }
 
+/** How far a page operation turns each page, by the index the page had before. */
+export function pageTurns(
+  before: PdfPageSpec[],
+  { specs, oldToNewIndex }: PagePlanMutationResult,
+): Map<number, number> {
+  const turns = new Map<number, number>();
+  for (const [oldIndex, newIndex] of oldToNewIndex) {
+    const turn = specs[newIndex].rotationDelta - before[oldIndex].rotationDelta;
+    turns.set(oldIndex, normalizeRotationDegrees(turn));
+  }
+  return turns;
+}
+
+function turnAnnotation(annot: PdfAnnotation, degrees: number): void {
+  annot.rects = annot.rects.map((rect) => rotateNormalizedRect(rect, degrees));
+  annot.inkStrokes = annot.inkStrokes?.map((stroke) =>
+    stroke.map((point) => rotateNormalizedPoint(point, degrees)),
+  );
+  if (isTextMarkupKind(annot.kind)) {
+    annot.textRotation = normalizeRotationDegrees((annot.textRotation ?? 0) + degrees);
+  }
+}
+
 export function remapAnnotationsForPageChange(
   annotations: PdfAnnotation[],
   oldToNewIndex: Map<number, number>,
+  turns: Map<number, number>,
 ): PdfAnnotation[] {
   const cloned = cloneAnnotations(annotations);
   const result: PdfAnnotation[] = [];
   for (const annot of cloned) {
     const mapped = oldToNewIndex.get(annot.pageIndex);
     if (mapped === undefined) continue;
+    const turn = turns.get(annot.pageIndex) ?? 0;
+    if (turn !== 0) turnAnnotation(annot, turn);
     annot.pageIndex = mapped;
     result.push(annot);
   }

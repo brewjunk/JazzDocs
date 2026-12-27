@@ -147,4 +147,46 @@ describe("pdfAnnotations helpers", () => {
       container.remove();
     }
   });
+
+  it("selects part of a line that reads downwards on a rotated page", () => {
+    const container = document.createElement("div");
+    const page = document.createElement("div");
+    page.dataset.testid = "pdf-page";
+    page.dataset.pageIndex = "0";
+    for (const [index, text] of ["one two", "three"].entries()) {
+      const span = document.createElement("span");
+      span.dataset.testid = "pdf-text-span";
+      span.dataset.spanIndex = String(index);
+      span.textContent = text;
+      page.append(span);
+    }
+    container.append(page);
+    document.body.append(container);
+    const spans = [
+      { text: "one two", rect: { left: 0.8, top: 0.1, width: 0.03, height: 0.35 }, rotation: 90 },
+      { text: "three", rect: { left: 0.8, top: 0.455, width: 0.03, height: 0.2 }, rotation: 90 },
+    ];
+
+    try {
+      const range = document.createRange();
+      range.setStart(page.children[0].firstChild!, 4);
+      range.setEnd(page.children[1].firstChild!, 5);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const extracted = extractSelectionFromPdfPages(selection, container, new Map([[0, spans]]))!;
+      // "two" starts at 4 of 7 characters, down the page, and joins "three" on the same line.
+      expect(extracted.quotedText).toBe("two three");
+      expect(extracted.textRotation).toBe(90);
+      expect(extracted.rects).toHaveLength(1);
+      expect(extracted.rects[0].left).toBeCloseTo(0.8, 6);
+      expect(extracted.rects[0].width).toBeCloseTo(0.03, 6);
+      expect(extracted.rects[0].top).toBeCloseTo(0.3, 6);
+      expect(extracted.rects[0].height).toBeCloseTo(0.355, 6);
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      container.remove();
+    }
+  });
 });

@@ -190,7 +190,7 @@ function titleFromPath(path: string): string {
 
 function defaultTextSpansForPage(page: FakePdfPage): PdfTextSpan[] {
   if (page.textSpans) {
-    return page.textSpans.map((s) => ({ text: s.text, rect: { ...s.rect } }));
+    return page.textSpans.map((s) => ({ ...s, rect: { ...s.rect } }));
   }
   const lines = page.text
     .split(/\r?\n/)
@@ -373,7 +373,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     return pages.map((p) => ({
       ...p,
       ...(p.textSpans
-        ? { textSpans: p.textSpans.map((s) => ({ text: s.text, rect: { ...s.rect } })) }
+        ? { textSpans: p.textSpans.map((s) => ({ ...s, rect: { ...s.rect } })) }
         : {}),
       ...(p.textBlocks
         ? { textBlocks: p.textBlocks.map((b) => ({ ...b, rect: { ...b.rect } })) }

@@ -1,7 +1,7 @@
 //! Reads the form fields of a **PDF Document** and writes the ones the user filled in.
 
-use super::annotations::{normalize_pdf_rect, page_box_points};
 use super::bookmarks::encode_pdf_string;
+use super::geometry::PageBox;
 use super::objects::{
     acroform_mut, has_subtype, page_annotations, resolve_lopdf_array, resolve_lopdf_dict,
     resolve_lopdf_inherited, SourceObjects, MAX_TREE_DEPTH,
@@ -108,7 +108,7 @@ pub(super) fn read_form_fields(
         if page.annotations().is_empty() {
             continue;
         }
-        let page_box = page_box_points(&page);
+        let page_box = PageBox::of_page(&page);
         for (annot_index, annot) in page.annotations().iter().enumerate() {
             let Some(form_field) = annot.as_widget_annotation().and_then(|w| w.form_field()) else {
                 continue;
@@ -116,7 +116,7 @@ pub(super) fn read_form_fields(
             let Some(rect) = annot
                 .bounds()
                 .ok()
-                .and_then(|bounds| normalize_pdf_rect(bounds, page_box))
+                .and_then(|bounds| page_box.normalized_rect(bounds))
             else {
                 continue;
             };

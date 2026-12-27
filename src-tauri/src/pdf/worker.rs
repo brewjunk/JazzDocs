@@ -1,6 +1,7 @@
-use super::annotations::{normalize_pdf_rect, page_box_points, read_page_text_spans};
+use super::annotations::read_page_text_spans;
 use super::content::{apply_text_edits_to_entry, read_page_text_blocks};
 use super::disk_state::{read_file_stamp, FileStamp};
+use super::geometry::PageBox;
 use super::guardrails::{
     validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
 };
@@ -14,7 +15,7 @@ use image::ImageEncoder;
 use pdfium_render::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 const MAX_IN_FLIGHT_RENDER_WINDOW: u64 = 8;
@@ -22,7 +23,9 @@ const MAX_IN_FLIGHT_TEXT_WINDOW: u64 = 10;
 
 struct ViewportRenderState {
     closed: AtomicBool,
-    target_pixel_width: AtomicU32,
+    /// The width last asked for of each page. Widths differ between pages, so only another
+    /// width of the same page makes a render outdated.
+    target_pixel_widths: Mutex<HashMap<usize, u32>>,
     latest_render_seq: AtomicU64,
     latest_text_seq: AtomicU64,
 }
@@ -31,10 +34,22 @@ impl ViewportRenderState {
     fn new() -> Self {
         Self {
             closed: AtomicBool::new(false),
-            target_pixel_width: AtomicU32::new(0),
+            target_pixel_widths: Mutex::new(HashMap::new()),
             latest_render_seq: AtomicU64::new(0),
             latest_text_seq: AtomicU64::new(0),
         }
+    }
+
+    fn set_target_width(&self, page_index: usize, pixel_width: u32) {
+        if let Ok(mut widths) = self.target_pixel_widths.lock() {
+            widths.insert(page_index, pixel_width);
+        }
+    }
+
+    fn is_target_width(&self, page_index: usize, pixel_width: u32) -> bool {
+        self.target_pixel_widths
+            .lock()
+            .map_or(true, |widths| widths.get(&page_index).is_none_or(|w| *w == pixel_width))
     }
 
     fn invalidate_queued_work(&self) {
@@ -326,8 +341,8 @@ fn search_document_text(
             .get(page_index as PdfPageIndex)
             .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
 
-        let page_box = page_box_points(&page);
-        if page_box.width <= 0.0 || page_box.height <= 0.0 {
+        let page_box = PageBox::of_page(&page);
+        if page_box.is_empty() {
             continue;
         }
 
@@ -343,7 +358,7 @@ fn search_document_text(
             let mut rects = Vec::new();
             let mut matched_text = String::new();
             for segment in segments.iter() {
-                if let Some(rect) = normalize_pdf_rect(segment.bounds(), page_box) {
+                if let Some(rect) = page_box.normalized_rect(segment.bounds()) {
                     rects.push(rect);
                 }
                 if !matched_text.is_empty() {
@@ -628,10 +643,9 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                         viewport_state,
                         reply,
                     } => {
-                        let latest_w = viewport_state.target_pixel_width.load(Ordering::Relaxed);
                         let latest_seq = viewport_state.latest_render_seq.load(Ordering::Relaxed);
                         let superseded = viewport_state.closed.load(Ordering::Relaxed)
-                            || (latest_w != 0 && latest_w != pixel_width)
+                            || !viewport_state.is_target_width(page_index, pixel_width)
                             || latest_seq.saturating_sub(req_seq) > MAX_IN_FLIGHT_RENDER_WINDOW;
                         let res = if superseded {
                             Err(CoreError::Pdf("PDF page render superseded".to_string()))
@@ -922,9 +936,7 @@ pub(super) fn render_pdf_page(
     pixel_width: u32,
 ) -> Result<RenderedPdfPage, CoreError> {
     let viewport_state = get_viewport_state(doc_id)?;
-    viewport_state
-        .target_pixel_width
-        .store(pixel_width, Ordering::Relaxed);
+    viewport_state.set_target_width(page_index, pixel_width);
     let req_seq = viewport_state
         .latest_render_seq
         .fetch_add(1, Ordering::Relaxed)

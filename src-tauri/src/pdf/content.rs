@@ -1,4 +1,5 @@
-use super::annotations::{format_hex_color, normalize_pdf_rect, page_box_points};
+use super::annotations::format_hex_color;
+use super::geometry::PageBox;
 use super::pages::apply_page_plan_to_entry;
 use super::types::*;
 use super::worker::OpenPdfEntry;
@@ -307,8 +308,8 @@ pub(super) fn read_page_text_blocks(
         .pages()
         .get(page_index as PdfPageIndex)
         .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
-    let page_box = page_box_points(&page);
-    if page_box.width <= 0.0 || page_box.height <= 0.0 {
+    let page_box = PageBox::of_page(&page);
+    if page_box.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -320,7 +321,7 @@ pub(super) fn read_page_text_blocks(
 
     let mut blocks = Vec::new();
     for entry in collect_page_text_blocks(&page) {
-        let Some(rect) = normalize_pdf_rect(entry.page_bounds, page_box) else {
+        let Some(rect) = page_box.normalized_rect(entry.page_bounds) else {
             continue;
         };
         let text = edit_map
@@ -582,28 +583,38 @@ pub(super) fn apply_image_placements_to_doc(
             .pages_mut()
             .get(page_index as PdfPageIndex)
             .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
-        let page_box = page_box_points(&page);
+        let page_box = PageBox::of_page(&page);
 
         for placement in placements {
             let dyn_img = decode_image_data_url(&placement.image_data_url)?;
-            let left = f64::from(placement.rect.left).clamp(0.0, 1.0);
-            let top = f64::from(placement.rect.top).clamp(0.0, 1.0);
-            let width = f64::from(placement.rect.width).clamp(0.005, 1.0 - left);
-            let height = f64::from(placement.rect.height).clamp(0.005, 1.0 - top);
+            let rect = PdfNormalizedRect {
+                width: placement.rect.width.max(0.005),
+                height: placement.rect.height.max(0.005),
+                ..placement.rect.clone()
+            };
+            let [upper_left, _, lower_left, lower_right] = page_box.page_corners(&rect, 0);
+            let across = (lower_right.0 - lower_left.0, lower_right.1 - lower_left.1);
+            let up = (upper_left.0 - lower_left.0, upper_left.1 - lower_left.1);
 
-            let x_pt = (page_box.origin_x + left * page_box.width) as f32;
-            let w_pt = (width * page_box.width) as f32;
-            let h_pt = (height * page_box.height) as f32;
-            let y_pt = (page_box.origin_y + (1.0 - (top + height)) * page_box.height) as f32;
-
+            // An image is drawn as a unit square, which this turns and stretches into place.
             page.objects_mut()
                 .create_image_object(
-                    PdfPoints::new(x_pt),
-                    PdfPoints::new(y_pt),
+                    PdfPoints::ZERO,
+                    PdfPoints::ZERO,
                     &dyn_img,
-                    Some(PdfPoints::new(w_pt)),
-                    Some(PdfPoints::new(h_pt)),
+                    Some(PdfPoints::new(1.0)),
+                    Some(PdfPoints::new(1.0)),
                 )
+                .and_then(|mut image| {
+                    image.transform(
+                        across.0 as f32,
+                        across.1 as f32,
+                        up.0 as f32,
+                        up.1 as f32,
+                        lower_left.0 as f32,
+                        lower_left.1 as f32,
+                    )
+                })
                 .map_err(|e| {
                     CoreError::Pdf(format!(
                         "Failed to insert image '{}' on page {page_index}: {e}",

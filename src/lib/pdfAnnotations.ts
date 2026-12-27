@@ -10,6 +10,7 @@ import {
   clampNormalizedRect,
   clampNormalizedResizeRect,
   nextUniqueId,
+  rotateNormalizedRect,
 } from "./pdfGeometry";
 
 export interface AnnotationColorSwatch {
@@ -202,6 +203,22 @@ export function isTextMarkupKind(kind: PdfAnnotationKind): boolean {
   );
 }
 
+/** The side of its box on which marked text stands, where an underline goes. */
+export function textBaselineSide(
+  annot: PdfAnnotation,
+): "bottom" | "left" | "top" | "right" {
+  switch (annot.textRotation) {
+    case 90:
+      return "left";
+    case 180:
+      return "top";
+    case 270:
+      return "right";
+    default:
+      return "bottom";
+  }
+}
+
 export function clampTextBoxRect(rect: PdfNormalizedRect): PdfNormalizedRect {
   return clampNormalizedRect(
     rect,
@@ -329,6 +346,8 @@ export interface PdfTextSelectionResult {
   pageIndex: number;
   quotedText: string;
   rects: PdfNormalizedRect[];
+  /** How far the text is turned clockwise on the displayed page. */
+  textRotation: number;
 }
 
 function getSpanOffset(
@@ -413,7 +432,9 @@ export function extractSelectionFromPdfPages(
   const spanElements = Array.from(
     startPageEl.querySelectorAll<HTMLElement>('[data-testid="pdf-text-span"]'),
   );
-  const rects: PdfNormalizedRect[] = [];
+  // Text can read in several directions on one page. Each part is measured as if the page were
+  // turned so that it reads from left to right.
+  const rectsByRotation = new Map<number, PdfNormalizedRect[]>();
   const parts: string[] = [];
 
   for (const spanEl of spanElements) {
@@ -454,22 +475,24 @@ export function extractSelectionFromPdfPages(
     const trimmedStart = startChar + leadingWs;
     const trimmedEnd = endChar - trailingWs;
     const coversWholeSpan = trimmed === fullText.trim();
+    const rotation = span.rotation ?? 0;
+    const line = rotateNormalizedRect(span.rect, -rotation);
 
     let rectLeft: number;
     let rectWidth: number;
 
     if (coversWholeSpan) {
-      rectLeft = span.rect.left;
-      rectWidth = Math.max(0.005, span.rect.width);
+      rectLeft = line.left;
+      rectWidth = Math.max(0.005, line.width);
     } else {
       const startFrac = trimmedStart / len;
       const endFrac = trimmedEnd / len;
-      rectLeft = span.rect.left + span.rect.width * startFrac;
-      rectWidth = Math.max(0.005, span.rect.width * (endFrac - startFrac));
+      rectLeft = line.left + line.width * startFrac;
+      rectWidth = Math.max(0.005, line.width * (endFrac - startFrac));
 
       // Prefer exact visual glyph bounds from the browser's DOM Range (accounting for
       // proportional font widths and scaleX alignment) when live layout geometry is available.
-      if (pageRect.width > 0) {
+      if (pageRect.width > 0 && pageRect.height > 0) {
         const textNode = spanEl.firstChild;
         if (textNode && textNode.nodeType === Node.TEXT_NODE) {
           try {
@@ -477,17 +500,21 @@ export function extractSelectionFromPdfPages(
             subRange.setStart(textNode, trimmedStart);
             subRange.setEnd(textNode, trimmedEnd);
             const subRect = subRange.getBoundingClientRect();
-            if (subRect.width > 0) {
-              const spanRight = span.rect.left + span.rect.width;
-              const measuredLeft = (subRect.left - pageRect.left) / pageRect.width;
-              const measuredRight = (subRect.right - pageRect.left) / pageRect.width;
-              const clampedLeft = Math.max(
-                span.rect.left,
-                Math.min(spanRight, measuredLeft),
-              );
+            const measured = rotateNormalizedRect(
+              {
+                left: (subRect.left - pageRect.left) / pageRect.width,
+                top: (subRect.top - pageRect.top) / pageRect.height,
+                width: subRect.width / pageRect.width,
+                height: subRect.height / pageRect.height,
+              },
+              -rotation,
+            );
+            if (measured.width > 0) {
+              const lineRight = line.left + line.width;
+              const clampedLeft = Math.max(line.left, Math.min(lineRight, measured.left));
               const clampedRight = Math.max(
                 clampedLeft,
-                Math.min(spanRight, measuredRight),
+                Math.min(lineRight, measured.left + measured.width),
               );
               if (clampedRight - clampedLeft > 0.001) {
                 rectLeft = clampedLeft;
@@ -501,22 +528,23 @@ export function extractSelectionFromPdfPages(
       }
     }
 
-    rects.push({
-      left: rectLeft,
-      top: span.rect.top,
-      width: rectWidth,
-      height: span.rect.height,
-    });
+    const rects = rectsByRotation.get(rotation) ?? [];
+    rectsByRotation.set(rotation, rects);
+    rects.push({ left: rectLeft, top: line.top, width: rectWidth, height: line.height });
     parts.push(trimmed);
   }
 
-  if (rects.length === 0) {
+  const [textRotation] = rectsByRotation.keys();
+  if (textRotation === undefined) {
     return null;
   }
 
   return {
     pageIndex,
     quotedText: parts.join(" "),
-    rects: mergeSameLineRects(rects),
+    rects: [...rectsByRotation].flatMap(([rotation, rects]) =>
+      mergeSameLineRects(rects).map((rect) => rotateNormalizedRect(rect, rotation)),
+    ),
+    textRotation,
   };
 }

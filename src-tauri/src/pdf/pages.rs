@@ -1,3 +1,4 @@
+use super::geometry::rotation_to_degrees;
 use super::guardrails::{
     validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
 };
@@ -7,14 +8,6 @@ use crate::core::CoreError;
 use pdfium_render::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-fn rotation_to_degrees(rotation: PdfPageRenderRotation) -> u16 {
-    match rotation {
-        PdfPageRenderRotation::None => 0,
-        PdfPageRenderRotation::Degrees90 => 90,
-        PdfPageRenderRotation::Degrees180 => 180,
-        PdfPageRenderRotation::Degrees270 => 270,
-    }
-}
 
 fn degrees_to_rotation(degrees: i32) -> PdfPageRenderRotation {
     match degrees.rem_euclid(360) {

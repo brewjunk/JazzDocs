@@ -1,4 +1,5 @@
 use super::bookmarks::encode_pdf_string;
+use super::geometry::{quarter_turn, PageBox};
 use super::objects::{
     has_subtype, lopdf_object_to_f64, page_annotations, resolve_lopdf_array, resolve_lopdf_dict,
     resolve_lopdf_page_box, AnnotationObject, SourceObjects,
@@ -8,54 +9,6 @@ use crate::core::CoreError;
 use lopdf::dictionary;
 use pdfium_render::prelude::*;
 use std::collections::HashSet;
-
-pub(super) fn page_box_points(page: &PdfPage<'_>) -> PageBox {
-    let page_bounds = page
-        .boundaries()
-        .crop()
-        .or_else(|_| page.boundaries().media())
-        .map(|b| b.bounds)
-        .unwrap_or_else(|_| {
-            PdfRect::new(
-                PdfPoints::ZERO,
-                PdfPoints::ZERO,
-                page.height(),
-                page.width(),
-            )
-        });
-    PageBox {
-        origin_x: f64::from(page_bounds.left().value),
-        origin_y: f64::from(page_bounds.bottom().value),
-        width: f64::from(page_bounds.width().value),
-        height: f64::from(page_bounds.height().value),
-    }
-}
-
-pub(super) fn normalize_pdf_rect(rect: PdfRect, page_box: PageBox) -> Option<PdfNormalizedRect> {
-    if page_box.width <= 0.0 || page_box.height <= 0.0 {
-        return None;
-    }
-    let left = ((f64::from(rect.left().value) - page_box.origin_x) / page_box.width)
-        .clamp(0.0, 1.0) as f32;
-    let right = ((f64::from(rect.right().value) - page_box.origin_x) / page_box.width)
-        .clamp(0.0, 1.0) as f32;
-    let top = (1.0 - ((f64::from(rect.top().value) - page_box.origin_y) / page_box.height))
-        .clamp(0.0, 1.0) as f32;
-    let bottom = (1.0 - ((f64::from(rect.bottom().value) - page_box.origin_y) / page_box.height))
-        .clamp(0.0, 1.0) as f32;
-    let width = (right - left).max(0.0);
-    let height = (bottom - top).max(0.0);
-    if width > 0.0 && height > 0.0 {
-        Some(PdfNormalizedRect {
-            left,
-            top,
-            width,
-            height,
-        })
-    } else {
-        None
-    }
-}
 
 pub(super) fn format_hex_color(color: PdfColor) -> String {
     format!("#{:02X}{:02X}{:02X}", color.red(), color.green(), color.blue())
@@ -95,8 +48,8 @@ pub(super) fn read_page_text_spans(
         .pages()
         .get(page_index as PdfPageIndex)
         .map_err(|e| CoreError::Pdf(format!("Failed to load page {page_index}: {e}")))?;
-    let page_box = page_box_points(&page);
-    if page_box.width <= 0.0 || page_box.height <= 0.0 {
+    let page_box = PageBox::of_page(&page);
+    if page_box.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -110,11 +63,31 @@ pub(super) fn read_page_text_spans(
         if text.trim().is_empty() {
             continue;
         }
-        if let Some(rect) = normalize_pdf_rect(segment.bounds(), page_box) {
-            spans.push(PdfTextSpan { text, rect });
+        if let Some(rect) = page_box.normalized_rect(segment.bounds()) {
+            let rotation = text_rotation(&segment, page_box);
+            spans.push(PdfTextSpan { text, rect, rotation });
         }
     }
     Ok(spans)
+}
+
+/// How far the text is turned clockwise on the displayed page.
+fn text_rotation(segment: &PdfPageTextSegment<'_>, page_box: PageBox) -> u16 {
+    let on_page = segment
+        .chars()
+        .and_then(|chars| chars.first()?.angle_degrees())
+        .unwrap_or(0.0);
+    quarter_turn(f64::from(on_page) + f64::from(page_box.rotation))
+}
+
+/// The direction in which marked text reads, which the first two corners of its box give.
+fn marked_text_rotation(quad: &PdfQuadPoints, page_box: PageBox) -> u16 {
+    let (dx, dy) = (quad.x2().value - quad.x1().value, quad.y2().value - quad.y1().value);
+    if dx == 0.0 && dy == 0.0 {
+        return 0;
+    }
+    // Page space points up, so a clockwise turn has a negative angle in it.
+    quarter_turn(f64::from(page_box.rotation) - f64::from(dy.atan2(dx).to_degrees()))
 }
 
 #[derive(Debug, Default)]
@@ -203,12 +176,7 @@ fn read_annotation_extra(object: &AnnotationObject<'_>, kind: PdfAnnotationKind)
                 .filter_map(|pair| {
                     let px = lopdf_object_to_f64(&pair[0])?;
                     let py = lopdf_object_to_f64(&pair[1])?;
-                    let x = (px - page_box.origin_x) / page_box.width;
-                    let y = 1.0 - (py - page_box.origin_y) / page_box.height;
-                    Some(PdfNormalizedPoint {
-                        x: x.clamp(0.0, 1.0) as f32,
-                        y: y.clamp(0.0, 1.0) as f32,
-                    })
+                    Some(page_box.normalized_point(px, py))
                 })
                 .collect();
             if !stroke.is_empty() {
@@ -263,8 +231,8 @@ pub(super) fn read_annotations(
         if page.annotations().is_empty() {
             continue;
         }
-        let page_box = page_box_points(&page);
-        if page_box.width <= 0.0 || page_box.height <= 0.0 {
+        let page_box = PageBox::of_page(&page);
+        if page_box.is_empty() {
             continue;
         }
 
@@ -287,16 +255,20 @@ pub(super) fn read_annotations(
                 .unwrap_or_default();
 
             let mut rects = Vec::new();
+            let mut text_rotation = 0;
             if kind.is_text_markup() {
                 for qp in annot.attachment_points().iter() {
-                    if let Some(r) = normalize_pdf_rect(qp.to_rect(), page_box) {
+                    if let Some(r) = page_box.normalized_rect(qp.to_rect()) {
+                        if rects.is_empty() {
+                            text_rotation = marked_text_rotation(&qp, page_box);
+                        }
                         rects.push(r);
                     }
                 }
             }
             if rects.is_empty() {
                 if let Ok(bounds) = annot.bounds() {
-                    if let Some(r) = normalize_pdf_rect(bounds, page_box) {
+                    if let Some(r) = page_box.normalized_rect(bounds) {
                         rects.push(r);
                     }
                 }
@@ -357,6 +329,7 @@ pub(super) fn read_annotations(
                     stroke_width,
                     opacity: extra.opacity,
                     font_size,
+                    text_rotation,
                 },
             });
         }
@@ -384,7 +357,7 @@ fn solid_border_style(width: f64) -> lopdf::Dictionary {
 /// Differences below this are rounding, not edits.
 const POSITION_TOLERANCE: f32 = 1e-4;
 
-fn same_shape(a: &PdfAnnotation, b: &PdfAnnotation) -> bool {
+pub(super) fn same_shape(a: &PdfAnnotation, b: &PdfAnnotation) -> bool {
     let near = |a: f32, b: f32| (a - b).abs() <= POSITION_TOLERANCE;
     let same_rect = |(a, b): (&PdfNormalizedRect, &PdfNormalizedRect)| {
         near(a.left, b.left)
@@ -462,9 +435,7 @@ fn shape_entries(
         for stroke in annot.ink_strokes.iter().filter(|stroke| !stroke.is_empty()) {
             let mut coords = Vec::with_capacity(stroke.len() * 2);
             for pt in stroke {
-                let px = page_box.origin_x + f64::from(pt.x).clamp(0.0, 1.0) * page_box.width;
-                let py =
-                    page_box.origin_y + (1.0 - f64::from(pt.y).clamp(0.0, 1.0)) * page_box.height;
+                let (px, py) = page_box.to_page(f64::from(pt.x), f64::from(pt.y));
                 include(px - stroke_w, py - stroke_w);
                 include(px + stroke_w, py + stroke_w);
                 coords.push(lopdf::Object::Real(px));
@@ -483,23 +454,18 @@ fn shape_entries(
     } else {
         let mut quad_points = Vec::new();
         for r in &annot.rects {
-            let left = f64::from(r.left).clamp(0.0, 1.0);
-            let top = f64::from(r.top).clamp(0.0, 1.0);
-            let width = f64::from(r.width).clamp(0.0, 1.0 - left);
-            let height = f64::from(r.height).clamp(0.0, 1.0 - top);
-
-            let llx = page_box.origin_x + left * page_box.width;
-            let urx = page_box.origin_x + (left + width) * page_box.width;
-            let ury = page_box.origin_y + (1.0 - top) * page_box.height;
-            let lly = page_box.origin_y + (1.0 - (top + height)) * page_box.height;
-            include(llx, lly);
-            include(urx, ury);
-            // ISO 32000-1 Table 179 QuadPoints: top-left, top-right, bottom-left, bottom-right
-            quad_points
-                .extend([llx, ury, urx, ury, llx, lly, urx, lly].map(lopdf::Object::Real));
+            // The order in which viewers expect the QuadPoints (ISO 32000-1 Table 179).
+            for (x, y) in page_box.page_corners(r, i32::from(annot.text_rotation)) {
+                include(x, y);
+                quad_points.extend([x, y].map(lopdf::Object::Real));
+            }
         }
         if annot.kind.is_text_markup() {
             entries.push(("QuadPoints", lopdf::Object::Array(quad_points)));
+        }
+        if annot.kind == PdfAnnotationKind::TextBox && page_box.rotation != 0 {
+            // Not in the standard, but how viewers know which way up the text goes.
+            entries.push(("Rotate", page_box.rotation.into()));
         }
     }
 
@@ -596,6 +562,7 @@ fn update_annotation_dict(
     let has_new_style = !same_style(stored, edited);
     let has_new_note = !same_note(&stored.note, &edited.note);
     if has_new_shape {
+        dict.remove(b"Rotate");
         for (key, value) in shape_entries(edited, page_box).into_iter().flatten() {
             dict.set(key, value);
         }

@@ -1923,3 +1923,110 @@ describe("PDF Document Viewer — Editing Robustness Regressions", () => {
     expect(strokeAnnot.inkStrokes![0][1].x).toBeCloseTo(0.7, 4);
   });
 });
+
+describe("PDF Document Viewer — Every Page Appears", () => {
+  async function openPages(pages: Array<{ widthPt: number; heightPt: number; text: string }>) {
+    const fake = createFakeIpc({
+      pdfs: { "C:/Docs/mixed.pdf": { pages } },
+      nextOpenPath: "C:/Docs/mixed.pdf",
+    });
+    return fake;
+  }
+
+  async function openDocument(fake: ReturnType<typeof createFakeIpc>) {
+    render(App, { props: { ipc: fake.ipc } });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+  }
+
+  it("shows all visible pages when many small ones fit on the screen", async () => {
+    // Pages of 60pt are 80px high, so about 12 of them are visible or close to it.
+    const fake = await openPages(
+      Array.from({ length: 12 }, (_, i) => ({ widthPt: 200 + i * 20, heightPt: 60, text: "" })),
+    );
+    await openDocument(fake);
+
+    await waitFor(() => {
+      const mounted = screen.getAllByTestId("pdf-page").length;
+      expect(mounted).toBeGreaterThan(8);
+      expect(screen.getAllByRole("img", { name: /^Page \d+ of 12/ })).toHaveLength(mounted);
+    });
+  });
+
+  it("asks again for a page whose render was skipped while it is still visible", async () => {
+    const fake = await openPages([
+      { widthPt: 612, heightPt: 300, text: "One" },
+      { widthPt: 400, heightPt: 300, text: "Two" },
+    ]);
+    const renderPage = fake.ipc.renderPdfPage.bind(fake.ipc);
+    const pageText = fake.ipc.getPdfPageText.bind(fake.ipc);
+    let skipped = false;
+    let textSkipped = false;
+    fake.ipc.renderPdfPage = async (docId, pageIndex, pixelWidth) => {
+      if (pageIndex === 0 && !skipped) {
+        skipped = true;
+        throw new Error("PDF page render superseded");
+      }
+      return renderPage(docId, pageIndex, pixelWidth);
+    };
+    fake.ipc.getPdfPageText = async (docId, pageIndex) => {
+      if (pageIndex === 0 && !textSkipped) {
+        textSkipped = true;
+        throw new Error("PDF page text extraction superseded");
+      }
+      return pageText(docId, pageIndex);
+    };
+    await openDocument(fake);
+
+    expect(await screen.findByRole("img", { name: /Page 1 of 2/ })).toBeInTheDocument();
+    expect(await screen.findByText("One")).toBeInTheDocument();
+  });
+
+  it("does not keep asking for a page that cannot be rendered", async () => {
+    const fake = await openPages([{ widthPt: 612, heightPt: 300, text: "One" }]);
+    let attempts = 0;
+    fake.ipc.renderPdfPage = async () => {
+      attempts += 1;
+      throw new Error("Failed to render page 0");
+    };
+    await openDocument(fake);
+    await waitFor(() => expect(attempts).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("PDF Document Viewer — Marked Text on Rotated Pages", () => {
+  it("draws underlines and strikethroughs along the text", async () => {
+    const mark = (id: string, kind: "underline" | "strikethrough", textRotation?: number) => ({
+      id, kind, pageIndex: 0, color: "#3B82F6", quotedText: id, note: "", textRotation,
+      rects: [{ left: 0.5, top: 0.1, width: 0.03, height: 0.4 }],
+    });
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/rotated.pdf": {
+          pages: [{ widthPt: 792, heightPt: 612, rotationDegrees: 90, text: "" }],
+          annotations: [
+            mark("upright", "underline"),
+            mark("down", "underline", 90),
+            mark("over", "underline", 180),
+            mark("up", "underline", 270),
+            mark("struck", "strikethrough", 90),
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/rotated.pdf",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Open Document" }));
+
+    // The line goes where the foot of the letters is.
+    const line = async (id: string) => (await screen.findByRole("button", { name: `Underline: ${id}` })).style;
+    expect((await line("upright")).borderBottomWidth).toBe("2px");
+    expect((await line("down")).borderLeftWidth).toBe("2px");
+    expect((await line("over")).borderTopWidth).toBe("2px");
+    expect((await line("up")).borderRightWidth).toBe("2px");
+    const struck = screen.getByRole("button", { name: "Strikethrough: struck" });
+    expect(struck.querySelector("span")!.className).toContain("w-[2px]");
+  });
+});

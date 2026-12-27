@@ -277,6 +277,7 @@ fn recovery_cache_restores_markdown_untitled_and_pdf_edits_after_simulated_crash
                             stroke_width: None,
                             opacity: None,
                             font_size: None,
+                            text_rotation: 0,
                         }],
                         page_specs: None,
                         text_edits: vec![],

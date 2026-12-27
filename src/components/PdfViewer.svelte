@@ -55,6 +55,7 @@
     NOTE_PIN_SIZE_NORM,
     sameHexColor,
     snapStraightStrokePoint,
+    textBaselineSide,
     type PdfTextSelectionResult,
   } from "../lib/pdfAnnotations";
   import {
@@ -73,6 +74,7 @@
     computePageLayout,
     computeStageWidth,
     computeVisiblePageRange,
+    isSupersededError,
     orderLayoutsFromViewportCenter,
     releaseRenderedPage,
     scrollTopToBookmarkLocation,
@@ -652,6 +654,7 @@
       color,
       quotedText: selection.quotedText,
       note: "",
+      ...(selection.textRotation !== 0 ? { textRotation: selection.textRotation } : {}),
     };
     onAnnotationsChange([...annotations, created]);
     clearDomSelection();
@@ -1587,10 +1590,23 @@
     }
   }
 
+  /** Asks again for a page that was skipped, unless the user has scrolled past it by now. */
+  function retryIfSuperseded(
+    err: unknown,
+    currentDocId: string,
+    pageIndex: number,
+    request: (docId: string, layouts: PdfPageLayout[]) => void,
+  ) {
+    if (!isSupersededError(err) || docId !== currentDocId || locked || pageManagerOpen) return;
+    const layout = visibleLayouts.find((l) => l.pageIndex === pageIndex);
+    if (layout) request(currentDocId, [layout]);
+  }
+
   function requestVisibleRenders(
     currentDocId: string,
     layouts: PdfPageLayout[],
   ) {
+    pageCache.reserve(visibleLayouts.length);
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     for (const pageLayout of layouts) {
       const targetPixelWidth = computeHiDpiPixelWidth(pageLayout.width, dpr);
@@ -1612,11 +1628,12 @@
           pageCache.set(pageLayout.pageIndex, targetPixelWidth, rendered);
           renderRevision += 1;
         })
-        .catch(() => {
-          // Document may have been closed while render was in flight
-        })
         .finally(() => {
           inFlightRenders.delete(flightKey);
+        })
+        .catch((err) => {
+          // Document may have been closed while render was in flight
+          retryIfSuperseded(err, currentDocId, pageLayout.pageIndex, requestVisibleRenders);
         });
     }
   }
@@ -1637,11 +1654,12 @@
           setBoundedPageMap(pageTextCache, pageLayout.pageIndex, spans);
           textRevision += 1;
         })
-        .catch(() => {
-          // Document may have been closed while text extraction was in flight
-        })
         .finally(() => {
           inFlightText.delete(flightKey);
+        })
+        .catch((err) => {
+          // Document may have been closed while text extraction was in flight
+          retryIfSuperseded(err, currentDocId, pageLayout.pageIndex, requestVisibleTextSpans);
         });
     }
   }
@@ -2368,7 +2386,7 @@
                           annot.kind === "highlight"
                             ? `background-color: ${annot.color}70;`
                             : annot.kind === "underline"
-                              ? `border-bottom: 2px solid ${annot.color};`
+                              ? `border-${textBaselineSide(annot)}: 2px solid ${annot.color};`
                               : ""
                         }`}
                         class={`${suppressAnnotationClicks ? "pointer-events-none" : "pointer-events-auto"} absolute cursor-pointer rounded-[2px] border-0 p-0 ${
@@ -2378,7 +2396,11 @@
                         {#if annot.kind === "strikethrough"}
                           <span
                             style={`background-color: ${annot.color};`}
-                            class="pointer-events-none absolute left-0 right-0 top-1/2 h-[2px] -translate-y-1/2"
+                            class={`pointer-events-none absolute ${
+                              ["left", "right"].includes(textBaselineSide(annot))
+                                ? "bottom-0 left-1/2 top-0 w-[2px] -translate-x-1/2"
+                                : "left-0 right-0 top-1/2 h-[2px] -translate-y-1/2"
+                            }`}
                           ></span>
                         {/if}
                         {#if rectIdx === 0 && annot.kind === "highlight" && annot.note.trim().length > 0}

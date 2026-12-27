@@ -8,6 +8,7 @@ import {
   clampNormalizedRect,
   clampNormalizedResizeRect,
   nextUniqueId,
+  rotateNormalizedRect,
 } from "./pdfGeometry";
 
 export const DEFAULT_IMAGE_WIDTH_NORM = 0.28;
@@ -158,6 +159,7 @@ export function remapTextEditsForPageChange(
 export function remapImagesForPageChange(
   images: PdfImagePlacement[],
   oldToNewIndex: Map<number, number>,
+  turns: Map<number, number>,
 ): PdfImagePlacement[] {
   const result: PdfImagePlacement[] = [];
   for (const img of images) {
@@ -166,7 +168,7 @@ export function remapImagesForPageChange(
     result.push({
       ...img,
       pageIndex: mapped,
-      rect: { ...img.rect },
+      rect: rotateNormalizedRect(img.rect, turns.get(img.pageIndex) ?? 0),
     });
   }
   return result;
@@ -175,6 +177,7 @@ export function remapImagesForPageChange(
 export function remapFormFieldsForPageChange(
   fields: PdfFormFieldInfo[],
   oldToNewIndex: Map<number, number>,
+  turns: Map<number, number>,
 ): PdfFormFieldInfo[] {
   const result: PdfFormFieldInfo[] = [];
   for (const field of fields) {
@@ -185,7 +188,7 @@ export function remapFormFieldsForPageChange(
       ...field,
       id: updatedId,
       pageIndex: mapped,
-      rect: { ...field.rect },
+      rect: rotateNormalizedRect(field.rect, turns.get(field.pageIndex) ?? 0),
       options: [...field.options],
     });
   }

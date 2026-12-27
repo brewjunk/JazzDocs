@@ -7,14 +7,6 @@ pub(super) const DEFAULT_TEXT_BOX_COLOR: &str = "#18181B";
 pub(super) const DEFAULT_TEXT_BOX_FONT_SIZE: f32 = 12.0;
 pub(super) const DEFAULT_INK_STROKE_WIDTH: f32 = 2.5;
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct PageBox {
-    pub(super) origin_x: f64,
-    pub(super) origin_y: f64,
-    pub(super) width: f64,
-    pub(super) height: f64,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfPageDimension {
@@ -60,6 +52,9 @@ pub struct PdfBookmarkItem {
 pub struct PdfTextSpan {
     pub text: String,
     pub rect: PdfNormalizedRect,
+    /// How far the text is turned clockwise on the displayed page: 0, 90, 180 or 270 degrees.
+    #[serde(default)]
+    pub rotation: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,6 +170,13 @@ pub struct PdfAnnotation {
     pub opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
+    /// How far marked text is turned clockwise on the displayed page: 0, 90, 180 or 270 degrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub text_rotation: u16,
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

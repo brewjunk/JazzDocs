@@ -81,6 +81,52 @@ describe("PdfDocumentSession (direct seam tests)", () => {
     expect(session.isDirty).toBe(false);
   });
 
+  it("turns Annotations, images and form fields together with their page", async () => {
+    const { session } = await openSampleSession();
+    const placed = { left: 0.1, top: 0.2, width: 0.3, height: 0.05 };
+    session.setAnnotations([
+      {
+        ...session.annotations[0],
+        inkStrokes: [[{ x: 0.1, y: 0.2 }]],
+      },
+    ]);
+    session.setImages([
+      { id: "img-1", pageIndex: 2, rect: placed, imageDataUrl: "data:image/png;base64," },
+      { id: "img-2", pageIndex: 0, rect: placed, imageDataUrl: "data:image/png;base64," },
+    ]);
+    session.setFormFields([
+      {
+        id: "form-p2-0", name: "field", pageIndex: 2, kind: "text", rect: placed, value: "",
+        checked: false, options: [], exportValue: "", multiline: false, readOnly: false,
+      },
+    ]);
+
+    await session.rotatePages([2], 90);
+    const turned = { left: 0.75, top: 0.1, width: 0.05, height: 0.3 };
+    for (const rect of [
+      session.annotations[0].rects[0],
+      session.images[0].rect,
+      session.formFields[0].rect,
+    ]) {
+      for (const key of ["left", "top", "width", "height"] as const) {
+        expect(rect[key]).toBeCloseTo(turned[key], 6);
+      }
+    }
+    expect(session.annotations[0].textRotation).toBe(90);
+    expect(session.annotations[0].inkStrokes![0][0].x).toBeCloseTo(0.8, 6);
+    expect(session.images[1].rect).toEqual(placed);
+
+    await session.applyHistoryStep("undo");
+    expect(session.annotations[0].rects[0]).toEqual(placed);
+    expect(session.formFields[0].rect).toEqual(placed);
+
+    // Moving a page that is already turned must not turn its contents again.
+    await session.applyHistoryStep("redo");
+    await session.movePages([2], "up");
+    expect(session.images[0].pageIndex).toBe(1);
+    expect(session.images[0].rect.left).toBeCloseTo(turned.left, 6);
+  });
+
   it("does not persist an empty PDF Overlay when toggling Overlay Mode on a clean Document, and guards saves during hash mismatch", async () => {
     const errors: Array<string | null> = [];
     const { fake, session } = await openSampleSession({

@@ -179,6 +179,8 @@ export interface PdfBookmarkItem {
 export interface PdfTextSpan {
   text: string;
   rect: PdfNormalizedRect;
+  /** How far the text is turned clockwise on the displayed page: 0, 90, 180 or 270 degrees. */
+  rotation?: number;
 }
 
 export interface PdfTextBlock {
@@ -249,6 +251,8 @@ export interface PdfAnnotation {
   strokeWidth?: number;
   opacity?: number;
   fontSize?: number;
+  /** How far marked text is turned clockwise on the displayed page: 0, 90, 180 or 270 degrees. */
+  textRotation?: number;
 }
 
 export interface PdfDocumentInfo {

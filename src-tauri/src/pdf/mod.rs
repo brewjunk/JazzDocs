@@ -3,6 +3,7 @@ mod bookmarks;
 mod content;
 mod disk_state;
 mod form_fields;
+mod geometry;
 mod guardrails;
 mod merge;
 mod objects;
@@ -17,7 +18,9 @@ use crate::overlay::{
     self, ExternalPdfChange, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfSourceContent,
 };
 use disk_state::{read_file_stamp, DiskState};
-use merge::{locate_text_edits, merge_edits, undo_page_plan, MergeBase};
+use merge::{
+    apply_page_rotation, locate_text_edits, merge_edits, undo_page_plan, MergeBase,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,7 +146,10 @@ impl PdfStore {
                 disk,
                 suppress_poll: false,
             };
-            if let (Some(record), Some(sha)) = (overlay_record, track.disk.sha256.clone()) {
+            if let (Some(mut record), Some(sha)) = (overlay_record, track.disk.sha256.clone()) {
+                if record.ignores_page_rotation() {
+                    apply_page_rotation(&mut record, document);
+                }
                 let mut snapshot = PdfOverlaySnapshot::from_record(&record, &sha);
                 apply_page_plan_of_overlay(&doc_id, document, &mut snapshot.data);
                 apply_edits_of_overlay(&doc_id, document, &snapshot.data);

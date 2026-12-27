@@ -32,6 +32,7 @@ import {
   mergeExternalPagesInPlan,
   movePagesInPlan,
   pageSpecsEqual,
+  pageTurns,
   PdfEditHistory,
   remapAnnotationsForPageChange,
   remapBookmarksForPageChange,
@@ -363,6 +364,7 @@ export class PdfDocumentSession {
     this.pageOperationBusy = true;
     try {
       this.clearError();
+      const turns = pageTurns(this.pageSpecs, mutation);
       const updatedPages = await this.ipc.applyPdfPagePlan(
         this.docId,
         mutation.specs,
@@ -377,6 +379,7 @@ export class PdfDocumentSession {
       const remappedAnnotations = remapAnnotationsForPageChange(
         this.annotations,
         mutation.oldToNewIndex,
+        turns,
       );
       if (!annotationsEqual(this.annotations, remappedAnnotations)) {
         this.annotations = remappedAnnotations;
@@ -400,10 +403,12 @@ export class PdfDocumentSession {
       const remappedImages = remapImagesForPageChange(
         this.images,
         mutation.oldToNewIndex,
+        turns,
       );
       const remappedFormFields = remapFormFieldsForPageChange(
         this.formFields,
         mutation.oldToNewIndex,
+        turns,
       );
       if (remappedTextEdits.length > 0) {
         await this.ipc.applyPdfTextEdits(this.docId, remappedTextEdits);

@@ -9,7 +9,9 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
-const OVERLAY_FORMAT_VERSION: u32 = 1;
+/// Before version 2, what came from the **PDF Document** was placed as if its pages were not
+/// rotated. Now all positions are relative to the page as the user sees it.
+const OVERLAY_FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +77,12 @@ pub struct PdfOverlaySnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct ExternalPdfChange {
     pub doc_id: String,
+}
+
+impl PdfOverlayRecord {
+    pub fn ignores_page_rotation(&self) -> bool {
+        self.version < 2
+    }
 }
 
 impl PdfOverlaySnapshot {

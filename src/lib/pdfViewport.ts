@@ -212,6 +212,15 @@ export function orderLayoutsFromViewportCenter(
   });
 }
 
+/**
+ * Whether the backend skipped a request because newer ones had arrived. The page may still be
+ * visible, in which case it has to be asked for again.
+ */
+export function isSupersededError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.includes("superseded");
+}
+
 export function releaseObjectUrl(url: string): void {
   if (
     typeof url === "string" &&
@@ -309,8 +318,10 @@ export interface BoundedPageCacheOptions {
 }
 
 export class BoundedPageCache {
-  private readonly maxEntries: number;
-  private readonly minEntries: number;
+  private maxEntries: number;
+  private minEntries: number;
+  private readonly configuredMaxEntries: number;
+  private readonly configuredMinEntries: number;
   private readonly maxDecodedBytes: number;
   private readonly onReleasePage: (page: RenderedPdfPage) => void;
   private readonly entries = new Map<string, RenderedPdfPage>();
@@ -325,6 +336,8 @@ export class BoundedPageCache {
       1,
       Math.min(this.maxEntries, resolved.minEntries ?? MIN_RENDERED_PAGE_CACHE),
     );
+    this.configuredMaxEntries = this.maxEntries;
+    this.configuredMinEntries = this.minEntries;
     this.maxDecodedBytes = Math.max(
       1,
       resolved.maxDecodedBytes ?? MAX_RENDERED_PAGE_DECODED_BYTES,
@@ -338,6 +351,15 @@ export class BoundedPageCache {
 
   get totalDecodedBytes(): number {
     return this.decodedBytesTotal;
+  }
+
+  /**
+   * Makes room for the pages the viewer shows right now. They must all stay, however many fit on
+   * the screen, or some of them would be blank.
+   */
+  reserve(visiblePages: number): void {
+    this.maxEntries = Math.max(this.configuredMaxEntries, visiblePages);
+    this.minEntries = Math.max(this.configuredMinEntries, visiblePages);
   }
 
   private key(pageIndex: number, pixelWidth: number): string {
