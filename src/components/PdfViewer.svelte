@@ -1,48 +1,11 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type {
-    JazzDocsIpc,
-    PdfAnnotation,
-    PdfBookmarkItem,
-    PdfNormalizedPoint,
-    PdfNormalizedRect,
-  } from "../lib/ipc";
-  import { isSideways } from "../lib/pdfGeometry";
+  import type { JazzDocsIpc, PdfBookmarkItem } from "../lib/ipc";
+  import { PdfAnnotationEditing } from "../lib/pdfAnnotationEditing.svelte";
   import {
-    annotationDisplayLabel,
-    annotationKindLabel,
-    annotationScrollTop,
-    buildSmoothSvgPath,
     clampHighlightBrushOpacity,
-    clampTextBoxRect,
-    clampTextBoxResizeRect,
-    computeInkBounds,
-    DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
-    DEFAULT_HIGHLIGHT_COLOR,
-    DEFAULT_INK_COLOR,
-    DEFAULT_INK_STROKE_WIDTH,
-    DEFAULT_NOTE_COLOR,
-    DEFAULT_STRIKETHROUGH_COLOR,
-    DEFAULT_TEXT_BOX_COLOR,
     DEFAULT_TEXT_BOX_FONT_SIZE,
-    DEFAULT_TEXT_BOX_HEIGHT_NORM,
-    DEFAULT_TEXT_BOX_WIDTH_NORM,
-    DEFAULT_UNDERLINE_COLOR,
-    HIGHLIGHT_BRUSH_OPACITY,
-    HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
-    HIGHLIGHT_PALETTE,
-    INK_PALETTE,
-    INK_THICKNESS_OPTIONS,
-    isHighlightBrushAnnotation,
-    isTextMarkupKind,
-    MAX_HIGHLIGHT_BRUSH_OPACITY,
-    MIN_HIGHLIGHT_BRUSH_OPACITY,
-    nextUniqueAnnotationId,
-    NOTE_PIN_SIZE_NORM,
-    sameHexColor,
-    snapStraightStrokePoint,
-    textBaselineSide,
-    type PdfTextSelectionResult,
+    type PdfTextMarkupKind,
   } from "../lib/pdfAnnotations";
   import {
     addBookmarkToTree,
@@ -54,24 +17,22 @@
   import { WindowDrag } from "../lib/pdfDrag.svelte";
   import { PdfFormFilling } from "../lib/pdfFormFilling.svelte";
   import { PdfImageEditing } from "../lib/pdfImageEditing.svelte";
+  import { PdfInkDrawing } from "../lib/pdfInkDrawing.svelte";
   import { PdfPageView } from "../lib/pdfPageView.svelte";
   import { PdfSearch } from "../lib/pdfSearch.svelte";
   import { PdfTextEditing } from "../lib/pdfTextEditing.svelte";
-  import { PdfTools } from "../lib/pdfTools.svelte";
+  import { PdfTools, type PdfAnnotationTool } from "../lib/pdfTools.svelte";
   import type { PdfViewerHost } from "../lib/pdfViewerHost";
-  import {
-    bookmarkDestinationToScrollTop,
-    groupByPage,
-    type PdfPageLayout,
-  } from "../lib/pdfViewport";
-  import { keepTyping } from "../lib/keepTyping";
-  import { followId, type PdfFollowedIds } from "../lib/pdfNewerEdits";
+  import { bookmarkDestinationToScrollTop } from "../lib/pdfViewport";
   import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
   import BookmarksDrawer from "./BookmarksDrawer.svelte";
   import FindReplaceBar from "./FindReplaceBar.svelte";
+  import PdfAnnotationLayer from "./PdfAnnotationLayer.svelte";
+  import PdfAnnotationPopover from "./PdfAnnotationPopover.svelte";
   import PdfAnnotationStrip from "./PdfAnnotationStrip.svelte";
   import PdfFormLayer from "./PdfFormLayer.svelte";
   import PdfImageLayer from "./PdfImageLayer.svelte";
+  import PdfInkLayer from "./PdfInkLayer.svelte";
   import PdfPageManager from "./PdfPageManager.svelte";
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
   import PdfSearchLayer from "./PdfSearchLayer.svelte";
@@ -110,7 +71,6 @@
   const pages = $derived(session.pages);
   const pagesVersion = $derived(session.pagesVersion);
   const bookmarks = $derived(session.bookmarks);
-  const annotations = $derived(session.annotations);
   const locked = $derived(session.locked);
   const incorrectPassword = $derived(session.incorrectPassword);
   const passwordAttemptSeq = $derived(session.passwordAttemptSeq);
@@ -118,20 +78,11 @@
   const pageManagerOpen = $derived(session.pageManagerOpen);
   const pageOperationBusy = $derived(session.pageOperationBusy);
 
-  function onOpenAnnotationStrip() {
-    session.annotationStripOpen = true;
-  }
-  function onCloseAnnotationStrip() {
-    session.annotationStripOpen = false;
-  }
   function onClosePageManager() {
     session.pageManagerOpen = false;
   }
   function onBookmarksChange(next: PdfBookmarkItem[]) {
     session.setBookmarks(next);
-  }
-  function onAnnotationsChange(next: PdfAnnotation[]) {
-    session.setAnnotations(next);
   }
   function onRotatePages(selectedIndices: number[], deltaDegrees: number) {
     return session.rotatePages(selectedIndices, deltaDegrees);
@@ -161,38 +112,6 @@
   let passwordValue = $state("");
   let unlocking = $state(false);
 
-  let activeHighlightColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
-  let activeBrushColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
-  let activeBrushWidth = $state<number>(DEFAULT_HIGHLIGHT_BRUSH_WIDTH);
-  let activeBrushOpacity = $state<number>(HIGHLIGHT_BRUSH_OPACITY);
-  let activeInkColor = $state<string>(DEFAULT_INK_COLOR);
-  let activeInkWidth = $state<number>(DEFAULT_INK_STROKE_WIDTH);
-  let pendingSelection = $state<PdfTextSelectionResult | null>(null);
-  let selectedAnnotationId = $state<string | null>(null);
-  let textDraft = $state("");
-  let lastDraftAnnotationId: string | null = null;
-  let lastDraftAnnotationNote = "";
-  let suppressNextPageClick = false;
-  let noteTextareaEl = $state<HTMLTextAreaElement | null>(null);
-  let textBoxTextareaEl = $state<HTMLTextAreaElement | null>(null);
-
-  let textBoxDrag = $state<{
-    id: string;
-    mode: "move" | "resize";
-    pageEl: HTMLElement;
-    startX: number;
-    startY: number;
-    originRect: PdfNormalizedRect;
-    currentRect: PdfNormalizedRect;
-  } | null>(null);
-
-  let drawingInk = $state<{
-    pageIndex: number;
-    pageEl: HTMLElement;
-    points: PdfNormalizedPoint[];
-    straightLine: boolean;
-  } | null>(null);
-
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
   let lastLockedPath: string | null = null;
@@ -202,34 +121,6 @@
       img.removeAttribute("src");
     };
   }
-
-  const annotationsByPage = $derived(groupByPage(annotations));
-  const selectedAnnotation = $derived(
-    selectedAnnotationId
-      ? (annotations.find((a) => a.id === selectedAnnotationId) ?? null)
-      : null,
-  );
-  const selectedAnnotationIsBrush = $derived(
-    selectedAnnotation ? isHighlightBrushAnnotation(selectedAnnotation) : false,
-  );
-  const selectedStrokePalette = $derived(
-    selectedAnnotationIsBrush ? HIGHLIGHT_PALETTE : INK_PALETTE,
-  );
-  const selectedStrokeOptions = $derived(
-    selectedAnnotationIsBrush
-      ? HIGHLIGHT_BRUSH_THICKNESS_OPTIONS
-      : INK_THICKNESS_OPTIONS,
-  );
-  const selectedDefaultStrokeWidth = $derived(
-    selectedAnnotationIsBrush
-      ? DEFAULT_HIGHLIGHT_BRUSH_WIDTH
-      : DEFAULT_INK_STROKE_WIDTH,
-  );
-  const selectedTextBoxAnnotation = $derived(
-    selectedAnnotation && selectedAnnotation.kind === "textBox"
-      ? selectedAnnotation
-      : null,
-  );
 
   export function zoomIn() {
     view.zoomBy(15);
@@ -263,7 +154,7 @@
     const editedSession = session;
     bookmarksDrawerRef?.commitPendingRename();
     bookmarksDrawerRef?.commitPendingNoteEdit();
-    commitAnnotationText();
+    annotations.commitText();
     forms.commitAll();
     void textEditing.commit();
     await editedSession.changesApplied();
@@ -310,670 +201,128 @@
     }
   }
 
-  function clearDomSelection() {
-    if (typeof window !== "undefined") {
-      window.getSelection()?.removeAllRanges();
-    }
-    pendingSelection = null;
+  /** Commits what the user is typing on the pages, except in form fields. */
+  function commitPageTyping(): Promise<void> {
+    annotations.commitText();
+    return textEditing.commit();
   }
 
-  function resolveCurrentSelection(): PdfTextSelectionResult | null {
-    if (pendingSelection) return pendingSelection;
-    return view.selectedText();
-  }
-
-  function prepareForToolSwitch() {
-    commitAnnotationText();
-    void textEditing.commit();
-    pendingSelection = null;
-    selectedAnnotationId = null;
+  function finishForAnotherTool() {
+    void commitPageTyping();
+    annotations.forgetPendingSelection();
+    annotations.deselect();
     images.selectedId = null;
   }
 
-  function createTextAnnotation(
-    selection: PdfTextSelectionResult,
-    kind: "highlight" | "underline" | "strikethrough",
-    colorOverride?: string,
-    fromMouseUp = false,
-  ) {
-    const color =
-      colorOverride ??
-      (kind === "highlight"
-        ? activeHighlightColor
-        : kind === "underline"
-          ? DEFAULT_UNDERLINE_COLOR
-          : DEFAULT_STRIKETHROUGH_COLOR);
-    const id = nextUniqueAnnotationId(annotations);
-    const created: PdfAnnotation = {
-      id,
-      kind,
-      pageIndex: selection.pageIndex,
-      rects: selection.rects.map((r) => ({ ...r })),
-      color,
-      quotedText: selection.quotedText,
-      note: "",
-      ...(selection.textRotation !== 0 ? { textRotation: selection.textRotation } : {}),
-    };
-    onAnnotationsChange([...annotations, created]);
-    clearDomSelection();
-    selectedAnnotationId = id;
-    textDraft = "";
-    lastDraftAnnotationId = id;
-    lastDraftAnnotationNote = "";
-    if (fromMouseUp) {
-      suppressNextPageClick = true;
-      setTimeout(() => {
-        suppressNextPageClick = false;
-      }, 0);
-    }
+  function toggleTool(tool: PdfAnnotationTool) {
+    finishForAnotherTool();
+    tools.toggle(tool);
   }
 
-  function handleSelectHighlight(colorHex?: string) {
-    if (colorHex) {
-      activeHighlightColor = colorHex;
-    }
-    const sel = resolveCurrentSelection();
-    if (sel) {
-      createTextAnnotation(sel, "highlight", activeHighlightColor);
-      return;
-    }
-    prepareForToolSwitch();
-    tools.toggle("highlight");
+  /** Marks the selected text, or without any picks up the tool for it. */
+  function handleSelectMarkup(kind: PdfTextMarkupKind) {
+    if (!annotations.markSelectedText(kind)) toggleTool(kind);
   }
 
   function handleSelectHighlightColor(colorHex: string) {
-    activeHighlightColor = colorHex;
-    const sel = resolveCurrentSelection();
-    if (sel) {
-      createTextAnnotation(sel, "highlight", colorHex);
-      return;
-    }
-    if (selectedAnnotation && isTextMarkupKind(selectedAnnotation.kind)) {
-      handleRecolorAnnotation(selectedAnnotation.id, colorHex);
-      return;
-    }
-    prepareForToolSwitch();
+    annotations.highlightColor = colorHex;
+    if (annotations.markSelectedText("highlight")) return;
+    if (annotations.recolorSelectedMarkup(colorHex)) return;
+    finishForAnotherTool();
     tools.active = "highlight";
   }
 
-  function handleSelectUnderline() {
-    const sel = resolveCurrentSelection();
-    if (sel) {
-      createTextAnnotation(sel, "underline");
-      return;
-    }
-    prepareForToolSwitch();
-    tools.toggle("underline");
-  }
-
-  function handleSelectStrikethrough() {
-    const sel = resolveCurrentSelection();
-    if (sel) {
-      createTextAnnotation(sel, "strikethrough");
-      return;
-    }
-    prepareForToolSwitch();
-    tools.toggle("strikethrough");
-  }
-
-  function handleTogglePinNote() {
-    prepareForToolSwitch();
-    tools.toggle("note");
-  }
-
-  function handleToggleTextBox() {
-    prepareForToolSwitch();
-    tools.toggle("textBox");
-  }
-
   function handleSelectPointer() {
-    commitAnnotationText();
-    void textEditing.commit();
-    pendingSelection = null;
-    tools.active = "select";
-  }
-
-  function handleToggleHighlightBrush() {
-    prepareForToolSwitch();
-    tools.toggle("highlightBrush");
-  }
-
-  function handleSelectBrushColor(colorHex: string) {
-    activeBrushColor = colorHex;
-  }
-
-  function handleSelectBrushWidth(widthPt: number) {
-    activeBrushWidth = widthPt;
-  }
-
-  function handleSelectBrushOpacity(opacity: number) {
-    activeBrushOpacity = clampHighlightBrushOpacity(opacity);
-  }
-
-  function handleToggleInk() {
-    prepareForToolSwitch();
-    tools.toggle("ink");
-  }
-
-  function handleToggleEditText() {
-    prepareForToolSwitch();
-    tools.toggle("editText");
-  }
-
-  function handleSelectInkColor(colorHex: string) {
-    activeInkColor = colorHex;
-  }
-
-  function handleSelectInkWidth(widthPt: number) {
-    activeInkWidth = widthPt;
-  }
-
-  function handleUpdateInkOpacity(id: string, opacity: number) {
-    commitAnnotationText();
-    const existing = annotations.find((a) => a.id === id);
-    if (!existing || existing.kind !== "ink") return;
-    onAnnotationsChange(
-      annotations.map((a) =>
-        a.id === id ? { ...a, opacity: clampHighlightBrushOpacity(opacity) } : a,
-      ),
-    );
-  }
-
-  function handleUpdateInkWidth(id: string, widthPt: number) {
-    commitAnnotationText();
-    const existing = annotations.find((a) => a.id === id);
-    if (!existing || existing.kind !== "ink") return;
-    if (Math.abs((existing.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) - widthPt) < 0.01) {
-      return;
-    }
-    onAnnotationsChange(
-      annotations.map((a) => (a.id === id ? { ...a, strokeWidth: widthPt } : a)),
-    );
-  }
-
-  function handleUpdateTextBoxFontSize(id: string, fontSizePt: number) {
-    commitAnnotationText();
-    const existing = annotations.find((a) => a.id === id);
-    if (!existing || existing.kind !== "textBox") return;
-    if (Math.abs((existing.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE) - fontSizePt) < 0.01) {
-      return;
-    }
-    onAnnotationsChange(
-      annotations.map((a) =>
-        a.id === id ? { ...a, fontSize: fontSizePt } : a,
-      ),
-    );
+    void commitPageTyping();
+    annotations.forgetPendingSelection();
+    tools.putDown();
   }
 
   function handleCloseStrip() {
-    commitAnnotationText();
-    void textEditing.commit();
+    finishForAnotherTool();
     windowDrag.cancel();
-    textBoxDrag = null;
+    annotations.reset();
     images.reset();
-    drawingInk = null;
-    tools.active = "select";
-    pendingSelection = null;
-    selectedAnnotationId = null;
-    onCloseAnnotationStrip();
-  }
-
-  function textBoxFontSizePx(annot: PdfAnnotation, layout: PdfPageLayout): number {
-    const pt = annot.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE;
-    return Math.max(10, Math.round(pt * view.scale(layout)));
+    ink.cancel();
+    tools.putDown();
+    session.annotationStripOpen = false;
   }
 
   function handlePageMouseUp() {
     if (locked || !docId) return;
-    if (
-      tools.active === "note" ||
-      tools.active === "textBox" ||
-      tools.isFreehand ||
-      tools.active === "editText" ||
-      textBoxDrag !== null ||
-      images.isDragging ||
-      drawingInk !== null
-    ) {
-      return;
-    }
-    const extracted = view.selectedText();
-    if (!extracted) {
-      pendingSelection = null;
-      return;
-    }
-    onOpenAnnotationStrip();
-    if (
-      tools.active === "highlight" ||
-      tools.active === "underline" ||
-      tools.active === "strikethrough"
-    ) {
-      createTextAnnotation(extracted, tools.active, undefined, true);
-    } else {
-      pendingSelection = extracted;
-    }
-  }
-
-  function clientToNormalizedPoint(
-    clientX: number,
-    clientY: number,
-    pageEl: HTMLElement,
-  ): PdfNormalizedPoint {
-    const rect = pageEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return { x: 0.5, y: 0.5 };
-    }
-    return {
-      x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
-    };
+    if (annotations.isDragging || images.isDragging || ink.isDrawing) return;
+    annotations.takeSelectedText();
   }
 
   function handlePageMouseDown(event: MouseEvent, pageIndex: number) {
     if (locked || !docId || event.button !== 0) return;
-
-    // Starting a new text selection drag in highlight/underline/strikethrough mode
-    // dismisses any open popover so it never blocks dragging across lines below it.
-    if (
-      !tools.isFreehand &&
-      selectedAnnotationId !== null &&
-      (tools.active === "highlight" ||
-        tools.active === "underline" ||
-        tools.active === "strikethrough")
-    ) {
-      clearAnnotationSelection();
+    if (tools.isFreehand) {
+      ink.start(event, pageIndex);
+      return;
     }
+    if (tools.active !== "select" && !tools.markupKind) return;
 
-    // If dragging a text selection that might release outside scrollContainer,
-    // capture the selection on window mouseup too.
-    if (
-      tools.active === "select" ||
-      tools.active === "highlight" ||
-      tools.active === "underline" ||
-      tools.active === "strikethrough"
-    ) {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-testid="pdf-text-layer"]')) {
-        const onWindowMouseUp = (upEvent: MouseEvent) => {
-          window.removeEventListener("mouseup", onWindowMouseUp);
-          const upTarget = upEvent.target as Node | null;
-          if (!upTarget || !view.scrollContainer?.contains(upTarget)) {
-            handlePageMouseUp();
-          }
-        };
-        window.addEventListener("mouseup", onWindowMouseUp, { once: true });
-      }
-    }
+    // Close an open popover, so that it never blocks dragging across the lines below it.
+    if (tools.markupKind) annotations.clearSelection();
 
-    if (!tools.isFreehand) return;
-    const pageEl = event.currentTarget as HTMLElement | null;
-    if (!pageEl) return;
-    event.preventDefault();
-
-    const brushMode = tools.active === "highlightBrush";
-    const strokeColor = brushMode ? activeBrushColor : activeInkColor;
-    const strokeWidth = brushMode ? activeBrushWidth : activeInkWidth;
-    const strokeOpacity = brushMode ? activeBrushOpacity : undefined;
-
-    const startPt = clientToNormalizedPoint(event.clientX, event.clientY, pageEl);
-    drawingInk = {
-      pageIndex,
-      pageEl,
-      points: [startPt],
-      straightLine: event.shiftKey,
-    };
-
-    windowDrag.start(
-      (moveEvent) => {
-        if (!drawingInk) return;
-        const pt = clientToNormalizedPoint(
-          moveEvent.clientX,
-          moveEvent.clientY,
-          drawingInk.pageEl,
-        );
-        const pts = drawingInk.points;
-        if (drawingInk.straightLine || moveEvent.shiftKey) {
-          const origin = pts[0];
-          const rect = drawingInk.pageEl.getBoundingClientRect();
-          const snapped = snapStraightStrokePoint(
-            origin,
-            pt,
-            rect.width,
-            rect.height,
-          );
-          drawingInk = {
-            ...drawingInk,
-            points: [origin, snapped],
-          };
-          return;
-        }
-        const prev = pts[pts.length - 1];
-        const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
-        if (dist >= 0.002 || pts.length < 2) {
-          drawingInk = {
-            ...drawingInk,
-            points: [...pts, pt],
-          };
-        }
+    // The user can also let go of selected text outside the pages.
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('[data-testid="pdf-text-layer"]')) return;
+    window.addEventListener(
+      "mouseup",
+      (upEvent) => {
+        const upTarget = upEvent.target as Node | null;
+        if (!upTarget || !view.scrollContainer?.contains(upTarget)) handlePageMouseUp();
       },
-      () => {
-        const finished = drawingInk;
-        drawingInk = null;
-        if (!finished || finished.points.length === 0) return;
-        const strokes = [finished.points];
-        const bounds = computeInkBounds(strokes);
-        if (!bounds) return;
-        const id = nextUniqueAnnotationId(annotations);
-        const created: PdfAnnotation = {
-          id,
-          kind: "ink",
-          pageIndex: finished.pageIndex,
-          rects: [bounds],
-          color: strokeColor,
-          quotedText: "",
-          note: "",
-          inkStrokes: strokes,
-          strokeWidth,
-          ...(strokeOpacity !== undefined ? { opacity: strokeOpacity } : {}),
-        };
-        onAnnotationsChange([...annotations, created]);
-      },
+      { once: true },
     );
   }
 
-  function startTextBoxDrag(
-    event: MouseEvent,
-    annot: PdfAnnotation,
-    mode: "move" | "resize",
-  ) {
-    if (event.button !== 0 || !annot.rects[0]) return;
-    const handleEl = event.currentTarget as HTMLElement | null;
-    const pageEl = handleEl?.closest<HTMLElement>('[data-testid="pdf-page"]');
-    if (!pageEl) return;
-
-    event.stopPropagation();
-    event.preventDefault();
-    commitAnnotationText();
-    onOpenAnnotationStrip();
-    if (selectedAnnotationId !== annot.id) {
-      selectedAnnotationId = annot.id;
-      textDraft = annot.note;
-    }
-
-    const originRect = { ...annot.rects[0] };
-    textBoxDrag = {
-      id: annot.id,
-      mode,
-      pageEl,
-      startX: event.clientX,
-      startY: event.clientY,
-      originRect,
-      currentRect: { ...originRect },
-    };
-
-    windowDrag.start(
-      (moveEvent) => {
-        if (!textBoxDrag) return;
-        const pageRect = textBoxDrag.pageEl.getBoundingClientRect();
-        if (pageRect.width <= 0 || pageRect.height <= 0) return;
-        const dx = (moveEvent.clientX - textBoxDrag.startX) / pageRect.width;
-        const dy = (moveEvent.clientY - textBoxDrag.startY) / pageRect.height;
-        const nextRect =
-          textBoxDrag.mode === "move"
-            ? clampTextBoxRect({
-                left: textBoxDrag.originRect.left + dx,
-                top: textBoxDrag.originRect.top + dy,
-                width: textBoxDrag.originRect.width,
-                height: textBoxDrag.originRect.height,
-              })
-            : clampTextBoxResizeRect(
-                textBoxDrag.originRect,
-                textBoxDrag.originRect.width + dx,
-                textBoxDrag.originRect.height + dy,
-              );
-        textBoxDrag = { ...textBoxDrag, currentRect: nextRect };
-      },
-      () => {
-        const finished = textBoxDrag;
-        textBoxDrag = null;
-        if (!finished) return;
-        onAnnotationsChange(
-          annotations.map((a) =>
-            a.id === finished.id ? { ...a, rects: [finished.currentRect] } : a,
-          ),
-        );
-      },
-    );
-  }
-
-  function effectiveTextBoxRect(annot: PdfAnnotation): PdfNormalizedRect | null {
-    if (textBoxDrag && textBoxDrag.id === annot.id) {
-      return textBoxDrag.currentRect;
-    }
-    return annot.rects[0] ?? null;
+  function clearPageSelection() {
+    if (annotations.hasSelected) annotations.clearSelection();
+    images.selectedId = null;
   }
 
   function handleBackdropClick(event: MouseEvent) {
     if (locked || !docId) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('[data-testid="pdf-page"]')) return;
-    if (selectedAnnotationId !== null) {
-      clearAnnotationSelection();
-    }
-    if (images.selectedId !== null) {
-      images.selectedId = null;
-    }
-    if (textEditing.isEditing) {
-      void textEditing.commit();
-    }
+    clearPageSelection();
+    void textEditing.commit();
   }
 
   function handlePageClick(event: MouseEvent, pageIndex: number) {
-    if (locked || !docId) return;
-    if (suppressNextPageClick) {
-      suppressNextPageClick = false;
-      return;
-    }
-    if (
-      tools.active === "select" ||
-      tools.active === "highlight" ||
-      tools.active === "underline" ||
-      tools.active === "strikethrough"
-    ) {
-      if (selectedAnnotationId !== null) {
-        clearAnnotationSelection();
-      }
-      if (images.selectedId !== null) {
-        images.selectedId = null;
-      }
-      return;
-    }
-    if (tools.active === "editText") {
-      if (textEditing.isEditing) {
-        void textEditing.commit();
-      }
-      return;
-    }
-    if (tools.active !== "note" && tools.active !== "textBox") return;
-    const pageEl = event.currentTarget as HTMLElement | null;
-    if (!pageEl) return;
-    const pt = clientToNormalizedPoint(event.clientX, event.clientY, pageEl);
-
-    if (tools.active === "textBox") {
-      const boxRect = clampTextBoxRect({
-        left: pt.x,
-        top: pt.y,
-        width: DEFAULT_TEXT_BOX_WIDTH_NORM,
-        height: DEFAULT_TEXT_BOX_HEIGHT_NORM,
-      });
-      const id = nextUniqueAnnotationId(annotations);
-      const created: PdfAnnotation = {
-        id,
-        kind: "textBox",
-        pageIndex,
-        rects: [boxRect],
-        color: DEFAULT_TEXT_BOX_COLOR,
-        quotedText: "",
-        note: "",
-        fontSize: DEFAULT_TEXT_BOX_FONT_SIZE,
-      };
-      onAnnotationsChange([...annotations, created]);
-      tools.active = "select";
-      selectAnnotation(created, true);
-      return;
-    }
-
-    const normX = Math.max(0.02, Math.min(1 - NOTE_PIN_SIZE_NORM - 0.02, pt.x));
-    const normY = Math.max(0.02, Math.min(1 - NOTE_PIN_SIZE_NORM - 0.02, pt.y));
-
-    const id = nextUniqueAnnotationId(annotations);
-    const created: PdfAnnotation = {
-      id,
-      kind: "note",
-      pageIndex,
-      rects: [
-        {
-          left: normX,
-          top: normY,
-          width: NOTE_PIN_SIZE_NORM,
-          height: NOTE_PIN_SIZE_NORM,
-        },
-      ],
-      color: DEFAULT_NOTE_COLOR,
-      quotedText: "",
-      note: "",
-    };
-    onAnnotationsChange([...annotations, created]);
-    tools.active = "select";
-    selectAnnotation(created, true);
-  }
-
-  function selectAnnotation(annot: PdfAnnotation, focusTextarea = false) {
-    commitAnnotationText();
-    onOpenAnnotationStrip();
-    selectedAnnotationId = annot.id;
-    textDraft = annot.note;
-    lastDraftAnnotationId = annot.id;
-    lastDraftAnnotationNote = annot.note;
-    if (focusTextarea) {
-      void tick().then(() => {
-        if (annot.kind === "textBox") {
-          textBoxTextareaEl?.focus();
-        } else {
-          noteTextareaEl?.focus();
-        }
-      });
-    }
-  }
-
-  function commitAnnotationText() {
-    if (!selectedAnnotationId) return;
-    const current = annotations.find((a) => a.id === selectedAnnotationId);
-    if (!current) return;
-    if (
-      current.kind !== "highlight" &&
-      current.kind !== "note" &&
-      current.kind !== "textBox"
-    ) {
-      return;
-    }
-    if (textDraft === current.note) return;
-    const nextText = textDraft;
-    lastDraftAnnotationId = current.id;
-    lastDraftAnnotationNote = nextText;
-    onAnnotationsChange(
-      annotations.map((a) =>
-        a.id === current.id ? { ...a, note: nextText } : a,
-      ),
-    );
-  }
-
-  function clearAnnotationSelection() {
-    commitAnnotationText();
-    selectedAnnotationId = null;
-    lastDraftAnnotationId = null;
-    lastDraftAnnotationNote = "";
-  }
-
-  function handleRecolorAnnotation(id: string, colorHex: string) {
-    commitAnnotationText();
-    const existing = annotations.find((a) => a.id === id);
-    if (!existing || sameHexColor(existing.color, colorHex)) {
-      return;
-    }
-    onAnnotationsChange(
-      annotations.map((a) => (a.id === id ? { ...a, color: colorHex } : a)),
-    );
+    if (locked || !docId || annotations.takeSuppressedClick()) return;
+    const { active } = tools;
+    if (active === "select" || tools.markupKind) clearPageSelection();
+    else if (active === "editText") void textEditing.commit();
+    else if (active === "note" || active === "textBox") annotations.place(event, pageIndex, active);
   }
 
   function handleViewerKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented || locked || !docId || pageManagerOpen) return;
+
+    if (event.key === "Escape") {
+      if (textEditing.isEditing) textEditing.cancel();
+      else if (annotations.hasSelected) annotations.clearSelection();
+      else if (images.selectedId !== null) images.selectedId = null;
+      else if (tools.active !== "select") handleSelectPointer();
+      else return;
+      event.preventDefault();
+      return;
+    }
+
     const target = event.target as HTMLElement | null;
     const isInput =
       target instanceof HTMLInputElement ||
       target instanceof HTMLTextAreaElement ||
       target instanceof HTMLSelectElement ||
       Boolean(target?.isContentEditable);
-
-    if (event.key === "Escape") {
-      if (textEditing.isEditing) {
-        event.preventDefault();
-        textEditing.cancel();
-        return;
-      }
-      if (selectedAnnotationId !== null) {
-        event.preventDefault();
-        clearAnnotationSelection();
-        return;
-      }
-      if (images.selectedId !== null) {
-        event.preventDefault();
-        images.selectedId = null;
-        return;
-      }
-      if (tools.active !== "select") {
-        event.preventDefault();
-        handleSelectPointer();
-        return;
-      }
-      return;
-    }
-
-    if ((event.key === "Delete" || event.key === "Backspace") && !isInput) {
-      if (selectedAnnotationId !== null) {
-        event.preventDefault();
-        handleDeleteAnnotation(selectedAnnotationId);
-        return;
-      }
-      if (images.selectedId !== null) {
-        event.preventDefault();
-        images.delete(images.selectedId);
-      }
-    }
-  }
-
-  function handleUpdateAnnotationNote(id: string, nextNote: string) {
-    const existing = annotations.find((a) => a.id === id);
-    if (!existing || existing.note === nextNote) return;
-    onAnnotationsChange(
-      annotations.map((a) => (a.id === id ? { ...a, note: nextNote } : a)),
-    );
-    if (selectedAnnotationId === id) {
-      textDraft = nextNote;
-    }
-  }
-
-  function handleDeleteAnnotation(id: string) {
-    if (!annotations.some((a) => a.id === id)) return;
-    if (selectedAnnotationId === id) {
-      selectedAnnotationId = null;
-      textDraft = "";
-    }
-    onAnnotationsChange(annotations.filter((a) => a.id !== id));
-  }
-
-  function handleNavigateAnnotation(annot: PdfAnnotation) {
-    view.scrollTo(annotationScrollTop(view.layout.layouts, annot));
-    selectAnnotation(annot, false);
+    if ((event.key !== "Delete" && event.key !== "Backspace") || isInput) return;
+    if (annotations.hasSelected) annotations.deleteSelected();
+    else if (images.selectedId !== null) images.delete(images.selectedId);
+    else return;
+    event.preventDefault();
   }
 
   async function handleUnlockSubmit(event: SubmitEvent) {
@@ -987,22 +336,13 @@
     }
   }
 
-  /** Goes on with the same items after saving gave them other ids. */
-  async function followIds(ids: PdfFollowedIds) {
-    const keepTypingTextBox = keepTyping(textBoxTextareaEl);
-    selectedAnnotationId = followId(ids.annotations, selectedAnnotationId);
-    lastDraftAnnotationId = followId(ids.annotations, lastDraftAnnotationId);
-    if (textBoxDrag) {
-      const id = followId(ids.annotations, textBoxDrag.id);
-      textBoxDrag = id === null ? null : { ...textBoxDrag, id };
-    }
-    void forms.followIds(ids, view.scrollContainer);
-    void bookmarksDrawerRef?.followIds(ids);
-    await tick();
-    keepTypingTextBox(textBoxTextareaEl);
-  }
-
-  $effect(() => session.onIdsFollowed((ids) => void followIds(ids)));
+  $effect(() =>
+    session.onIdsFollowed((ids) => {
+      void annotations.followIds(ids);
+      void forms.followIds(ids, view.scrollContainer);
+      void bookmarksDrawerRef?.followIds(ids);
+    }),
+  );
 
   // Reset per-document state when switching PDF tabs or unlocking
   $effect(() => {
@@ -1015,14 +355,11 @@
       textEditing.reset();
       images.reset();
       search.reset();
-      tools.active = "select";
-      pendingSelection = null;
-      selectedAnnotationId = null;
+      tools.putDown();
       forms.reset();
-      textDraft = "";
       windowDrag.cancel();
-      textBoxDrag = null;
-      drawingInk = null;
+      annotations.reset();
+      ink.cancel();
     }
   });
 
@@ -1033,7 +370,7 @@
       lastPagesVersion = currentVersion;
       view.invalidate();
       textEditing.invalidate();
-      pendingSelection = null;
+      annotations.forgetPendingSelection();
     }
   });
 
@@ -1051,45 +388,22 @@
   const view = new PdfPageView(host, () =>
     tools.active === "editText" ? textEditing.requestBlocks : null,
   );
+  const annotations = new PdfAnnotationEditing(host, view, tools, windowDrag);
+  const ink = new PdfInkDrawing(host, tools, windowDrag);
   const textEditing = new PdfTextEditing(host, tools);
   const images = new PdfImageEditing(host, {
     view,
     tools,
     windowDrag,
-    commitTyping: () => {
-      commitAnnotationText();
-      return textEditing.commit();
-    },
+    commitTyping: commitPageTyping,
     onSelect: () => {
-      onOpenAnnotationStrip();
-      selectedAnnotationId = null;
+      session.annotationStripOpen = true;
+      annotations.deselect();
     },
     onError: (message) => onError(message),
   });
   const forms = new PdfFormFilling(host);
   const search = new PdfSearch(host, view, () => findBarOpen);
-
-  // Sync draft text only when switching annotations or when current.note changed externally (e.g. Undo/Redo)
-  $effect(() => {
-    const current = selectedAnnotation;
-    if (!current) {
-      if (selectedAnnotationId !== null) {
-        selectedAnnotationId = null;
-        textDraft = "";
-      }
-      lastDraftAnnotationId = null;
-      lastDraftAnnotationNote = "";
-      return;
-    }
-    if (
-      current.id !== lastDraftAnnotationId ||
-      current.note !== lastDraftAnnotationNote
-    ) {
-      textDraft = current.note;
-      lastDraftAnnotationId = current.id;
-      lastDraftAnnotationNote = current.note;
-    }
-  });
 
   // Focus password field cleanly when locked or retrying after any wrong password attempt
   $effect(() => {
@@ -1222,41 +536,42 @@
     {#if annotationStripOpen}
       <PdfAnnotationStrip
         activeTool={tools.active}
-        {activeHighlightColor}
-        {activeBrushColor}
-        {activeBrushWidth}
-        {activeBrushOpacity}
-        {activeInkColor}
-        {activeInkWidth}
-        hasTextSelection={pendingSelection !== null}
+        activeHighlightColor={annotations.highlightColor}
+        activeBrushColor={ink.brushColor}
+        activeBrushWidth={ink.brushWidth}
+        activeBrushOpacity={ink.brushOpacity}
+        activeInkColor={ink.penColor}
+        activeInkWidth={ink.penWidth}
+        hasTextSelection={annotations.hasPendingSelection}
         editTextNoBlocks={textEditing.findsNothingOn(view.visibleLayouts)}
-        selectedTextBoxColor={selectedTextBoxAnnotation?.color ?? null}
-        selectedTextBoxFontSize={selectedTextBoxAnnotation?.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE}
+        selectedTextBoxColor={annotations.selectedTextBox?.color ?? null}
+        selectedTextBoxFontSize={annotations.selectedTextBox?.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE}
         onSelectPointer={handleSelectPointer}
-        onSelectHighlight={handleSelectHighlight}
-        onToggleHighlightBrush={handleToggleHighlightBrush}
+        onSelectHighlight={(colorHex) => {
+          if (colorHex) annotations.highlightColor = colorHex;
+          handleSelectMarkup("highlight");
+        }}
+        onToggleHighlightBrush={() => toggleTool("highlightBrush")}
         onSelectHighlightColor={handleSelectHighlightColor}
-        onSelectBrushColor={handleSelectBrushColor}
-        onSelectBrushWidth={handleSelectBrushWidth}
-        onSelectBrushOpacity={handleSelectBrushOpacity}
-        onSelectUnderline={handleSelectUnderline}
-        onSelectStrikethrough={handleSelectStrikethrough}
-        onTogglePinNote={handleTogglePinNote}
-        onToggleTextBox={handleToggleTextBox}
+        onSelectBrushColor={(colorHex) => (ink.brushColor = colorHex)}
+        onSelectBrushWidth={(widthPt) => (ink.brushWidth = widthPt)}
+        onSelectBrushOpacity={(opacity) => (ink.brushOpacity = clampHighlightBrushOpacity(opacity))}
+        onSelectUnderline={() => handleSelectMarkup("underline")}
+        onSelectStrikethrough={() => handleSelectMarkup("strikethrough")}
+        onTogglePinNote={() => toggleTool("note")}
+        onToggleTextBox={() => toggleTool("textBox")}
         onSelectTextBoxColor={(colorHex) => {
-          if (selectedTextBoxAnnotation) {
-            handleRecolorAnnotation(selectedTextBoxAnnotation.id, colorHex);
-          }
+          const textBox = annotations.selectedTextBox;
+          if (textBox) annotations.recolor(textBox.id, colorHex);
         }}
         onSelectTextBoxFontSize={(fontSizePt) => {
-          if (selectedTextBoxAnnotation) {
-            handleUpdateTextBoxFontSize(selectedTextBoxAnnotation.id, fontSizePt);
-          }
+          const textBox = annotations.selectedTextBox;
+          if (textBox) annotations.setFontSize(textBox.id, fontSizePt);
         }}
-        onToggleInk={handleToggleInk}
-        onSelectInkColor={handleSelectInkColor}
-        onSelectInkWidth={handleSelectInkWidth}
-        onToggleEditText={handleToggleEditText}
+        onToggleInk={() => toggleTool("ink")}
+        onSelectInkColor={(colorHex) => (ink.penColor = colorHex)}
+        onSelectInkWidth={(widthPt) => (ink.penWidth = widthPt)}
+        onToggleEditText={() => toggleTool("editText")}
         onInsertImage={() => void images.insert()}
         onClose={handleCloseStrip}
       />
@@ -1268,15 +583,15 @@
           bind:this={bookmarksDrawerRef}
           {docId}
           {bookmarks}
-          {annotations}
+          annotations={session.annotations}
           onNavigate={handleNavigateBookmark}
           onAddBookmark={handleAddBookmark}
           onRenameBookmark={handleRenameBookmark}
           onReorderBookmark={handleReorderBookmark}
           onDeleteBookmark={handleDeleteBookmark}
-          onNavigateAnnotation={handleNavigateAnnotation}
-          onUpdateAnnotationNote={handleUpdateAnnotationNote}
-          onDeleteAnnotation={handleDeleteAnnotation}
+          onNavigateAnnotation={(annot) => annotations.goTo(annot)}
+          onUpdateAnnotationNote={annotations.setNote}
+          onDeleteAnnotation={annotations.delete}
           onClose={onCloseBookmarksDrawer}
         />
       {/if}
@@ -1295,7 +610,6 @@
         style={`height: ${view.layout.totalHeight}px; width: ${view.stageWidth}px;`}
       >
         {#each view.visiblePages as item (item.layout.pageIndex)}
-          {const pageAnnotations = $derived(annotationsByPage.get(item.layout.pageIndex) ?? [])}
           <div
             data-testid="pdf-page"
             data-page-index={item.layout.pageIndex}
@@ -1338,424 +652,20 @@
               pageHeight={item.layout.height}
             />
 
-            {#if pageAnnotations.some((a) => a.kind === "ink") || (drawingInk && drawingInk.pageIndex === item.layout.pageIndex)}
-              <svg
-                data-testid="pdf-ink-layer"
-                viewBox={`0 0 ${item.layout.width} ${item.layout.height}`}
-                class="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-              >
-                {#each pageAnnotations as annot (annot.id)}
-                  {#if annot.kind === "ink" && annot.inkStrokes}
-                    <g
-                      role="button"
-                      tabindex={tools.worksOnPage ? -1 : 0}
-                      data-testid="pdf-annotation"
-                      data-annotation-id={annot.id}
-                      data-annotation-kind="ink"
-                      data-annotation-color={annot.color}
-                      data-stroke-width={annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH}
-                      aria-label={`${annotationDisplayLabel(annot)} on page ${annot.pageIndex + 1}`}
-                      style={isHighlightBrushAnnotation(annot) ? "mix-blend-mode: multiply;" : undefined}
-                      onmousedown={(e) => {
-                        if (!tools.worksOnPage) e.stopPropagation();
-                      }}
-                      onclick={(e) => {
-                        if (tools.worksOnPage) return;
-                        e.stopPropagation();
-                        selectAnnotation(annot, false);
-                      }}
-                      onkeydown={(e) => {
-                        if (tools.worksOnPage) return;
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          selectAnnotation(annot, false);
-                        }
-                      }}
-                    >
-                      {#each annot.inkStrokes as stroke, strokeIdx (strokeIdx)}
-                        <path
-                          d={buildSmoothSvgPath(stroke, item.layout.width, item.layout.height)}
-                          fill="none"
-                          stroke="transparent"
-                          stroke-width={Math.max(14, (annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * view.scale(item.layout) + 10)}
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          pointer-events={tools.worksOnPage ? "none" : "stroke"}
-                          class="cursor-pointer"
-                        />
-                        <path
-                          d={buildSmoothSvgPath(stroke, item.layout.width, item.layout.height)}
-                          fill="none"
-                          stroke={annot.color}
-                          stroke-opacity={annot.opacity ?? 1}
-                          stroke-width={(annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * view.scale(item.layout)}
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          pointer-events="none"
-                        />
-                      {/each}
-                      {#if selectedAnnotationId === annot.id && annot.rects[0]}
-                        <rect
-                          x={annot.rects[0].left * item.layout.width}
-                          y={annot.rects[0].top * item.layout.height}
-                          width={annot.rects[0].width * item.layout.width}
-                          height={annot.rects[0].height * item.layout.height}
-                          fill="none"
-                          stroke="#18181B"
-                          stroke-width="1"
-                          stroke-dasharray="4 3"
-                          pointer-events="none"
-                        />
-                      {/if}
-                    </g>
-                  {/if}
-                {/each}
-                {#if drawingInk && drawingInk.pageIndex === item.layout.pageIndex}
-                  <path
-                    data-testid="pdf-ink-preview"
-                    d={buildSmoothSvgPath(drawingInk.points, item.layout.width, item.layout.height)}
-                    fill="none"
-                    stroke={tools.active === "highlightBrush" ? activeBrushColor : activeInkColor}
-                    stroke-opacity={tools.active === "highlightBrush" ? activeBrushOpacity : 1}
-                    stroke-width={(tools.active === "highlightBrush" ? activeBrushWidth : activeInkWidth) * view.scale(item.layout)}
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    style={tools.active === "highlightBrush" ? "mix-blend-mode: multiply;" : undefined}
-                    pointer-events="none"
-                  />
-                {/if}
-              </svg>
-            {/if}
-
-            {#if pageAnnotations.length > 0}
-              <div class="pointer-events-none absolute inset-0">
-                {#each pageAnnotations as annot (annot.id)}
-                  {#if annot.kind === "note"}
-                    {#if annot.rects[0]}
-                      <button
-                        type="button"
-                        data-testid="pdf-annotation"
-                        data-annotation-id={annot.id}
-                        data-annotation-kind="note"
-                        data-annotation-color={annot.color}
-                        aria-label={annot.note ? `Note: ${annot.note}` : `Pinned Note on page ${annot.pageIndex + 1}`}
-                        onmousedown={(e) => {
-                          if (!tools.worksOnPage) e.stopPropagation();
-                        }}
-                        onclick={(e) => {
-                          if (tools.worksOnPage) return;
-                          e.stopPropagation();
-                          selectAnnotation(annot, true);
-                        }}
-                        style={`left: ${annot.rects[0].left * 100}%; top: ${annot.rects[0].top * 100}%; background-color: ${annot.color};`}
-                        class={`${tools.worksOnPage ? "pointer-events-none" : "pointer-events-auto"} absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-[11px] font-bold text-zinc-900 shadow-sm ring-1 ring-black/25 hover:scale-110 ${
-                          selectedAnnotationId === annot.id ? "ring-2 ring-zinc-900" : ""
-                        }`}
-                      >
-                        ✎
-                      </button>
-                    {/if}
-                  {:else if annot.kind === "textBox"}
-                    {#if effectiveTextBoxRect(annot)}
-                      <div
-                        data-testid="pdf-annotation"
-                        data-annotation-id={annot.id}
-                        data-annotation-kind="textBox"
-                        data-annotation-color={annot.color}
-                        onmousedown={(e) => {
-                          if (!tools.worksOnPage) e.stopPropagation();
-                        }}
-                        onclick={(e) => {
-                          if (tools.worksOnPage) return;
-                          e.stopPropagation();
-                          selectAnnotation(annot, true);
-                        }}
-                        onkeydown={(e) => {
-                          if (e.key === "Escape") {
-                            e.stopPropagation();
-                            clearAnnotationSelection();
-                          }
-                        }}
-                        role="presentation"
-                        style={`left: ${(effectiveTextBoxRect(annot)!.left) * 100}%; top: ${(effectiveTextBoxRect(annot)!.top) * 100}%; width: ${(effectiveTextBoxRect(annot)!.width) * 100}%; height: ${(effectiveTextBoxRect(annot)!.height) * 100}%; color: ${annot.color};`}
-                        class={`${tools.worksOnPage ? "pointer-events-none" : "pointer-events-auto"} absolute flex flex-col rounded border bg-white/90 shadow-xs ${
-                          selectedAnnotationId === annot.id
-                            ? "z-20 border-zinc-900 ring-1 ring-zinc-900/40"
-                            : "border-zinc-400/70 hover:border-zinc-600"
-                        }`}
-                      >
-                        {#if selectedAnnotationId === annot.id}
-                          <div
-                            onmousedown={(e) => startTextBoxDrag(e, annot, "move")}
-                            onclick={(e) => e.stopPropagation()}
-                            role="presentation"
-                            class="flex shrink-0 cursor-move items-center justify-between gap-1 border-b border-zinc-200 bg-zinc-100/90 px-1 py-0.5 text-[10px] text-zinc-600 select-none"
-                          >
-                            <button
-                              type="button"
-                              data-testid="textbox-move-handle"
-                              aria-label="Move Text Box"
-                              title="Drag to move Text Box"
-                              onmousedown={(e) => startTextBoxDrag(e, annot, "move")}
-                              onclick={(e) => e.stopPropagation()}
-                              class="cursor-move rounded px-1 font-medium hover:bg-zinc-200"
-                            >
-                              ⋮⋮ Move
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Delete Text Box"
-                              title="Delete Text Box"
-                              onmousedown={(e) => e.stopPropagation()}
-                              onclick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteAnnotation(annot.id);
-                              }}
-                              class="rounded px-1 font-medium text-red-600 hover:bg-red-50"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                          <textarea
-                            bind:this={textBoxTextareaEl}
-                            bind:value={textDraft}
-                            aria-label="Text Box content"
-                            placeholder="Type text…"
-                            onblur={commitAnnotationText}
-                            onmousedown={(e) => e.stopPropagation()}
-                            onclick={(e) => e.stopPropagation()}
-                            style={`font-size: ${textBoxFontSizePx(annot, item.layout)}px; color: ${annot.color};`}
-                            class="min-h-0 flex-1 resize-none bg-transparent px-1.5 py-1 leading-snug outline-none"
-                          ></textarea>
-                          <button
-                            type="button"
-                            data-testid="textbox-resize-handle"
-                            aria-label="Resize Text Box"
-                            title="Drag to resize Text Box"
-                            onmousedown={(e) => startTextBoxDrag(e, annot, "resize")}
-                            onclick={(e) => e.stopPropagation()}
-                            class="absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-xs border border-zinc-900 bg-white shadow-xs"
-                          ></button>
-                        {:else}
-                          <div
-                            style={`font-size: ${textBoxFontSizePx(annot, item.layout)}px;`}
-                            class="h-full w-full overflow-hidden whitespace-pre-wrap break-words px-1.5 py-1 leading-snug"
-                          >
-                            {annot.note || "Text Box"}
-                          </div>
-                        {/if}
-                      </div>
-                    {/if}
-                  {:else if annot.kind !== "ink"}
-                    {#each annot.rects as rect, rectIdx (rectIdx)}
-                      <button
-                        type="button"
-                        data-testid={rectIdx === 0 ? "pdf-annotation" : "pdf-annotation-segment"}
-                        data-annotation-id={annot.id}
-                        data-annotation-kind={annot.kind}
-                        data-annotation-color={annot.color}
-                        aria-label={`${annotationKindLabel(annot.kind)}: ${annot.quotedText || `Page ${annot.pageIndex + 1}`}`}
-                        onmousedown={(e) => {
-                          if (!tools.worksOnPage) e.stopPropagation();
-                        }}
-                        onclick={(e) => {
-                          if (tools.worksOnPage) return;
-                          e.stopPropagation();
-                          selectAnnotation(annot, false);
-                        }}
-                        style={`left: ${rect.left * 100}%; top: ${rect.top * 100}%; width: ${rect.width * 100}%; height: ${rect.height * 100}%; ${
-                          annot.kind === "highlight"
-                            ? `background-color: ${annot.color}70;`
-                            : annot.kind === "underline"
-                              ? `border-${textBaselineSide(annot)}: 2px solid ${annot.color};`
-                              : ""
-                        }`}
-                        class={`${tools.worksOnPage ? "pointer-events-none" : "pointer-events-auto"} absolute cursor-pointer rounded-[2px] border-0 p-0 ${
-                          selectedAnnotationId === annot.id ? "ring-1 ring-zinc-900/70" : ""
-                        }`}
-                      >
-                        {#if annot.kind === "strikethrough"}
-                          <span
-                            style={`background-color: ${annot.color};`}
-                            class={`pointer-events-none absolute ${
-                              isSideways(annot.textRotation ?? 0)
-                                ? "bottom-0 left-1/2 top-0 w-[2px] -translate-x-1/2"
-                                : "left-0 right-0 top-1/2 h-[2px] -translate-y-1/2"
-                            }`}
-                          ></span>
-                        {/if}
-                        {#if rectIdx === 0 && annot.kind === "highlight" && annot.note.trim().length > 0}
-                          <span
-                            data-testid="highlight-note-badge"
-                            title={annot.note}
-                            class="pointer-events-none absolute -right-1.5 -top-1.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-zinc-900 text-[8px] text-white shadow-xs"
-                          >
-                            ✎
-                          </span>
-                        {/if}
-                      </button>
-                    {/each}
-                  {/if}
-                {/each}
-              </div>
-            {/if}
-
-            {#if selectedAnnotation && selectedAnnotation.kind !== "textBox" && selectedAnnotation.pageIndex === item.layout.pageIndex && selectedAnnotation.rects[0]}
-              <div
-                data-testid="pdf-annotation-popover"
-                role="dialog"
-                tabindex="-1"
-                aria-label={`${annotationDisplayLabel(selectedAnnotation)} details`}
-                onmousedown={(e) => e.stopPropagation()}
-                onclick={(e) => e.stopPropagation()}
-                onkeydown={(e) => {
-                  if (e.key === "Escape") {
-                    e.stopPropagation();
-                    clearAnnotationSelection();
-                  }
-                }}
-                style={`left: ${Math.min(68, Math.max(2, selectedAnnotation.rects[0].left * 100))}%; top: ${Math.min(82, (selectedAnnotation.rects[0].top + selectedAnnotation.rects[0].height) * 100 + 2)}%;`}
-                class="absolute z-30 w-64 rounded-lg border border-zinc-200 bg-white p-3 text-xs shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
-              >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-semibold text-zinc-800 dark:text-zinc-100">
-                      {annotationDisplayLabel(selectedAnnotation)}
-                    </span>
-                    <div class="flex items-center gap-1">
-                      <button
-                        type="button"
-                        aria-label="Delete annotation"
-                        onclick={() => handleDeleteAnnotation(selectedAnnotation.id)}
-                        class="rounded px-1.5 py-0.5 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/60"
-                      >
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Close annotation popover"
-                        onclick={clearAnnotationSelection}
-                        class="rounded px-1 py-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                      >
-                        &#x2715;
-                      </button>
-                    </div>
-                  </div>
-
-                  {#if selectedAnnotation.quotedText}
-                    <p class="mt-1.5 line-clamp-2 border-l-2 border-zinc-300 pl-2 text-[11px] italic text-zinc-600 dark:border-zinc-700 dark:text-zinc-400">
-                      {selectedAnnotation.quotedText}
-                    </p>
-                  {/if}
-
-                  {#if selectedAnnotation.kind === "ink"}
-                    <div class="mt-2 flex items-center gap-1.5">
-                      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
-                      {#each selectedStrokePalette as swatch (swatch.id)}
-                        <button
-                          type="button"
-                          aria-label={`Recolor ${swatch.name}`}
-                          title={swatch.name}
-                          onclick={() =>
-                            handleRecolorAnnotation(selectedAnnotation.id, swatch.hex)
-                          }
-                          style={`background-color: ${swatch.hex};`}
-                          class={`h-4 w-4 rounded-full ${
-                            sameHexColor(selectedAnnotation.color, swatch.hex)
-                              ? "ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
-                              : "ring-1 ring-black/15"
-                          }`}
-                        ></button>
-                      {/each}
-                    </div>
-                    <div class="mt-2 flex items-center gap-1">
-                      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Size</span>
-                      {#each selectedStrokeOptions as opt (opt.id)}
-                        <button
-                          type="button"
-                          onclick={() => handleUpdateInkWidth(selectedAnnotation.id, opt.widthPt)}
-                          class={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                            Math.abs((selectedAnnotation.strokeWidth ?? selectedDefaultStrokeWidth) - opt.widthPt) < 0.01
-                              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                              : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      {/each}
-                    </div>
-                    {#if selectedAnnotationIsBrush}
-                      <div class="mt-2 flex items-center gap-2">
-                        <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Opacity</span>
-                        <input
-                          type="range"
-                          aria-label="Selected brush opacity"
-                          min={Math.round(MIN_HIGHLIGHT_BRUSH_OPACITY * 100)}
-                          max={Math.round(MAX_HIGHLIGHT_BRUSH_OPACITY * 100)}
-                          step={5}
-                          value={Math.round((selectedAnnotation.opacity ?? HIGHLIGHT_BRUSH_OPACITY) * 100)}
-                          oninput={(e) =>
-                            handleUpdateInkOpacity(
-                              selectedAnnotation.id,
-                              Number((e.currentTarget as HTMLInputElement).value) / 100,
-                            )}
-                          class="h-1.5 flex-1 cursor-pointer accent-zinc-800 dark:accent-zinc-200"
-                        />
-                        <span class="w-8 text-right text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300">
-                          {Math.round((selectedAnnotation.opacity ?? HIGHLIGHT_BRUSH_OPACITY) * 100)}%
-                        </span>
-                      </div>
-                    {/if}
-                  {:else if selectedAnnotation.kind !== "note"}
-                    <div class="mt-2 flex items-center gap-1.5">
-                      <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Color</span>
-                      {#each HIGHLIGHT_PALETTE as swatch (swatch.id)}
-                        <button
-                          type="button"
-                          aria-label={`Recolor ${swatch.name}`}
-                          title={swatch.name}
-                          onclick={() =>
-                            handleRecolorAnnotation(selectedAnnotation.id, swatch.hex)
-                          }
-                          style={`background-color: ${swatch.hex};`}
-                          class={`h-4 w-4 rounded-full ${
-                            sameHexColor(selectedAnnotation.color, swatch.hex)
-                              ? "ring-2 ring-zinc-900 ring-offset-1 dark:ring-zinc-100 dark:ring-offset-zinc-900"
-                              : "ring-1 ring-black/15"
-                          }`}
-                        ></button>
-                      {/each}
-                    </div>
-                  {/if}
-
-                  {#if selectedAnnotation.kind === "highlight" || selectedAnnotation.kind === "note"}
-                    <label class="mt-2 block">
-                      <span class="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                        {selectedAnnotation.kind === "highlight" ? "Attached Note" : "Note"}
-                      </span>
-                      <textarea
-                        bind:this={noteTextareaEl}
-                        bind:value={textDraft}
-                        rows="3"
-                        aria-label="Annotation note"
-                        placeholder="Add a note…"
-                        onblur={commitAnnotationText}
-                        class="w-full resize-none rounded border border-zinc-300 bg-white px-2 py-1.5 text-xs text-zinc-900 outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                      ></textarea>
-                    </label>
-                    <div class="mt-2 flex justify-end">
-                      <button
-                        type="button"
-                        onclick={clearAnnotationSelection}
-                        class="rounded bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-                      >
-                        Save Note
-                      </button>
-                    </div>
-                  {/if}
-              </div>
-            {/if}
-
+            <PdfInkLayer
+              {annotations}
+              {ink}
+              layout={item.layout}
+              scale={view.scale(item.layout)}
+              clickThrough={tools.worksOnPage}
+            />
+            <PdfAnnotationLayer
+              {annotations}
+              pageIndex={item.layout.pageIndex}
+              scale={view.scale(item.layout)}
+              clickThrough={tools.worksOnPage}
+            />
+            <PdfAnnotationPopover {annotations} pageIndex={item.layout.pageIndex} />
             <PdfSearchLayer {search} pageIndex={item.layout.pageIndex} />
 
             <PdfTextBlockLayer {textEditing} pageIndex={item.layout.pageIndex} />

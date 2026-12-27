@@ -1,3 +1,5 @@
+import { isTextMarkupKind, type PdfTextMarkupKind } from "./pdfAnnotations";
+
 export type PdfAnnotationTool =
   | "select"
   | "highlight"
@@ -14,6 +16,10 @@ export class PdfTools {
   active = $state<PdfAnnotationTool>("select");
   readonly isFreehand = $derived.by(
     () => this.active === "ink" || this.active === "highlightBrush",
+  );
+  /** What the user marks text with, if the tool does that. */
+  readonly markupKind = $derived.by<PdfTextMarkupKind | null>(() =>
+    isTextMarkupKind(this.active) ? this.active : null,
   );
   /** Clicks and drags belong to the page, not to what is shown on it. */
   readonly worksOnPage = $derived.by(() => this.active !== "select");

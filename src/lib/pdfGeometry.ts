@@ -91,3 +91,16 @@ export function rotateNormalizedRect(
       return { left, top, width, height };
   }
 }
+
+/** Where on a page a point of the window is, at most on its edge. */
+export function normalizedPointIn(
+  page: { left: number; top: number; width: number; height: number },
+  clientX: number,
+  clientY: number,
+): PdfNormalizedPoint {
+  if (page.width <= 0 || page.height <= 0) return { x: 0.5, y: 0.5 };
+  return {
+    x: Math.max(0, Math.min(1, (clientX - page.left) / page.width)),
+    y: Math.max(0, Math.min(1, (clientY - page.top) / page.height)),
+  };
+}

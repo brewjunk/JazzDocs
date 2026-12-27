@@ -3,6 +3,7 @@ import {
   clampNormalizedRect,
   clampNormalizedResizeRect,
   nextUniqueId,
+  normalizedPointIn,
   rotateNormalizedPoint,
   rotateNormalizedRect,
 } from "./pdfGeometry";
@@ -80,5 +81,12 @@ describe("turning positions along with their page", () => {
   it("turns a point clockwise", () => {
     close(rotateNormalizedPoint({ x: 0.1, y: 0.2 }, 90), { x: 0.8, y: 0.1 });
     close(rotateNormalizedPoint({ x: 0.1, y: 0.2 }, 360), { x: 0.1, y: 0.2 });
+  });
+
+  it("finds a point of the window on a page, at most on its edge", () => {
+    const page = { left: 100, top: 50, width: 200, height: 400 };
+    expect(normalizedPointIn(page, 150, 250)).toEqual({ x: 0.25, y: 0.5 });
+    expect(normalizedPointIn(page, 0, 900)).toEqual({ x: 0, y: 1 });
+    expect(normalizedPointIn({ ...page, width: 0 }, 150, 250)).toEqual({ x: 0.5, y: 0.5 });
   });
 });

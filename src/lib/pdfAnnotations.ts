@@ -197,7 +197,14 @@ export function annotationKindLabel(kind: PdfAnnotationKind): string {
   }
 }
 
-export function isTextMarkupKind(kind: PdfAnnotationKind): boolean {
+export type PdfTextMarkupKind = "highlight" | "underline" | "strikethrough";
+
+/** Whether the user can type text into this kind of Annotation. */
+export function hasEditableText(kind: PdfAnnotationKind): boolean {
+  return kind === "highlight" || kind === "note" || kind === "textBox";
+}
+
+export function isTextMarkupKind(kind: string): kind is PdfTextMarkupKind {
   return (
     kind === "highlight" || kind === "underline" || kind === "strikethrough"
   );
@@ -217,6 +224,17 @@ export function textBaselineSide(
     default:
       return "bottom";
   }
+}
+
+/** The box of a note placed at a point, kept a little away from the edges of the page. */
+export function notePinRect(point: PdfNormalizedPoint): PdfNormalizedRect {
+  const max = 1 - NOTE_PIN_SIZE_NORM - 0.02;
+  return {
+    left: Math.max(0.02, Math.min(max, point.x)),
+    top: Math.max(0.02, Math.min(max, point.y)),
+    width: NOTE_PIN_SIZE_NORM,
+    height: NOTE_PIN_SIZE_NORM,
+  };
 }
 
 export function clampTextBoxRect(rect: PdfNormalizedRect): PdfNormalizedRect {
@@ -302,6 +320,27 @@ export function snapStraightStrokePoint(
     return { x: start.x, y: current.y };
   }
   return { x: current.x, y: current.y };
+}
+
+const MIN_STROKE_STEP_NORM = 0.002;
+
+/**
+ * Continues a stroke to a point. With the size of the page the stroke becomes one straight line.
+ * Returns the same points when the mouse has hardly moved.
+ */
+export function extendStroke(
+  points: PdfNormalizedPoint[],
+  point: PdfNormalizedPoint,
+  straightOnPage: { width: number; height: number } | null,
+): PdfNormalizedPoint[] {
+  const start = points[0];
+  if (straightOnPage) {
+    const { width, height } = straightOnPage;
+    return [start, snapStraightStrokePoint(start, point, width, height)];
+  }
+  const last = points[points.length - 1];
+  const step = Math.hypot(point.x - last.x, point.y - last.y);
+  return step >= MIN_STROKE_STEP_NORM || points.length < 2 ? [...points, point] : points;
 }
 
 export function buildSmoothSvgPath(

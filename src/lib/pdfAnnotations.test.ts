@@ -4,12 +4,15 @@ import {
   annotationDisplayLabel,
   clampHighlightBrushOpacity,
   DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
+  extendStroke,
   extractSelectionFromPdfPages,
   HIGHLIGHT_BRUSH_OPACITY,
   HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
   isHighlightBrushAnnotation,
   MAX_HIGHLIGHT_BRUSH_OPACITY,
   MIN_HIGHLIGHT_BRUSH_OPACITY,
+  NOTE_PIN_SIZE_NORM,
+  notePinRect,
   snapStraightStrokePoint,
   textBaselineSide,
 } from "./pdfAnnotations";
@@ -197,5 +200,35 @@ describe("pdfAnnotations helpers", () => {
       textBaselineSide({ ...annot, textRotation }),
     );
     expect(sides).toEqual(["bottom", "left", "top", "right"]);
+  });
+});
+
+describe("Placing and drawing Annotations", () => {
+  it("adds points to a stroke only when the mouse really moved", () => {
+    const start = { x: 0.1, y: 0.1 };
+    const next = { x: 0.2, y: 0.15 };
+    const stroke = extendStroke([start], next, null);
+    expect(stroke).toEqual([start, next]);
+    expect(extendStroke(stroke, { x: 0.2005, y: 0.15 }, null)).toBe(stroke);
+  });
+
+  it("turns a stroke into one straight line", () => {
+    const points = [
+      { x: 0.1, y: 0.1 },
+      { x: 0.2, y: 0.3 },
+      { x: 0.3, y: 0.2 },
+    ];
+    // Nearly horizontal, so it becomes exactly horizontal.
+    expect(extendStroke(points, { x: 0.8, y: 0.11 }, { width: 600, height: 800 })).toEqual([
+      { x: 0.1, y: 0.1 },
+      { x: 0.8, y: 0.1 },
+    ]);
+  });
+
+  it("keeps a note away from the edges of the page", () => {
+    expect(notePinRect({ x: 0.4, y: 0.6 })).toMatchObject({ left: 0.4, top: 0.6 });
+    const corner = notePinRect({ x: 1, y: 0 });
+    expect(corner.left + NOTE_PIN_SIZE_NORM).toBeCloseTo(0.98);
+    expect(corner.top).toBe(0.02);
   });
 });
