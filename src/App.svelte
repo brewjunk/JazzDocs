@@ -19,11 +19,11 @@
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
   import { DocumentClosing } from "./lib/documentClosing.svelte";
+  import { DocumentRecovery } from "./lib/documentRecovery.svelte";
   import { DocumentSaving } from "./lib/documentSaving.svelte";
   import {
     acceptDiskVersion,
     keepOwnVersion,
-    restoreMarkdownTab,
   } from "./lib/markdownTabState";
   import { unsupportedCharactersMessage } from "./lib/markdownPdfReport";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
@@ -45,8 +45,6 @@
     AppPreferences,
     JazzDocsIpc,
     MarkdownTemplateInfo,
-    RecoverySnapshot,
-    RecoveryTab,
     ShareBlockedReason,
     ShareChannel,
   } from "./lib/ipc";
@@ -140,11 +138,12 @@
   const recent = new RecentDocuments(ipc);
   const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
+  const isRunning = () => startupReady && !closing.isClosing;
   const saving = new DocumentSaving(host, {
     documents,
     preferences,
     recent,
-    isRunning: () => startupReady && !closing.isClosing,
+    isRunning,
   });
   const closing: DocumentClosing = new DocumentClosing(host, {
     documents,
@@ -152,6 +151,7 @@
     recent,
     saving,
   });
+  const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
   documents.onClosed((id) => {
     delete pdfEditChoiceByTab[id];
     if (documents.all.length === 0) {
@@ -160,28 +160,10 @@
     }
   });
 
-  function isTabRecoveredUnsaved(tab: OpenDocumentTab): boolean {
-    if (tab.kind === "markdown") {
-      return tab.recovered && tab.content !== tab.diskContent;
-    }
-    return (
-      tab.session.recovered &&
-      (tab.session.deferredRecoveryOverlay !== null || tab.session.isDirty)
-    );
-  }
-
   const activeTab = $derived(documents.active);
   const activeMarkdownTab = $derived(documents.activeMarkdown);
   const activePdfTab = $derived(documents.activePdf);
   const activePdfSession = $derived(activePdfTab?.session ?? null);
-
-  const recoveredUnsavedTabs = $derived(
-    documents.all.filter((t) => isTabRecoveredUnsaved(t)),
-  );
-
-  const activeRecoveredTab = $derived(
-    activeTab && isTabRecoveredUnsaved(activeTab) ? activeTab : null,
-  );
 
   const canViewActive = $derived(
     activeMarkdownTab !== null ||
@@ -797,89 +779,6 @@
     errorMessage = null;
   }
 
-  function buildRecoverySnapshot(): RecoverySnapshot {
-    const tabs: RecoveryTab[] = documents.all.map((tab) => {
-      if (tab.kind === "markdown") {
-        return {
-          kind: "markdown",
-          tabId: tab.id,
-          path: tab.path,
-          title: tab.title,
-          content: tab.content,
-          diskContent: tab.diskContent,
-          hasUnsavedChanges: tab.content !== tab.diskContent,
-        };
-      }
-      const s = tab.session;
-      if (s.locked && s.deferredRecoveryOverlay) {
-        return {
-          kind: "pdf",
-          tabId: tab.id,
-          path: s.path,
-          title: s.title,
-          pendingOverlay: s.deferredRecoveryOverlay,
-          hasUnsavedChanges: true,
-        };
-      }
-      return {
-        kind: "pdf",
-        tabId: tab.id,
-        path: s.path,
-        title: s.title,
-        pendingOverlay: s.buildRecoveryOverlay(),
-        hasUnsavedChanges: s.isDirty,
-        docId: s.docId,
-      };
-    });
-    return {
-      version: 1,
-      activeTabId: documents.activeId,
-      tabs,
-    };
-  }
-
-  async function discardRecoveredTab(tab: OpenDocumentTab) {
-    if (tab.kind === "markdown") {
-      if (tab.path === null) {
-        documents.close(tab.id);
-      } else {
-        acceptDiskVersion(tab, tab.externalChangeContent ?? tab.diskContent);
-        errorMessage = null;
-      }
-      return;
-    }
-    await tab.session.discardRecovered();
-  }
-
-  async function handleSaveAllRecovered() {
-    for (const tab of [...recoveredUnsavedTabs]) {
-      await saving.save(tab);
-    }
-  }
-
-  async function handleDiscardAllRecovered() {
-    for (const tab of [...recoveredUnsavedTabs]) {
-      await discardRecoveredTab(tab);
-    }
-    if (recoveredUnsavedTabs.length === 0 && documents.all.length === 0) {
-      void ipc.clearRecoveryCache();
-    }
-  }
-
-  $effect(() => {
-    if (!startupReady || closing.isClosing) return;
-    const snapshot = buildRecoverySnapshot();
-    const timer = window.setTimeout(() => {
-      if (closing.isClosing) return;
-      ipc.saveRecoverySnapshot(snapshot).catch(() => {
-        // Saved again with the next change.
-      });
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  });
-
   function handleCloseDocument() {
     if (documents.activeId) {
       handleCloseTab(documents.activeId);
@@ -1292,65 +1191,8 @@
         recoverySnapshot.tabs.length > 0 &&
         !ipc.isSecondaryWindow()
       ) {
-        let activeRestoredId: string | null = null;
-        for (const rTab of recoverySnapshot.tabs) {
-          if (disposed) return;
-          if (rTab.kind === "markdown") {
-            let diskContent: string | null = null;
-            let title = rTab.title;
-            if (rTab.path !== null) {
-              try {
-                const diskDoc = await ipc.openMarkdownDocument(rTab.path);
-                if (disposed) {
-                  if (diskDoc.path) void ipc.unwatchMarkdownDocument(diskDoc.path);
-                  return;
-                }
-                diskContent = diskDoc.content;
-                title = diskDoc.title;
-              } catch {
-                // Source file may have been moved/deleted; preserve recovered buffer anyway.
-              }
-            }
-            const id = documents.addMarkdown(
-              {
-                path: rTab.path,
-                title,
-                content: rTab.content,
-              },
-              restoreMarkdownTab(rTab, diskContent),
-            );
-            if (recoverySnapshot.activeTabId === rTab.tabId) {
-              activeRestoredId = id;
-            }
-          } else {
-            try {
-              const loaded = await documents.load(rTab.path, () => disposed);
-              if (!loaded) return;
-              if (recoverySnapshot.activeTabId === rTab.tabId) {
-                activeRestoredId = loaded.id;
-              }
-              if (rTab.hasUnsavedChanges) {
-                const pdfTab = documents.all.find(
-                  (t): t is PdfTab => t.kind === "pdf" && t.id === loaded.id,
-                );
-                if (pdfTab) {
-                  if (loaded.opened && pdfTab.session.docId) {
-                    await pdfTab.session.applyRecoveredOverlay(
-                      rTab.pendingOverlay,
-                      () => disposed,
-                      rTab.editedVersion,
-                    );
-                  } else if (pdfTab.session.locked) {
-                    pdfTab.session.deferredRecoveryOverlay = rTab.pendingOverlay;
-                    pdfTab.session.recovered = true;
-                  }
-                }
-              }
-            } catch {
-              // Skip PDF Documents that were moved or deleted before recovery
-            }
-          }
-        }
+        const activeRestoredId = await recovery.restore(recoverySnapshot, () => disposed);
+        if (disposed) return;
         if (documents.all.length > 0) {
           documents.activate(activeRestoredId ?? documents.all[0].id);
           await recent.refresh();
@@ -1582,36 +1424,30 @@
     </div>
   {/if}
 
-  {#if activeRecoveredTab || recoveredUnsavedTabs.length > 0}
+  {#if recovery.recoveredTabs.length > 0}
     <div
       data-testid="recovery-banner"
       role="status"
       class="flex items-center justify-between gap-4 border-b border-emerald-200 bg-emerald-50/80 px-4 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
     >
       <span>
-        {#if activeRecoveredTab}
-          Recovered unsaved changes for {tabTitle(activeRecoveredTab)} after an unexpected exit.
+        {#if recovery.shownTab}
+          Recovered unsaved changes for {tabTitle(recovery.shownTab)} after an unexpected exit.
         {:else}
-          Recovered unsaved changes in {recoveredUnsavedTabs.length} {recoveredUnsavedTabs.length === 1 ? "Document" : "Documents"} after an unexpected exit.
+          Recovered unsaved changes in {recovery.recoveredTabs.length} {recovery.recoveredTabs.length === 1 ? "Document" : "Documents"} after an unexpected exit.
         {/if}
       </span>
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          onclick={() =>
-            void (activeRecoveredTab
-              ? saving.save(activeRecoveredTab)
-              : handleSaveAllRecovered())}
+          onclick={() => void recovery.save()}
           class="rounded bg-emerald-900 px-2.5 py-1 font-medium text-white hover:bg-emerald-800 dark:bg-emerald-200 dark:text-emerald-950 dark:hover:bg-emerald-100"
         >
           Save
         </button>
         <button
           type="button"
-          onclick={() =>
-            void (activeRecoveredTab
-              ? discardRecoveredTab(activeRecoveredTab)
-              : handleDiscardAllRecovered())}
+          onclick={() => void recovery.discard()}
           class="rounded border border-emerald-300 bg-white px-2.5 py-1 font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-200 dark:hover:bg-emerald-950"
         >
           Discard
