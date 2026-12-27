@@ -165,6 +165,8 @@ export interface FakeIpcController {
   sharedDocuments: FakeShareCall[];
   revealedPaths: string[];
   openedExternalUrls: string[];
+  /** How often Default apps was opened in Windows Settings. */
+  defaultAppsSettingsCalls: number;
   openedCustomTemplatesDirs: string[];
   lastSaveMarkdownDefaultName: string | null;
   lastSavePdfDefaultName: string | null;
@@ -493,6 +495,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     lastSaveMarkdownDefaultName: null,
     lastSavePdfDefaultName: null,
     newWindowCalls: 0,
+    defaultAppsSettingsCalls: 0,
     setMarkdownTemplates(next: MarkdownTemplateInfo[]) {
       markdownTemplates = next.map((t) => ({ ...t }));
     },
@@ -1264,6 +1267,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async openExternalUrl(url: string): Promise<void> {
       openedExternalUrls.push(url);
+    },
+    async openDefaultAppsSettings(): Promise<void> {
+      controller.defaultAppsSettingsCalls += 1;
     },
     async pickOpenPdfPath(): Promise<string | null> {
       return nextOpenPdfPath;

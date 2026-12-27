@@ -606,6 +606,14 @@ async fn open_external_url(core: State<'_, Arc<AppCore>>, url: String) -> Result
 }
 
 #[tauri::command]
+async fn open_default_apps_settings(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
+    run_blocking_core(core, "Open Default apps", move |core| {
+        core.open_default_apps_settings().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
@@ -735,6 +743,7 @@ pub fn run() {
             share_document,
             reveal_in_explorer,
             open_external_url,
+            open_default_apps_settings,
             take_launch_paths,
             set_context_menu_item,
             open_new_window,

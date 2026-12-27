@@ -606,6 +606,10 @@ impl AppCore {
         self.desktop_adapter.open_url_in_browser(&validated)
     }
 
+    pub fn open_default_apps_settings(&self) -> Result<(), CoreError> {
+        self.desktop_adapter.open_default_apps_settings()
+    }
+
     pub fn export_markdown_to_pdf(
         &self,
         content: &str,

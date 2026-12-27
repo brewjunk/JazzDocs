@@ -1331,6 +1331,24 @@ describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
     expect(screen.getByTestId("titlebar-app-logo")).toHaveAttribute("alt", "JazzDocs Markdown");
   });
 
+  it("offers to be the default app until that is turned off, and keeps it in the Help menu", async () => {
+    window.localStorage.removeItem("jazzdocs.hideDefaultAppPrompt");
+    const fake = createFakeIpc();
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    const banner = await screen.findByTestId("default-app-banner");
+    await user.click(within(banner).getByRole("button", { name: "Don't show again" }));
+    expect(screen.queryByTestId("default-app-banner")).not.toBeInTheDocument();
+    expect(window.localStorage.getItem("jazzdocs.hideDefaultAppPrompt")).toBe("1");
+    expect(fake.defaultAppsSettingsCalls).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Help" }));
+    await user.click(screen.getByRole("menuitem", { name: /Set as Default App/i }));
+    expect(fake.defaultAppsSettingsCalls).toBe(1);
+    expect(screen.queryByRole("menuitem", { name: /Set as Default App/i })).not.toBeInTheDocument();
+  });
+
   it("shows an explicit confirmation dialog with Show in Folder before opening Gmail", async () => {
     const fake = createFakeIpc({
       files: { "C:/Docs/share.md": "# Share me" },

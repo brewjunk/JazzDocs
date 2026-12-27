@@ -56,6 +56,7 @@
     onShareGmail: () => void;
     onOpenHelp: () => void;
     onOpenEditModeGuide: () => void;
+    onSetDefaultApp: () => void;
     onOpenAbout: () => void;
     onCloseDocument: () => void;
     onToggleAutoSave: () => void;
@@ -124,6 +125,7 @@
     onShareGmail,
     onOpenHelp,
     onOpenEditModeGuide,
+    onSetDefaultApp,
     onOpenAbout,
     onCloseDocument,
     onToggleAutoSave,
@@ -687,6 +689,14 @@
             <span>Edit Mode Guide</span>
           </button>
           <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={onSetDefaultApp}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Set as Default App…</span>
+          </button>
           <button
             type="button"
             role="menuitem"

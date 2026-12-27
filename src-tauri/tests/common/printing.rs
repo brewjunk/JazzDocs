@@ -59,6 +59,10 @@ impl DesktopAdapter for RecordingPrinter {
         Ok(())
     }
 
+    fn open_default_apps_settings(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     fn reveal_in_explorer(&self, _: &Path) -> Result<(), CoreError> {
         Ok(())
     }

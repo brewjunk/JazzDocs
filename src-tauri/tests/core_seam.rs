@@ -489,6 +489,10 @@ impl DesktopAdapter for RecordingDesktopAdapter {
         Ok(())
     }
 
+    fn open_default_apps_settings(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     fn reveal_in_explorer(&self, _path: &Path) -> Result<(), CoreError> {
         Ok(())
     }

@@ -431,6 +431,8 @@ export interface JazzDocsIpc {
   shareDocument(request: ShareDocumentRequest): Promise<ShareDocumentResponse>;
   revealInExplorer(path: string): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
+  /** Opens Default apps in Windows Settings, at JazzDocs if it was installed as a package. */
+  openDefaultAppsSettings(): Promise<void>;
   pickOpenDocumentPath(): Promise<string | null>;
   pickOpenPdfPath(): Promise<string | null>;
   pickOpenImagePath(): Promise<string | null>;

@@ -14,9 +14,20 @@ pub trait DesktopAdapter: Send + Sync {
     fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError>;
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
+    fn open_default_apps_settings(&self) -> Result<(), CoreError>;
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError>;
     fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         self.reveal_in_explorer(path)
+    }
+}
+
+/// The Default apps page of Windows Settings. Only the packaged app has an identity by which
+/// Windows can show its own entry there. The identity comes from `msix/AppxManifest.template.xml`.
+pub fn default_apps_settings_uri(is_packaged: bool) -> &'static str {
+    if is_packaged {
+        "ms-settings:defaultapps?registeredAUMID=brewjunk.JazzDocs_nhpd9qa7wysaa!JazzDocs"
+    } else {
+        "ms-settings:defaultapps"
     }
 }
 
@@ -33,6 +44,7 @@ mod win {
     use std::path::{Path, PathBuf};
     use std::ptr;
 
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const SW_SHOWNORMAL: i32 = 1;
@@ -88,6 +100,10 @@ mod win {
             dw_flags: u32,
         ) -> *mut c_void;
         fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
+        fn GetCurrentPackageFullName(
+            package_full_name_length: *mut u32,
+            package_full_name: *mut u16,
+        ) -> i32;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
         fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
         fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
@@ -725,9 +741,28 @@ mod win {
 
     pub fn open_url_in_browser(url: &str) -> Result<(), CoreError> {
         let validated = crate::ipc_validation::validate_external_url(url)?;
+        shell_open(&validated, "Failed to open URL in default browser")
+    }
+
+    pub fn open_default_apps_settings() -> Result<(), CoreError> {
+        shell_open(
+            super::default_apps_settings_uri(is_packaged()),
+            "Failed to open Default apps in Windows Settings",
+        )
+    }
+
+    /// Whether the app runs from its MSIX package.
+    fn is_packaged() -> bool {
+        let mut length = 0;
+        // SAFETY: With a length of 0, Windows only writes the required length to `length`.
+        let result = unsafe { GetCurrentPackageFullName(&mut length, ptr::null_mut()) };
+        result == ERROR_INSUFFICIENT_BUFFER
+    }
+
+    fn shell_open(target: &str, failure: &str) -> Result<(), CoreError> {
         let _com_guard = ComStaGuard::init();
         let verb = to_wide_null(OsStr::new("open"));
-        let target = to_wide_null(OsStr::new(&validated));
+        let target = to_wide_null(OsStr::new(target));
 
         // SAFETY: `verb` and `target` are valid null-terminated UTF-16 buffers alive across the call.
         let result = unsafe {
@@ -742,9 +777,7 @@ mod win {
         };
 
         if result <= 32 {
-            return Err(CoreError::Desktop(format!(
-                "Failed to open URL in default browser (code {result})"
-            )));
+            return Err(CoreError::Desktop(format!("{failure} (code {result})")));
         }
         Ok(())
     }
@@ -800,6 +833,18 @@ impl DesktopAdapter for WindowsDesktopAdapter {
         Err(CoreError::Desktop(format!(
             "Opening '{url}' in browser is only supported on Windows"
         )))
+    }
+
+    #[cfg(windows)]
+    fn open_default_apps_settings(&self) -> Result<(), CoreError> {
+        win::open_default_apps_settings()
+    }
+
+    #[cfg(not(windows))]
+    fn open_default_apps_settings(&self) -> Result<(), CoreError> {
+        Err(CoreError::Desktop(
+            "Setting the default app is only supported on Windows".to_string(),
+        ))
     }
 
     #[cfg(windows)]

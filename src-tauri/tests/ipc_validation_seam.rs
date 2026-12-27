@@ -47,6 +47,10 @@ impl DesktopAdapter for RecordingDesktopAdapter {
         Ok(())
     }
 
+    fn open_default_apps_settings(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         self.revealed_paths.lock().unwrap().push(path.to_path_buf());
         Ok(())
@@ -88,6 +92,7 @@ fn open_external_url_allowlists_http_https_mailto_and_blocks_disallowed_schemes(
         "vbscript:msgbox(1)",
         "data:text/html,<script>alert(1)</script>",
         "ms-msdt:/id PCWDiagnostic",
+        "ms-settings:defaultapps",
         r"C:\Windows\System32\cmd.exe",
         r"\\server\share\payload.exe",
         "https://example.com/\r\nInjected: 1",

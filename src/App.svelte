@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import AboutModal from "./components/AboutModal.svelte";
+  import DefaultAppBanner from "./components/DefaultAppBanner.svelte";
   import FloatingZoomSlider from "./components/FloatingZoomSlider.svelte";
   import EditModeGuideModal from "./components/EditModeGuideModal.svelte";
   import HelpModal from "./components/HelpModal.svelte";
@@ -19,6 +20,7 @@
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
   import { AppStartup } from "./lib/appStartup.svelte";
+  import { DefaultAppPrompt } from "./lib/defaultAppPrompt.svelte";
   import { DocumentClosing } from "./lib/documentClosing.svelte";
   import { DocumentOpening } from "./lib/documentOpening.svelte";
   import { DocumentRecovery } from "./lib/documentRecovery.svelte";
@@ -124,6 +126,7 @@
       await pdfViewerRef?.commitPendingEdits();
     },
   };
+  const defaultAppPrompt = new DefaultAppPrompt(host);
   const recent = new RecentDocuments(ipc);
   const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
@@ -986,6 +989,10 @@
     });
   });
 
+  $effect(() => {
+    if (startup.isReady) defaultAppPrompt.offer();
+  });
+
   function handleContextMenuItem() {
     if (isMarkdownActive) handleToggleSplitPane();
     else handleToggleAnnotationStrip();
@@ -1100,6 +1107,7 @@
           openMenu = null;
           editModeGuide.show();
         }}
+        onSetDefaultApp={() => void defaultAppPrompt.openSettings()}
         onOpenAbout={() => {
           openMenu = null;
           aboutModalOpen = true;
@@ -1369,6 +1377,14 @@
         </button>
       </div>
     </div>
+  {/if}
+
+  {#if defaultAppPrompt.isShown && !isFullscreen}
+    <DefaultAppBanner
+      onSetDefault={() => void defaultAppPrompt.openSettings()}
+      onDismiss={defaultAppPrompt.dismiss}
+      onDontShowAgain={defaultAppPrompt.dontShowAgain}
+    />
   {/if}
 
   <main class="relative flex flex-1 flex-col overflow-hidden">
