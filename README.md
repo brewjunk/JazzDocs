@@ -23,6 +23,10 @@ That's expected. JazzDocs is a small free app and its installer isn't code-signe
 
 Only download JazzDocs from the releases page above.
 
+## Privacy
+
+JazzDocs has no accounts, advertising or tracking. See the [Privacy Policy](https://github.com/brewjunk/JazzDocs/blob/main/PRIVACY.md) for details.
+
 ## Build from Source
 
 You'll need Windows, [Node.js](https://nodejs.org/) (22+), [Rust](https://rustup.rs/), and the Visual Studio C++ Build Tools.
