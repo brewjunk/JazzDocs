@@ -5,7 +5,23 @@ A minimalist Windows desktop PDF & Markdown viewer and editor. Built with Tauri,
 
 ## Download
 
-Download the latest Windows x64 installer (`.exe` or `.msi`) from [GitHub Releases](https://github.com/brewjunk/JazzDocs/releases/latest).
+Download the latest Windows x64 installer (`.exe` or `.msi`) from [GitHub Releases](https://github.com/brewjunk/JazzDocs/releases/latest) and run it. No build tools needed.
+
+### Windows shows a warning?
+
+That's expected. JazzDocs is a small free app and its installer isn't code-signed yet, so Windows doesn't recognise the publisher. To install it:
+
+1. If your browser blocks the download, choose **Keep**.
+2. Open the installer. On **"Windows protected your PC"**, click **More info**.
+3. Click **Run anyway** and follow the installer.
+
+### Is it safe?
+
+- **Open source:** you can read all the code here, or build it yourself.
+- **Tested:** automated tests run on every change.
+- **Local:** no account needed, and your documents stay on your PC unless you share them.
+
+Only download JazzDocs from the releases page above.
 
 ## Build from Source
 
