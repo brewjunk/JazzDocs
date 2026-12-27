@@ -18,6 +18,7 @@
   import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
+  import { DocumentClosing } from "./lib/documentClosing.svelte";
   import { DocumentSaving } from "./lib/documentSaving.svelte";
   import {
     acceptDiskVersion,
@@ -40,12 +41,6 @@
   import { withOrderedWrites } from "./lib/orderedWrites";
   import { pathsEqual } from "./lib/paths";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
-  import {
-    evaluateCloseRequest,
-    selectTargetTabs,
-    type CloseCandidateTab,
-    type CloseTarget,
-  } from "./lib/unsavedCloseGuard";
   import type {
     AppPreferences,
     JazzDocsIpc,
@@ -77,11 +72,6 @@
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
   let startupReady = $state(false);
-  /** The window takes no input any more, because nothing typed from now on would be saved. */
-  let closingCleanly = $state(false);
-  let isReadyToClose = false;
-  let unsavedCloseTarget = $state<CloseTarget | null>(null);
-  let unsavedCloseBusy = $state(false);
   let openMenu = $state<MenuId>(null);
   let helpModalOpen = $state(false);
   let aboutModalOpen = $state(false);
@@ -154,13 +144,16 @@
     documents,
     preferences,
     recent,
-    isRunning: () => startupReady && !closingCleanly,
+    isRunning: () => startupReady && !closing.isClosing,
+  });
+  const closing: DocumentClosing = new DocumentClosing(host, {
+    documents,
+    preferences,
+    recent,
+    saving,
   });
   documents.onClosed((id) => {
     delete pdfEditChoiceByTab[id];
-    if (unsavedCloseTarget?.kind === "tab" && unsavedCloseTarget.tabId === id) {
-      unsavedCloseTarget = null;
-    }
     if (documents.all.length === 0) {
       errorMessage = null;
       findBarMode = "closed";
@@ -788,175 +781,8 @@
     documents.persistSession();
   }
 
-  async function performWindowClose() {
-    if (closingCleanly) return;
-    closingCleanly = true;
-    unsavedCloseTarget = null;
-    documents.persistSession();
-    documents.releaseAll();
-    await saving.settled(documents.all);
-    await ipc.writesFinished();
-    try {
-      await ipc.markCleanShutdown();
-    } catch {
-      // The app tries once more when it exits.
-    }
-    isReadyToClose = true;
-    void ipc.closeWindow();
-  }
-
-  function executeImmediateClose(target: CloseTarget) {
-    if (target.kind === "tab") {
-      documents.close(target.tabId);
-    } else {
-      void performWindowClose();
-    }
-  }
-
-  function buildCloseCandidates(): CloseCandidateTab[] {
-    return documents.all.map((tab) => ({
-      id: tab.id,
-      kind: tab.kind,
-      title: tabTitle(tab),
-      path: tabPath(tab),
-      isDirty: isTabDirty(tab),
-      canAutoSave: saving.canAutoSave(tab),
-    }));
-  }
-
-  const unsavedCloseTabs = $derived.by<CloseCandidateTab[]>(() => {
-    if (!unsavedCloseTarget) return [];
-    return selectTargetTabs(buildCloseCandidates(), unsavedCloseTarget).filter(
-      (t) => t.isDirty,
-    );
-  });
-
-  function getDirtyTargetTabs(target: CloseTarget): OpenDocumentTab[] {
-    if (target.kind === "tab") {
-      const found = documents.find(target.tabId);
-      return found && isTabDirty(found) ? [found] : [];
-    }
-    return documents.all.filter((t) => isTabDirty(t));
-  }
-
-  async function requestClose(target: CloseTarget) {
-    openMenu = null;
-    if (unsavedCloseBusy || closingCleanly) return;
-
-    if (
-      activePdfTab &&
-      !activePdfTab.session.locked &&
-      (target.kind === "window" || target.tabId === activePdfTab.id)
-    ) {
-      await pdfViewerRef?.commitPendingEdits();
-    }
-
-    // A Document that is being saved right now needs no question, but one with an edit that is
-    // still being applied does.
-    await saving.settled(
-      documents.all.filter((t) => target.kind === "window" || t.id === target.tabId),
-    );
-
-    const initial = evaluateCloseRequest(
-      buildCloseCandidates(),
-      target,
-      preferences.autoSave,
-    );
-    for (const tabId of initial.tabsToAutoSave) {
-      await saving.autoSaveNow(tabId);
-    }
-
-    const remaining = evaluateCloseRequest(
-      buildCloseCandidates(),
-      target,
-      false,
-    );
-    if (remaining.tabsRequiringPrompt.length === 0) {
-      unsavedCloseTarget = null;
-      executeImmediateClose(target);
-      return;
-    }
-
-    unsavedCloseTarget = target;
-  }
-
   function handleCloseTab(id: string) {
-    void requestClose({ kind: "tab", tabId: id });
-  }
-
-  function handleCancelUnsavedClose() {
-    if (unsavedCloseBusy) return;
-    unsavedCloseTarget = null;
-  }
-
-  function handleUnsavedIgnoreChanges() {
-    const target = unsavedCloseTarget;
-    if (!target || unsavedCloseBusy) return;
-    unsavedCloseTarget = null;
-    executeImmediateClose(target);
-  }
-
-  async function handleUnsavedSaveNow() {
-    const target = unsavedCloseTarget;
-    if (!target || unsavedCloseBusy) return;
-    const tabsToSave = getDirtyTargetTabs(target);
-    unsavedCloseBusy = true;
-    try {
-      for (const tab of tabsToSave) {
-        if (!documents.find(tab.id)) continue;
-        if (tab.kind === "pdf" && (tab.session.locked || !tab.session.docId)) {
-          errorMessage = `Unlock ${tab.session.title} before saving, or choose Ignore Changes.`;
-          unsavedCloseTarget = null;
-          return;
-        }
-        await saving.save(tab);
-        if (isTabDirty(tab)) {
-          unsavedCloseTarget = null;
-          return;
-        }
-      }
-      unsavedCloseTarget = null;
-      executeImmediateClose(target);
-    } finally {
-      unsavedCloseBusy = false;
-    }
-  }
-
-  async function handleUnsavedSaveCopy() {
-    const target = unsavedCloseTarget;
-    if (!target || unsavedCloseBusy) return;
-    const tabsToCopy = getDirtyTargetTabs(target);
-    unsavedCloseBusy = true;
-    try {
-      for (const tab of tabsToCopy) {
-        if (!documents.find(tab.id)) continue;
-        if (tab.kind === "markdown") {
-          if (!(await saving.copyMarkdown(tab))) {
-            unsavedCloseTarget = null;
-            return;
-          }
-        } else {
-          if (tab.session.locked || !tab.session.docId) {
-            errorMessage = `Unlock ${tab.session.title} before saving a copy, or choose Ignore Changes.`;
-            unsavedCloseTarget = null;
-            return;
-          }
-          if (activePdfTab?.id === tab.id) {
-            await pdfViewerRef?.commitPendingEdits();
-          }
-          const copyPath = await tab.session.saveCopy();
-          if (!copyPath) {
-            unsavedCloseTarget = null;
-            return;
-          }
-          await recent.refresh();
-        }
-      }
-      unsavedCloseTarget = null;
-      executeImmediateClose(target);
-    } finally {
-      unsavedCloseBusy = false;
-    }
+    void closing.request({ kind: "tab", tabId: id });
   }
 
   function handleReloadExternal() {
@@ -969,10 +795,6 @@
     if (!activeMarkdownTab || activeMarkdownTab.externalChangeContent === null) return;
     keepOwnVersion(activeMarkdownTab);
     errorMessage = null;
-  }
-
-  function handleCloseWindow() {
-    void requestClose({ kind: "window" });
   }
 
   function buildRecoverySnapshot(): RecoverySnapshot {
@@ -1045,10 +867,10 @@
   }
 
   $effect(() => {
-    if (!startupReady || closingCleanly) return;
+    if (!startupReady || closing.isClosing) return;
     const snapshot = buildRecoverySnapshot();
     const timer = window.setTimeout(() => {
-      if (closingCleanly) return;
+      if (closing.isClosing) return;
       ipc.saveRecoverySnapshot(snapshot).catch(() => {
         // Saved again with the next change.
       });
@@ -1213,7 +1035,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || closingCleanly) return;
+    if (event.defaultPrevented || closing.isClosing) return;
     if (event.key === "F1") {
       event.preventDefault();
       openMenu = null;
@@ -1228,10 +1050,8 @@
       return;
     }
     if (event.key === "Escape") {
-      if (unsavedCloseTarget !== null) {
-        if (!unsavedCloseBusy) {
-          unsavedCloseTarget = null;
-        }
+      if (closing.isAsking) {
+        closing.cancel();
         return;
       }
       if (shareDialog) {
@@ -1391,11 +1211,7 @@
     }
 
     void ipc
-      .onWindowCloseRequested(() => {
-        if (isReadyToClose) return true;
-        void requestClose({ kind: "window" });
-        return false;
-      })
+      .onWindowCloseRequested(closing.onWindowCloseRequested)
       .then((unlisten) => {
         if (disposed) {
           unlisten();
@@ -1598,7 +1414,7 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-{#if closingCleanly}
+{#if closing.isClosing}
   <div
     role="status"
     class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md bg-zinc-900 px-3 py-1.5 text-xs text-white dark:bg-zinc-100 dark:text-zinc-900"
@@ -1608,7 +1424,7 @@
 {/if}
 
 <div
-  inert={closingCleanly}
+  inert={closing.isClosing}
   class={`relative flex h-screen flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 ${
     isFullscreen
       ? "rounded-none border-0"
@@ -1717,7 +1533,7 @@
         onToggleTheme={() => void preferences.toggleTheme()}
         onMinimize={() => void ipc.minimizeWindow()}
         onToggleMaximize={() => void ipc.toggleMaximizeWindow()}
-        onCloseWindow={handleCloseWindow}
+        onCloseWindow={() => void closing.request({ kind: "window" })}
       />
     </div>
   {/if}
@@ -2199,14 +2015,14 @@
     />
   {/if}
 
-  {#if unsavedCloseTarget !== null && unsavedCloseTabs.length > 0}
+  {#if closing.unsavedTabs.length > 0}
     <UnsavedChangesModal
-      tabs={unsavedCloseTabs}
-      busy={unsavedCloseBusy}
-      onSaveNow={() => void handleUnsavedSaveNow()}
-      onSaveCopy={() => void handleUnsavedSaveCopy()}
-      onIgnoreChanges={handleUnsavedIgnoreChanges}
-      onCancel={handleCancelUnsavedClose}
+      tabs={closing.unsavedTabs}
+      busy={closing.isBusy}
+      onSaveNow={() => void closing.saveNow()}
+      onSaveCopy={() => void closing.saveCopy()}
+      onIgnoreChanges={closing.ignoreChanges}
+      onCancel={closing.cancel}
     />
   {/if}
 
