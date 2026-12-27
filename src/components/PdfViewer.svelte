@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import type { JazzDocsIpc, PdfBookmarkItem } from "../lib/ipc";
   import { PdfAnnotationEditing } from "../lib/pdfAnnotationEditing.svelte";
   import {
@@ -35,6 +34,7 @@
   import PdfInkLayer from "./PdfInkLayer.svelte";
   import PdfPageManager from "./PdfPageManager.svelte";
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
+  import PdfPasswordPrompt from "./PdfPasswordPrompt.svelte";
   import PdfSearchLayer from "./PdfSearchLayer.svelte";
   import PdfTextBlockLayer from "./PdfTextBlockLayer.svelte";
   import PdfTextLayer from "./PdfTextLayer.svelte";
@@ -66,55 +66,17 @@
   }: Props = $props();
 
   const docId = $derived(session.docId);
-  const path = $derived(session.path);
-  const title = $derived(session.title);
   const pages = $derived(session.pages);
   const pagesVersion = $derived(session.pagesVersion);
   const bookmarks = $derived(session.bookmarks);
   const locked = $derived(session.locked);
-  const incorrectPassword = $derived(session.incorrectPassword);
-  const passwordAttemptSeq = $derived(session.passwordAttemptSeq);
-  const annotationStripOpen = $derived(session.annotationStripOpen);
   const pageManagerOpen = $derived(session.pageManagerOpen);
-  const pageOperationBusy = $derived(session.pageOperationBusy);
-
-  function onClosePageManager() {
-    session.pageManagerOpen = false;
-  }
-  function onBookmarksChange(next: PdfBookmarkItem[]) {
-    session.setBookmarks(next);
-  }
-  function onRotatePages(selectedIndices: number[], deltaDegrees: number) {
-    return session.rotatePages(selectedIndices, deltaDegrees);
-  }
-  function onMovePages(selectedIndices: number[], direction: "up" | "down") {
-    return session.movePages(selectedIndices, direction);
-  }
-  function onReorderPage(fromIndex: number, toIndex: number) {
-    return session.reorderPage(fromIndex, toIndex);
-  }
-  function onDeletePages(selectedIndices: number[]) {
-    return session.deletePages(selectedIndices);
-  }
-  function onInsertBlankPage(afterIndex: number | null) {
-    return session.insertBlankPage(afterIndex);
-  }
-  function onMergePdf(afterIndex: number | null) {
-    return session.mergePdf(afterIndex);
-  }
-  function onExtractPages(selectedIndices: number[]) {
-    return session.extractPages(selectedIndices);
-  }
 
   let findBarRef = $state<FindReplaceBar | null>(null);
   let bookmarksDrawerRef = $state<BookmarksDrawer | null>(null);
-  let passwordInputEl = $state<HTMLInputElement | null>(null);
-  let passwordValue = $state("");
-  let unlocking = $state(false);
 
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
-  let lastLockedPath: string | null = null;
 
   function detachImageOnUnmount(img: HTMLImageElement) {
     return () => {
@@ -177,28 +139,7 @@
       yPt: location.yPt,
       children: [],
     };
-    onBookmarksChange(addBookmarkToTree(bookmarks, newBookmark));
-  }
-
-  function handleRenameBookmark(id: string, nextTitle: string) {
-    const next = renameBookmarkInTree(bookmarks, id, nextTitle);
-    if (next !== bookmarks) {
-      onBookmarksChange(next);
-    }
-  }
-
-  function handleReorderBookmark(id: string, direction: "up" | "down") {
-    const next = reorderBookmarkInTree(bookmarks, id, direction);
-    if (next !== bookmarks) {
-      onBookmarksChange(next);
-    }
-  }
-
-  function handleDeleteBookmark(id: string) {
-    const next = deleteBookmarkInTree(bookmarks, id);
-    if (next !== bookmarks) {
-      onBookmarksChange(next);
-    }
+    session.setBookmarks(addBookmarkToTree(bookmarks, newBookmark));
   }
 
   /** Commits what the user is typing on the pages, except in form fields. */
@@ -325,17 +266,6 @@
     event.preventDefault();
   }
 
-  async function handleUnlockSubmit(event: SubmitEvent) {
-    event.preventDefault();
-    if (unlocking) return;
-    unlocking = true;
-    try {
-      await onUnlock(passwordValue);
-    } finally {
-      unlocking = false;
-    }
-  }
-
   $effect(() =>
     session.onIdsFollowed((ids) => {
       void annotations.followIds(ids);
@@ -374,7 +304,8 @@
     }
   });
 
-  // Created after the effects above, so that its own ones find the state already reset.
+  // The features. Effects run in the order they are created, so these have to come after the ones
+  // above: a feature's own effects must find its state already reset.
   const host: PdfViewerHost = {
     get ipc() {
       return ipc;
@@ -404,28 +335,6 @@
   });
   const forms = new PdfFormFilling(host);
   const search = new PdfSearch(host, view, () => findBarOpen);
-
-  // Focus password field cleanly when locked or retrying after any wrong password attempt
-  $effect(() => {
-    if (!locked) {
-      passwordValue = "";
-      lastLockedPath = null;
-      return;
-    }
-    const switchedLockedDoc = path !== lastLockedPath;
-    if (switchedLockedDoc) {
-      lastLockedPath = path;
-      passwordValue = "";
-    }
-    const retryFlag = incorrectPassword;
-    void passwordAttemptSeq;
-    void tick().then(() => {
-      passwordInputEl?.focus();
-      if (retryFlag) {
-        passwordInputEl?.select();
-      }
-    });
-  });
 </script>
 
 <svelte:window onkeydown={handleViewerKeydown} />
@@ -437,76 +346,22 @@
   class="relative flex flex-1 flex-col overflow-hidden bg-zinc-100 dark:bg-zinc-900"
 >
   {#if locked}
-    <div
-      data-testid="pdf-password-prompt"
-      class="flex flex-1 items-center justify-center p-6"
-    >
-      <form
-        onsubmit={handleUnlockSubmit}
-        class="w-full max-w-sm rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950"
-      >
-        <h2 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-          Password Required
-        </h2>
-        <p class="mt-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {title} is password protected.
-        </p>
-
-        <label class="mt-4 block">
-          <span class="sr-only">PDF password</span>
-          <input
-            bind:this={passwordInputEl}
-            bind:value={passwordValue}
-            type="password"
-            aria-label="PDF password"
-            placeholder="Enter password…"
-            autocomplete="off"
-            class="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-zinc-400"
-          />
-        </label>
-
-        {#if incorrectPassword}
-          <p
-            role="alert"
-            class="mt-2 text-xs font-medium text-red-600 dark:text-red-400"
-          >
-            Incorrect password. Please try again.
-          </p>
-        {/if}
-
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onclick={onCancelUnlock}
-            class="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={unlocking || passwordValue.length === 0}
-            class="rounded-md bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-          >
-            Unlock
-          </button>
-        </div>
-      </form>
-    </div>
+    <PdfPasswordPrompt {session} {onUnlock} onCancel={onCancelUnlock} />
   {:else if pageManagerOpen && docId}
     <PdfPageManager
       {ipc}
       {docId}
       {pages}
       {pagesVersion}
-      busy={pageOperationBusy}
-      onRotate={onRotatePages}
-      onMove={onMovePages}
-      onReorder={onReorderPage}
-      onDelete={onDeletePages}
-      onInsertBlank={onInsertBlankPage}
-      onMergePdf={onMergePdf}
-      onExtractPages={onExtractPages}
-      onClose={onClosePageManager}
+      busy={session.pageOperationBusy}
+      onRotate={(indices, degrees) => session.rotatePages(indices, degrees)}
+      onMove={(indices, direction) => session.movePages(indices, direction)}
+      onReorder={(from, to) => session.reorderPage(from, to)}
+      onDelete={(indices) => session.deletePages(indices)}
+      onInsertBlank={(afterIndex) => session.insertBlankPage(afterIndex)}
+      onMergePdf={(afterIndex) => session.mergePdf(afterIndex)}
+      onExtractPages={(indices) => session.extractPages(indices)}
+      onClose={() => (session.pageManagerOpen = false)}
     />
   {:else}
     {#if findBarOpen}
@@ -533,7 +388,7 @@
       />
     {/if}
 
-    {#if annotationStripOpen}
+    {#if session.annotationStripOpen}
       <PdfAnnotationStrip
         activeTool={tools.active}
         activeHighlightColor={annotations.highlightColor}
@@ -586,9 +441,11 @@
           annotations={session.annotations}
           onNavigate={handleNavigateBookmark}
           onAddBookmark={handleAddBookmark}
-          onRenameBookmark={handleRenameBookmark}
-          onReorderBookmark={handleReorderBookmark}
-          onDeleteBookmark={handleDeleteBookmark}
+          onRenameBookmark={(id, title) =>
+            session.setBookmarks(renameBookmarkInTree(bookmarks, id, title))}
+          onReorderBookmark={(id, direction) =>
+            session.setBookmarks(reorderBookmarkInTree(bookmarks, id, direction))}
+          onDeleteBookmark={(id) => session.setBookmarks(deleteBookmarkInTree(bookmarks, id))}
           onNavigateAnnotation={(annot) => annotations.goTo(annot)}
           onUpdateAnnotationNote={annotations.setNote}
           onDeleteAnnotation={annotations.delete}

@@ -8,6 +8,16 @@ Judgement-call standards and cross-file invariants enforced during `/code-review
 - **ADR sync**: When an implementation introduces a new library, persistence path, or architectural constraint that alters an existing decision in `docs/adr/`, update the ADR in the same change.
 - **Keep pure logic out of shell components**: Place non-trivial state transitions, geometry, and serialization in focused modules (`src/lib/*`, `src-tauri/src/*`) rather than growing `src/App.svelte`, `src/components/PdfViewer.svelte`, or `src-tauri/src/pdf/`. Extract a dedicated submodule when a new feature adds a distinct responsibility.
 
+### Adding to the PDF viewer
+
+`src/components/PdfViewer.svelte` only connects its features: it creates them, resets them for another **PDF Document**, and decides which one gets a click or key. Each feature owns its state, and other code reaches it only through its public members.
+
+- **Existing features** are classes in `src/lib/`: `pdfPageView` (zoom, scrolling, rendering), `pdfAnnotationEditing`, `pdfInkDrawing`, `pdfFormFilling`, `pdfImageEditing`, `pdfTextEditing`, `pdfSearch` and `pdfTools` (the active tool), each in a `.svelte.ts` file.
+- **State and actions of a new feature** go into such a class of its own. It gets the `PdfViewerHost` and reads `session` from it each time, because the viewer stays when the user shows another tab. Pass other features in only when it needs them.
+- **What it draws on a page** goes into a layer component (`src/components/Pdf…Layer.svelte`) that gets the feature and the page.
+- **Pure logic** such as geometry goes into a plain `src/lib/pdf*.ts` module with unit tests.
+- **Connect it in the viewer** where the others are: create it below the reset effects, and add it to the reset effect. Add it to `commitPendingEdits` when the user can type in it, and to `onIdsFollowed` when it holds ids.
+
 ## Persistence & Concurrency Invariants (Rust)
 
 - **Atomic writes**: Persist JSON state, **Recovery Cache**, **PDF Overlays**, and mutated `.pdf` files through `src-tauri/src/fs_util.rs` (`write_atomic` / `temp_sibling_path`) so crashes or concurrent writers never leave truncated files. Save Markdown **Documents** and exports with `write_document_atomic`, which also flushes to disk first.
