@@ -131,15 +131,20 @@ export class PdfAnnotationEditing {
   select(annot: PdfAnnotation, focusText = false): void {
     this.commitText();
     this.host.session.annotationStripOpen = true;
-    this.selectedId = annot.id;
-    this.draft = annot.note;
-    this.lastDraftId = annot.id;
-    this.lastDraftNote = annot.note;
+    this.setSelected(annot);
     if (focusText) {
       void tick().then(() => {
         (annot.kind === "textBox" ? this.textBoxInput : this.noteInput)?.focus();
       });
     }
+  }
+
+  /** Selects an Annotation and starts the draft from its text. */
+  private setSelected(annot: PdfAnnotation): void {
+    this.selectedId = annot.id;
+    this.draft = annot.note;
+    this.lastDraftId = annot.id;
+    this.lastDraftNote = annot.note;
   }
 
   /** Scrolls to an Annotation and selects it. */
@@ -249,7 +254,7 @@ export class PdfAnnotationEditing {
       underline: DEFAULT_UNDERLINE_COLOR,
       strikethrough: DEFAULT_STRIKETHROUGH_COLOR,
     };
-    const { id } = this.add({
+    const created = this.add({
       kind,
       pageIndex: selection.pageIndex,
       rects: selection.rects.map((r) => ({ ...r })),
@@ -260,10 +265,7 @@ export class PdfAnnotationEditing {
     });
     window.getSelection()?.removeAllRanges();
     this.pendingSelection = null;
-    this.selectedId = id;
-    this.draft = "";
-    this.lastDraftId = id;
-    this.lastDraftNote = "";
+    this.setSelected(created);
   }
 
   // Notes and text boxes
@@ -301,10 +303,7 @@ export class PdfAnnotationEditing {
     event.preventDefault();
     this.commitText();
     this.host.session.annotationStripOpen = true;
-    if (this.selectedId !== annot.id) {
-      this.selectedId = annot.id;
-      this.draft = annot.note;
-    }
+    if (!this.isSelected(annot)) this.setSelected(annot);
     this.drag.start(event, pageEl, { id: annot.id, rect }, mode);
   }
 

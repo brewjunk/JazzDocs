@@ -6,6 +6,7 @@ import {
   DEFAULT_HIGHLIGHT_BRUSH_WIDTH,
   extendStroke,
   extractSelectionFromPdfPages,
+  hasEditableText,
   HIGHLIGHT_BRUSH_OPACITY,
   HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
   isHighlightBrushAnnotation,
@@ -225,10 +226,17 @@ describe("Placing and drawing Annotations", () => {
     ]);
   });
 
-  it("keeps a note away from the edges of the page", () => {
+  it("keeps a Note away from the edges of the page", () => {
     expect(notePinRect({ x: 0.4, y: 0.6 })).toMatchObject({ left: 0.4, top: 0.6 });
     const corner = notePinRect({ x: 1, y: 0 });
     expect(corner.left + NOTE_PIN_SIZE_NORM).toBeCloseTo(0.98);
     expect(corner.top).toBe(0.02);
+  });
+
+  it("lets the user type text into Highlights, Notes and Text Boxes only", () => {
+    expect((["highlight", "note", "textBox"] as const).every((k) => hasEditableText(k))).toBe(true);
+    expect((["underline", "strikethrough", "ink"] as const).some((k) => hasEditableText(k))).toBe(
+      false,
+    );
   });
 });

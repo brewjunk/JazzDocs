@@ -152,7 +152,7 @@
     void commitPageTyping();
     annotations.forgetPendingSelection();
     annotations.deselect();
-    images.selectedId = null;
+    images.deselect();
   }
 
   function toggleTool(tool: PdfAnnotationTool) {
@@ -221,7 +221,7 @@
 
   function clearPageSelection() {
     if (annotations.hasSelected) annotations.clearSelection();
-    images.selectedId = null;
+    images.deselect();
   }
 
   function handleBackdropClick(event: MouseEvent) {
@@ -246,7 +246,7 @@
     if (event.key === "Escape") {
       if (textEditing.isEditing) textEditing.cancel();
       else if (annotations.hasSelected) annotations.clearSelection();
-      else if (images.selectedId !== null) images.selectedId = null;
+      else if (images.hasSelected) images.deselect();
       else if (tools.active !== "select") handleSelectPointer();
       else return;
       event.preventDefault();
@@ -261,7 +261,7 @@
       Boolean(target?.isContentEditable);
     if ((event.key !== "Delete" && event.key !== "Backspace") || isInput) return;
     if (annotations.hasSelected) annotations.deleteSelected();
-    else if (images.selectedId !== null) images.delete(images.selectedId);
+    else if (images.hasSelected) images.deleteSelected();
     else return;
     event.preventDefault();
   }

@@ -31,7 +31,7 @@ export class PdfImageEditing {
   private readonly host: PdfViewerHost;
   private readonly options: PdfImageEditingOptions;
   private readonly drag: PdfBoxDrag;
-  selectedId = $state<string | null>(null);
+  private selectedId = $state<string | null>(null);
   private readonly imagesByPage = $derived.by(() => groupByPage(this.host.session.images));
 
   constructor(host: PdfViewerHost, options: PdfImageEditingOptions) {
@@ -71,6 +71,18 @@ export class PdfImageEditing {
     return this.drag.rectOf(img.id) ?? img.rect;
   }
 
+  get hasSelected(): boolean {
+    return this.selectedId !== null;
+  }
+
+  isSelected(img: PdfImagePlacement): boolean {
+    return this.selectedId === img.id;
+  }
+
+  deselect(): void {
+    this.selectedId = null;
+  }
+
   select(id: string): void {
     this.options.onSelect();
     this.selectedId = id;
@@ -91,6 +103,10 @@ export class PdfImageEditing {
     if (!session.images.some((img) => img.id === id)) return;
     if (this.selectedId === id) this.selectedId = null;
     session.setImages(session.images.filter((img) => img.id !== id));
+  }
+
+  deleteSelected(): void {
+    if (this.selectedId !== null) this.delete(this.selectedId);
   }
 
   /** Lets the user pick an image and puts it on the page they are looking at. */

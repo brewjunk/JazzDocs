@@ -36,7 +36,7 @@
         role="presentation"
         style={`left: ${rect.left * 100}%; top: ${rect.top * 100}%; width: ${rect.width * 100}%; height: ${rect.height * 100}%;`}
         class={`${clickThrough ? "pointer-events-none" : "pointer-events-auto"} absolute rounded border ${
-          images.selectedId === img.id
+          images.isSelected(img)
             ? "z-30 border-blue-600 ring-1 ring-blue-600/40"
             : "border-transparent hover:border-zinc-400"
         }`}
@@ -48,7 +48,7 @@
           style={imageContentStyle(img, rect, pageWidth, pageHeight)}
           class="absolute left-1/2 top-1/2 max-w-none select-none object-fill"
         />
-        {#if images.selectedId === img.id}
+        {#if images.isSelected(img)}
           <div class="absolute -top-6 left-0 flex items-center gap-1 rounded border border-zinc-200 bg-white px-1 py-0.5 text-[10px] text-zinc-700 shadow-xs">
             <button
               type="button"
