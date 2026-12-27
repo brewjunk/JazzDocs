@@ -1,6 +1,6 @@
 [package]
 name = "jazzdocs"
-version = "0.1.6"
+version = "0.1.7"
 description = "Minimalist Windows PDF & Markdown Viewer/Editor"
 authors = ["JazzDocs"]
 license = "MIT"
@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = "2"
+tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
