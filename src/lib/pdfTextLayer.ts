@@ -1,5 +1,5 @@
 import type { PdfTextSpan } from "./ipc";
-import { normalizeRotationDegrees } from "./pdfGeometry";
+import { isSideways, normalizeRotationDegrees } from "./pdfGeometry";
 
 /**
  * The text layer is invisible, so it uses a font that ships with Windows instead of
@@ -48,9 +48,9 @@ export function textSpanStyle(
 ): string {
   const { left, top, width, height } = span.rect;
   const rotation = normalizeRotationDegrees(span.rotation ?? 0);
-  const isSideways = rotation === 90 || rotation === 270;
-  const lineLength = isSideways ? height * pageHeight : width * pageWidth;
-  const lineHeight = isSideways ? width * pageWidth : height * pageHeight;
+  const sideways = isSideways(rotation);
+  const lineLength = sideways ? height * pageHeight : width * pageWidth;
+  const lineHeight = sideways ? width * pageWidth : height * pageHeight;
   const fontSize = Math.max(
     MIN_FONT_SIZE_PX,
     Math.round(lineHeight * FONT_TO_SPAN_HEIGHT_RATIO),

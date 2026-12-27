@@ -19,7 +19,7 @@ use crate::overlay::{
 };
 use disk_state::{read_file_stamp, DiskState};
 use merge::{
-    apply_page_rotation, locate_text_edits, merge_edits, undo_page_plan, MergeBase,
+    locate_text_edits, merge_edits, undo_page_plan, upgrade_unrotated_overlay, MergeBase,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -148,7 +148,7 @@ impl PdfStore {
             };
             if let (Some(mut record), Some(sha)) = (overlay_record, track.disk.sha256.clone()) {
                 if record.ignores_page_rotation() {
-                    apply_page_rotation(&mut record, document);
+                    upgrade_unrotated_overlay(&mut record, document);
                 }
                 let mut snapshot = PdfOverlaySnapshot::from_record(&record, &sha);
                 apply_page_plan_of_overlay(&doc_id, document, &mut snapshot.data);

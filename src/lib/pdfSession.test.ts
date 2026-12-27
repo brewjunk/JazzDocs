@@ -115,6 +115,8 @@ describe("PdfDocumentSession (direct seam tests)", () => {
     expect(session.annotations[0].textRotation).toBe(90);
     expect(session.annotations[0].inkStrokes![0][0].x).toBeCloseTo(0.8, 6);
     expect(session.images[1].rect).toEqual(placed);
+    // The picture turns with its box instead of being squashed into it.
+    expect(session.images.map((image) => image.rotation ?? 0)).toEqual([90, 0]);
 
     await session.applyHistoryStep("undo");
     expect(session.annotations[0].rects[0]).toEqual(placed);

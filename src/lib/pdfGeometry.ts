@@ -54,6 +54,10 @@ export function normalizeRotationDegrees(degrees: number): number {
   return mod < 0 ? mod + 360 : mod;
 }
 
+export function isSideways(degrees: number): boolean {
+  return normalizeRotationDegrees(degrees) % 180 !== 0;
+}
+
 /** Where a point on a page ends up when the page is turned clockwise in steps of 90 degrees. */
 export function rotateNormalizedPoint(
   { x, y }: PdfNormalizedPoint,

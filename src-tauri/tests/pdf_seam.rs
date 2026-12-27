@@ -1385,6 +1385,7 @@ fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
 
     let placement = PdfImagePlacement {
         id: "img-1".to_string(),
+        rotation: 0,
         page_index: 0,
         rect: PdfNormalizedRect {
             left: 0.25,
@@ -1658,6 +1659,7 @@ fn saves_pdf_overlay_without_mutating_source_and_auto_reloads_on_reopen() {
     }];
     let overlay_images = vec![PdfImagePlacement {
         id: "img-1".to_string(),
+        rotation: 0,
         page_index: 0,
         rect: PdfNormalizedRect {
             left: 0.2,
@@ -1811,6 +1813,7 @@ fn embeds_pdf_overlay_into_source_and_saves_embedded_copy_without_mutating_origi
         }],
         images: vec![PdfImagePlacement {
             id: "img-1".to_string(),
+            rotation: 0,
             page_index: 0,
             rect: PdfNormalizedRect {
                 left: 0.2,

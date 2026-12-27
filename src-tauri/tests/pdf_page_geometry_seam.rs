@@ -241,6 +241,7 @@ fn new_annotations_and_images_are_saved_where_they_were_put_on_rotated_pages() {
         };
         data.images.push(PdfImagePlacement {
             id: "img".to_string(),
+            rotation: 0,
             page_index: 0,
             rect: image_at.clone(),
             image_data_url: fx.core.pdf().read_image_as_data_url(&picture_path).expect("read"),
@@ -262,6 +263,36 @@ fn new_annotations_and_images_are_saved_where_they_were_put_on_rotated_pages() {
         assert_same_place("reopened highlight", &highlight.rects[0], &highlight_at);
         assert_eq!(highlight.text_rotation, 0);
     }
+}
+
+#[test]
+fn an_image_turned_with_its_page_is_saved_turned() {
+    let fx = Fixture::new(0);
+    let mut picture = RgbaImage::from_pixel(80, 20, image::Rgba([0, 0, 255, 255]));
+    for (x, y) in (0..40).flat_map(|x| (0..20).map(move |y| (x, y))) {
+        picture.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+    }
+    let picture_path = fx.path.with_file_name("picture.png");
+    DynamicImage::ImageRgba8(picture).save(&picture_path).expect("save picture");
+    let doc = fx.open();
+    // The page was turned to the right after the image had been put on it.
+    let rect = PdfNormalizedRect { left: 0.8, top: 0.6, width: 0.05, height: 0.3 };
+    let data = PdfOverlayData {
+        form_fields: doc.form_fields.clone(),
+        images: vec![PdfImagePlacement {
+            id: "img".to_string(),
+            rotation: 90,
+            page_index: 0,
+            rect: rect.clone(),
+            image_data_url: fx.core.pdf().read_image_as_data_url(&picture_path).expect("read"),
+        }],
+        ..Default::default()
+    };
+    fx.core.pdf().embed_pdf_document(&doc.doc_id, data).expect_embedded("embed");
+
+    // The left half of the picture is now the upper half.
+    let red = covered(&fx.print(), |[r, g, b, _]| r > 200 && g < 60 && b < 60);
+    assert_same_place("left half", &red, &PdfNormalizedRect { height: 0.15, ..rect });
 }
 
 fn turned_90(rect: &PdfNormalizedRect) -> PdfNormalizedRect {

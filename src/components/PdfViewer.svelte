@@ -18,9 +18,11 @@
     clampImageResizeRect,
     DEFAULT_IMAGE_HEIGHT_NORM,
     DEFAULT_IMAGE_WIDTH_NORM,
+    imageContentStyle,
     nextUniqueImageId,
     upsertTextEdit,
   } from "../lib/pdfContentEdits";
+  import { isSideways } from "../lib/pdfGeometry";
   import {
     annotationDisplayLabel,
     annotationKindLabel,
@@ -2397,7 +2399,7 @@
                           <span
                             style={`background-color: ${annot.color};`}
                             class={`pointer-events-none absolute ${
-                              ["left", "right"].includes(textBaselineSide(annot))
+                              isSideways(annot.textRotation ?? 0)
                                 ? "bottom-0 left-1/2 top-0 w-[2px] -translate-x-1/2"
                                 : "left-0 right-0 top-1/2 h-[2px] -translate-y-1/2"
                             }`}
@@ -2699,7 +2701,8 @@
                       src={img.imageDataUrl}
                       alt="Inserted graphic"
                       draggable="false"
-                      class="block h-full w-full select-none object-fill"
+                      style={imageContentStyle(img, effectiveImageRect(img), item.layout.width, item.layout.height)}
+                      class="absolute left-1/2 top-1/2 max-w-none select-none object-fill"
                     />
                     {#if selectedImageId === img.id}
                       <div class="absolute -top-6 left-0 flex items-center gap-1 rounded border border-zinc-200 bg-white px-1 py-0.5 text-[10px] text-zinc-700 shadow-xs">

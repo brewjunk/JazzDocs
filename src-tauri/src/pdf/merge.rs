@@ -58,7 +58,7 @@ impl PlannedPages {
 
 /// Corrects a **PDF Overlay** from a version that ignored the rotation of pages when it read the
 /// **PDF Document**. What the user drew was placed on the page as they saw it, so it stays.
-pub(super) fn apply_page_rotation(record: &mut PdfOverlayRecord, document: &PdfDocumentInfo) {
+pub(super) fn upgrade_unrotated_overlay(record: &mut PdfOverlayRecord, document: &PdfDocumentInfo) {
     let rotation_of = |page_index: usize| {
         document.pages.get(page_index).map_or(0, |page| i32::from(page.rotation_degrees))
     };
@@ -209,7 +209,7 @@ pub(super) fn undo_page_plan(data: &mut PdfOverlayData, made_on: &PdfSourceConte
 
     data.text_edits.retain_mut(|edit| move_back(&mut edit.page_index));
     data.images.retain_mut(|image| {
-        image.rect = image.rect.turned(turn_back(image.page_index));
+        image.turn(turn_back(image.page_index));
         move_back(&mut image.page_index)
     });
     data.annotations.retain_mut(|a| {

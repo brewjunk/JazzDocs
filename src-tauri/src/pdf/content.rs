@@ -592,7 +592,7 @@ pub(super) fn apply_image_placements_to_doc(
                 height: placement.rect.height.max(0.005),
                 ..placement.rect.clone()
             };
-            let [upper_left, _, lower_left, lower_right] = page_box.page_corners(&rect, 0);
+            let [upper_left, _, lower_left, lower_right] = page_box.page_corners(&rect, i32::from(placement.rotation));
             let across = (lower_right.0 - lower_left.0, lower_right.1 - lower_left.1);
             let up = (upper_left.0 - lower_left.0, upper_left.1 - lower_left.1);
 

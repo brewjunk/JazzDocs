@@ -207,6 +207,8 @@ export interface PdfImagePlacement {
   id: string;
   pageIndex: number;
   rect: PdfNormalizedRect;
+  /** How far the image is turned clockwise inside `rect` on the displayed page. */
+  rotation?: number;
   imageDataUrl: string;
 }
 

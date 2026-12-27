@@ -89,6 +89,9 @@ pub struct PdfImagePlacement {
     pub id: String,
     pub page_index: usize,
     pub rect: PdfNormalizedRect,
+    /// How far the image is turned clockwise inside `rect` on the displayed page.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: u16,
     pub image_data_url: String,
 }
 

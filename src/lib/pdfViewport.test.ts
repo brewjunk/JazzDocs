@@ -3,6 +3,7 @@ import {
   BoundedPageCache,
   computeHiDpiPixelWidth,
   estimateDecodedBitmapBytes,
+  isSupersededError,
   orderLayoutsFromViewportCenter,
 } from "./pdfViewport";
 
@@ -79,5 +80,23 @@ describe("pdfViewport memory and render prioritization", () => {
     const ordered = orderLayoutsFromViewportCenter(layouts, 12132, 800);
     expect(ordered[0].pageIndex).toBe(12);
     expect([ordered[1].pageIndex, ordered[2].pageIndex].sort()).toEqual([11, 13]);
+  });
+
+  it("keeps every visible page, however many there are, and shrinks back afterwards", () => {
+    const cache = new BoundedPageCache({ maxEntries: 2, minEntries: 1 });
+    const add = (pageIndex: number) =>
+      cache.set(pageIndex, 100, { pageIndex, width: 100, height: 100, dataUrl: `data:p${pageIndex}` });
+    cache.reserve(4);
+    [0, 1, 2, 3].forEach(add);
+    expect([0, 1, 2, 3].every((page) => cache.hasAny(page))).toBe(true);
+    cache.reserve(1);
+    add(4);
+    expect(cache.size).toBe(2);
+  });
+
+  it("tells a skipped request from a failed one", () => {
+    expect(isSupersededError(new Error("PDF error: PDF page render superseded"))).toBe(true);
+    expect(isSupersededError("PDF error: PDF page text extraction superseded")).toBe(true);
+    expect(isSupersededError(new Error("Failed to render page 0"))).toBe(false);
   });
 });

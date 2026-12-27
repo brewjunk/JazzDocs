@@ -7,7 +7,9 @@ import type {
 import {
   clampNormalizedRect,
   clampNormalizedResizeRect,
+  isSideways,
   nextUniqueId,
+  normalizeRotationDegrees,
   rotateNormalizedRect,
 } from "./pdfGeometry";
 
@@ -74,6 +76,7 @@ export function imagePlacementsEqual(
       x.id !== y.id ||
       x.pageIndex !== y.pageIndex ||
       x.imageDataUrl !== y.imageDataUrl ||
+      (x.rotation ?? 0) !== (y.rotation ?? 0) ||
       Math.abs(x.rect.left - y.rect.left) > RECT_EPSILON ||
       Math.abs(x.rect.top - y.rect.top) > RECT_EPSILON ||
       Math.abs(x.rect.width - y.rect.width) > RECT_EPSILON ||
@@ -108,6 +111,22 @@ export function clampImageResizeRect(
     MIN_IMAGE_WIDTH_NORM,
     MIN_IMAGE_HEIGHT_NORM,
   );
+}
+
+/**
+ * Inline style that centers a picture in its box on a page of the given CSS pixel size. `rect` is
+ * the box, which can differ from the stored one while the user drags it.
+ */
+export function imageContentStyle(
+  img: PdfImagePlacement,
+  rect: PdfNormalizedRect,
+  pageWidth: number,
+  pageHeight: number,
+): string {
+  const rotation = normalizeRotationDegrees(img.rotation ?? 0);
+  const box = [rect.width * pageWidth, rect.height * pageHeight];
+  const [width, height] = isSideways(rotation) ? box.reverse() : box;
+  return `width: ${width}px; height: ${height}px; transform: translate(-50%, -50%) rotate(${rotation}deg);`;
 }
 
 export function cloneFormFields(
@@ -165,10 +184,12 @@ export function remapImagesForPageChange(
   for (const img of images) {
     const mapped = oldToNewIndex.get(img.pageIndex);
     if (mapped === undefined) continue;
+    const turn = turns.get(img.pageIndex) ?? 0;
     result.push({
       ...img,
       pageIndex: mapped,
-      rect: rotateNormalizedRect(img.rect, turns.get(img.pageIndex) ?? 0),
+      rect: rotateNormalizedRect(img.rect, turn),
+      rotation: normalizeRotationDegrees((img.rotation ?? 0) + turn),
     });
   }
   return result;

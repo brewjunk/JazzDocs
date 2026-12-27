@@ -11,6 +11,7 @@ import {
   MAX_HIGHLIGHT_BRUSH_OPACITY,
   MIN_HIGHLIGHT_BRUSH_OPACITY,
   snapStraightStrokePoint,
+  textBaselineSide,
 } from "./pdfAnnotations";
 
 function makeAnnotation(overrides: Partial<PdfAnnotation>): PdfAnnotation {
@@ -188,5 +189,13 @@ describe("pdfAnnotations helpers", () => {
       window.getSelection()?.removeAllRanges();
       container.remove();
     }
+  });
+
+  it("finds the side of the box on which marked text stands", () => {
+    const annot = { id: "a", kind: "underline" as const, pageIndex: 0, rects: [], color: "", quotedText: "", note: "" };
+    const sides = [undefined, 90, 180, 270].map((textRotation) =>
+      textBaselineSide({ ...annot, textRotation }),
+    );
+    expect(sides).toEqual(["bottom", "left", "top", "right"]);
   });
 });

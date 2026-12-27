@@ -4,7 +4,7 @@
 //! A normalized position runs from 0 to 1 from the upper left corner of the page as the user
 //! sees it: cut to its visible part and turned by its rotation. Page space knows neither.
 
-use super::types::{PdfAnnotation, PdfNormalizedPoint, PdfNormalizedRect};
+use super::types::{PdfAnnotation, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect};
 use pdfium_render::prelude::{PdfPage, PdfPageRenderRotation, PdfPoints, PdfRect};
 
 /// The visible part of a page, in page space, and how far viewers turn it clockwise.
@@ -126,20 +126,20 @@ impl PageBox {
     }
 
     /// The corners of a normalized rectangle in page space: upper left, upper right, lower left
-    /// and lower right, as seen by someone reading text that is turned by `text_rotation`.
+    /// and lower right, as seen by someone looking at content that is turned by `rotation`.
     pub(super) fn page_corners(
         &self,
         rect: &PdfNormalizedRect,
-        text_rotation: i32,
+        rotation: i32,
     ) -> [(f64, f64); 4] {
-        let upright = rect.turned(-text_rotation);
+        let upright = rect.turned(-rotation);
         let (left, top) = (f64::from(upright.left), f64::from(upright.top));
         let (right, bottom) = (
             left + f64::from(upright.width),
             top + f64::from(upright.height),
         );
         [(left, top), (right, top), (left, bottom), (right, bottom)].map(|corner| {
-            let (x, y) = turn(corner, text_rotation);
+            let (x, y) = turn(corner, rotation);
             self.to_page(x, y)
         })
     }
@@ -156,6 +156,14 @@ impl PdfNormalizedRect {
             _ => (left, top, width, height),
         };
         Self { left, top, width, height }
+    }
+}
+
+impl PdfImagePlacement {
+    /// Moves the image to where it ends up when its page is turned clockwise.
+    pub(super) fn turn(&mut self, degrees: i32) {
+        self.rect = self.rect.turned(degrees);
+        self.rotation = quarter_turn(f64::from(self.rotation) + f64::from(degrees));
     }
 }
 
