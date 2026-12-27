@@ -515,7 +515,7 @@
     openMenu = null;
     errorMessage = null;
     const doc = await ipc.createMarkdownDocument();
-    activeTabId = appendMarkdownTab(doc);
+    activateTab(appendMarkdownTab(doc));
   }
 
   function activeDocumentPath(): string | null {
@@ -567,10 +567,9 @@
       existing.diskContent = doc.content;
       existing.externalChangeContent = null;
       existing.recovered = false;
-      activeTabId = existing.id;
+      activateTab(existing.id);
     } else {
-      const id = appendMarkdownTab(doc);
-      activeTabId = id;
+      activateTab(appendMarkdownTab(doc));
     }
     persistSession();
     await refreshRecent();
@@ -668,7 +667,7 @@
     if (existing) {
       openMenu = null;
       errorMessage = null;
-      activeTabId = existing.id;
+      activateTab(existing.id);
       persistSession();
       return;
     }
@@ -708,7 +707,7 @@
 
       const loaded = await loadDocumentTab(path);
       if (!loaded) return;
-      activeTabId = loaded.id;
+      activateTab(loaded.id);
       persistSession();
       if (loaded.opened) {
         await refreshRecent();
@@ -1070,9 +1069,15 @@
     }
   }
 
+  /** Shows a tab. Text the user is typing belongs to the tab they leave, so it is kept first. */
+  function activateTab(id: string) {
+    if (id !== activeTabId) void pdfViewerRef?.commitPendingEdits();
+    activeTabId = id;
+  }
+
   function handleSelectTab(id: string) {
     openMenu = null;
-    activeTabId = id;
+    activateTab(id);
     if (findBarMode === "replace") {
       const next = openTabs.find((t) => t.id === id);
       if (next?.kind === "pdf") {
@@ -1129,7 +1134,7 @@
         }
       }
     }
-    await savesInProgress({ kind: "window" });
+    await workInProgress({ kind: "window" });
     await ipc.writesFinished();
     try {
       await ipc.markCleanShutdown();
@@ -1191,10 +1196,12 @@
     }
   }
 
-  async function savesInProgress(target: CloseTarget): Promise<void> {
-    const saves =
-      target.kind === "window" ? [...markdownSaves.values()] : [markdownSaves.get(target.tabId)];
-    await Promise.all(saves);
+  /** Waits for saves and for PDF edits that are not in their Document yet. */
+  async function workInProgress(target: CloseTarget): Promise<void> {
+    const tabs = openTabs.filter((t) => target.kind === "window" || t.id === target.tabId);
+    await Promise.all(
+      tabs.map((t) => (t.kind === "pdf" ? t.session.changesApplied() : markdownSaves.get(t.id))),
+    );
   }
 
   async function requestClose(target: CloseTarget) {
@@ -1209,8 +1216,9 @@
       await pdfViewerRef?.commitPendingEdits();
     }
 
-    // A Document that is being saved right now needs no question.
-    await savesInProgress(target);
+    // A Document that is being saved right now needs no question, but one with an edit that is
+    // still being applied does.
+    await workInProgress(target);
 
     const initial = evaluateCloseRequest(
       buildCloseCandidates(),
@@ -1595,6 +1603,7 @@
   function handleTogglePageManager() {
     openMenu = null;
     if (!activePdfSession || activePdfSession.locked) return;
+    void pdfViewerRef?.commitPendingEdits();
     activePdfSession.pageManagerOpen = !activePdfSession.pageManagerOpen;
   }
 

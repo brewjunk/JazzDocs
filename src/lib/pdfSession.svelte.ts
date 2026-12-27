@@ -12,7 +12,7 @@ import type {
   PdfTextEdit,
 } from "./ipc";
 import { annotationsEqual, cloneAnnotations } from "./pdfAnnotations";
-import { bookmarksEqual, cloneBookmarkTree } from "./pdfBookmarks";
+import { bookmarksEqual, cloneBookmarkTree, withUniqueBookmarkIds } from "./pdfBookmarks";
 import {
   cloneFormFields,
   cloneImagePlacements,
@@ -23,6 +23,7 @@ import {
   remapImagesForPageChange,
   remapTextEditsForPageChange,
   textEditsEqual,
+  upsertTextEdit,
 } from "./pdfContentEdits";
 import {
   clonePageSpecs,
@@ -99,6 +100,8 @@ export class PdfDocumentSession {
   private readonly onError?: (message: string | null) => void;
   private readonly editHistory = new PdfEditHistory();
   private disposed = false;
+  /** The last change that the backend has to apply to the open document. */
+  private lastDocumentChange: Promise<unknown> = Promise.resolve();
   /** On-disk page count of the source PDF (-1 when opened with an active page-plan overlay). */
   private basePageCount = 0;
 
@@ -236,8 +239,8 @@ export class PdfDocumentSession {
     this.pagesVersion += 1;
     this.pageOperationBusy = false;
 
-    this.bookmarks = cloneBookmarkTree(doc.bookmarks);
-    this.savedBookmarks = cloneBookmarkTree(doc.bookmarks);
+    this.bookmarks = withUniqueBookmarkIds(doc.bookmarks);
+    this.savedBookmarks = cloneBookmarkTree(this.bookmarks);
     this.bookmarksVersion += 1;
 
     this.annotations = annotations;
@@ -311,6 +314,8 @@ export class PdfDocumentSession {
   }
 
   setBookmarks(next: PdfBookmarkItem[]): void {
+    if (bookmarksEqual(this.bookmarks, next)) return;
+    this.editHistory.push(this.snapshot());
     this.bookmarks = cloneBookmarkTree(next);
     this.bookmarksVersion += 1;
   }
@@ -322,19 +327,75 @@ export class PdfDocumentSession {
     this.annotationsVersion += 1;
   }
 
-  async setTextEdits(next: PdfTextEdit[]): Promise<void> {
-    if (this.locked || !this.docId || textEditsEqual(this.textEdits, next)) {
-      return;
-    }
-    const previousSnapshot = this.snapshot();
+  /**
+   * Runs changes to the pages and text of the open document, and replacing it, one after the
+   * other, so that each one builds on the one before. Other edits do not wait. A change therefore has to take its
+   * undo snapshot when it is done, or undoing it would also undo what the user did meanwhile.
+   */
+  private inOrder<T>(change: () => Promise<T>): Promise<T> {
+    const result = this.lastDocumentChange.then(change);
+    this.lastDocumentChange = result.catch(() => undefined);
+    return result;
+  }
+
+  /** Resolves once the changes made so far are in the open document. */
+  async changesApplied(): Promise<void> {
+    await this.lastDocumentChange;
+  }
+
+  /**
+   * Makes the open document show these pages with these text edits, and returns its pages. A new
+   * page plan drops the text edits, so they always have to be applied again after one. If that
+   * fails, the document goes back to what the session holds.
+   */
+  private async showInDocument(
+    docId: string,
+    pageSpecs: PdfPageSpec[],
+    textEdits: PdfTextEdit[],
+  ): Promise<PdfPageDimension[]> {
+    const hasNewPages = !pageSpecsEqual(this.pageSpecs, pageSpecs);
+    let pages = this.pages;
     try {
-      this.clearError();
-      await this.ipc.applyPdfTextEdits(this.docId, next);
-      if (this.disposed) return;
-      this.editHistory.push(previousSnapshot);
-      this.textEdits = cloneTextEdits(next);
-      this.contentEditsVersion += 1;
-      this.pagesVersion += 1;
+      if (hasNewPages) {
+        pages = await this.ipc.applyPdfPagePlan(docId, pageSpecs);
+      }
+      if (
+        !textEditsEqual(this.textEdits, textEdits) ||
+        (hasNewPages && textEdits.length > 0)
+      ) {
+        await this.ipc.applyPdfTextEdits(docId, textEdits);
+      }
+      return pages;
+    } catch (err) {
+      await this.putBackDocument(docId, hasNewPages);
+      throw err;
+    }
+  }
+
+  private async putBackDocument(docId: string, hasNewPages: boolean): Promise<void> {
+    try {
+      if (hasNewPages) await this.ipc.applyPdfPagePlan(docId, this.pageSpecs);
+      await this.ipc.applyPdfTextEdits(docId, this.textEdits);
+    } catch {
+      // The user is told about the failure that led here.
+    }
+  }
+
+  async editText(edit: PdfTextEdit): Promise<void> {
+    const docId = this.docId;
+    if (this.locked || !docId) return;
+    try {
+      await this.inOrder(async () => {
+        const next = upsertTextEdit(this.textEdits, edit);
+        if (this.disposed || textEditsEqual(this.textEdits, next)) return;
+        this.clearError();
+        await this.showInDocument(docId, this.pageSpecs, next);
+        if (this.disposed) return;
+        this.editHistory.push(this.snapshot());
+        this.textEdits = next;
+        this.contentEditsVersion += 1;
+        this.pagesVersion += 1;
+      });
     } catch (err) {
       this.reportError(err);
     }
@@ -357,74 +418,74 @@ export class PdfDocumentSession {
   private async applyPageMutation(
     mutation: PagePlanMutationResult | null,
   ): Promise<number[] | null> {
-    if (!mutation || this.locked || !this.docId || this.pageOperationBusy) {
+    const docId = this.docId;
+    if (!mutation || this.locked || !docId || this.pageOperationBusy) {
       return null;
     }
-    const previousSnapshot = this.snapshot();
     this.pageOperationBusy = true;
     try {
-      this.clearError();
-      const turns = pageTurns(this.pageSpecs, mutation);
-      const updatedPages = await this.ipc.applyPdfPagePlan(
-        this.docId,
-        mutation.specs,
-      );
-      if (this.disposed) return null;
-
-      this.editHistory.push(previousSnapshot);
-      this.pageSpecs = clonePageSpecs(mutation.specs);
-      this.pages = updatedPages;
-      this.pagesVersion += 1;
-
-      const remappedAnnotations = remapAnnotationsForPageChange(
-        this.annotations,
-        mutation.oldToNewIndex,
-        turns,
-      );
-      if (!annotationsEqual(this.annotations, remappedAnnotations)) {
-        this.annotations = remappedAnnotations;
-        this.annotationsVersion += 1;
-      }
-      if (this.bookmarks.length > 0) {
-        const remappedBookmarks = remapBookmarksForPageChange(
-          this.bookmarks,
+      return await this.inOrder(async () => {
+        if (this.disposed) return null;
+        this.clearError();
+        const turns = pageTurns(this.pageSpecs, mutation);
+        const remappedTextEdits = remapTextEditsForPageChange(
+          this.textEdits,
           mutation.oldToNewIndex,
         );
-        if (!bookmarksEqual(this.bookmarks, remappedBookmarks)) {
-          this.bookmarks = remappedBookmarks;
-          this.bookmarksVersion += 1;
-        }
-      }
-
-      const remappedTextEdits = remapTextEditsForPageChange(
-        this.textEdits,
-        mutation.oldToNewIndex,
-      );
-      const remappedImages = remapImagesForPageChange(
-        this.images,
-        mutation.oldToNewIndex,
-        turns,
-      );
-      const remappedFormFields = remapFormFieldsForPageChange(
-        this.formFields,
-        mutation.oldToNewIndex,
-        turns,
-      );
-      if (remappedTextEdits.length > 0) {
-        await this.ipc.applyPdfTextEdits(this.docId, remappedTextEdits);
+        const updatedPages = await this.showInDocument(
+          docId,
+          mutation.specs,
+          remappedTextEdits,
+        );
         if (this.disposed) return null;
-      }
-      if (
-        !textEditsEqual(this.textEdits, remappedTextEdits) ||
-        !imagePlacementsEqual(this.images, remappedImages) ||
-        !formFieldsEqual(this.formFields, remappedFormFields)
-      ) {
-        this.textEdits = remappedTextEdits;
-        this.images = remappedImages;
-        this.formFields = remappedFormFields;
-        this.contentEditsVersion += 1;
-      }
-      return mutation.selectedIndices;
+
+        this.editHistory.push(this.snapshot());
+        this.pageSpecs = clonePageSpecs(mutation.specs);
+        this.pages = updatedPages;
+        this.pagesVersion += 1;
+
+        const remappedAnnotations = remapAnnotationsForPageChange(
+          this.annotations,
+          mutation.oldToNewIndex,
+          turns,
+        );
+        if (!annotationsEqual(this.annotations, remappedAnnotations)) {
+          this.annotations = remappedAnnotations;
+          this.annotationsVersion += 1;
+        }
+        if (this.bookmarks.length > 0) {
+          const remappedBookmarks = remapBookmarksForPageChange(
+            this.bookmarks,
+            mutation.oldToNewIndex,
+          );
+          if (!bookmarksEqual(this.bookmarks, remappedBookmarks)) {
+            this.bookmarks = remappedBookmarks;
+            this.bookmarksVersion += 1;
+          }
+        }
+
+        const remappedImages = remapImagesForPageChange(
+          this.images,
+          mutation.oldToNewIndex,
+          turns,
+        );
+        const remappedFormFields = remapFormFieldsForPageChange(
+          this.formFields,
+          mutation.oldToNewIndex,
+          turns,
+        );
+        if (
+          !textEditsEqual(this.textEdits, remappedTextEdits) ||
+          !imagePlacementsEqual(this.images, remappedImages) ||
+          !formFieldsEqual(this.formFields, remappedFormFields)
+        ) {
+          this.textEdits = remappedTextEdits;
+          this.images = remappedImages;
+          this.formFields = remappedFormFields;
+          this.contentEditsVersion += 1;
+        }
+        return mutation.selectedIndices;
+      });
     } catch (err) {
       this.reportError(err);
       return null;
@@ -514,56 +575,60 @@ export class PdfDocumentSession {
   }
 
   async applyHistoryStep(direction: "undo" | "redo"): Promise<void> {
-    if (this.locked || !this.docId || this.pageOperationBusy) return;
-    const currentSnapshot = this.snapshot();
-    const next =
-      direction === "undo"
-        ? this.editHistory.peekUndo()
-        : this.editHistory.peekRedo();
-    if (!next) return;
+    const docId = this.docId;
+    if (this.locked || !docId || this.pageOperationBusy) return;
+    this.pageOperationBusy = true;
+    try {
+      await this.inOrder(async () => {
+        const next =
+          direction === "undo"
+            ? this.editHistory.peekUndo()
+            : this.editHistory.peekRedo();
+        if (!next || this.disposed) return;
 
-    const pageSpecsChanged = !pageSpecsEqual(this.pageSpecs, next.pageSpecs);
-    const textEditsChanged = !textEditsEqual(this.textEdits, next.textEdits);
-    if (pageSpecsChanged || textEditsChanged) {
-      this.pageOperationBusy = true;
-      try {
-        this.clearError();
-        if (pageSpecsChanged) {
-          const updatedPages = await this.ipc.applyPdfPagePlan(
-            this.docId,
-            next.pageSpecs,
-          );
+        const hasNewPages = !pageSpecsEqual(this.pageSpecs, next.pageSpecs);
+        const hasNewText = !textEditsEqual(this.textEdits, next.textEdits);
+        let pages = this.pages;
+        if (hasNewPages || hasNewText) {
+          const revisionBefore = this.editRevision;
+          this.clearError();
+          pages = await this.showInDocument(docId, next.pageSpecs, next.textEdits);
           if (this.disposed) return;
-          this.pages = updatedPages;
-          this.pageSpecs = clonePageSpecs(next.pageSpecs);
+          if (this.editRevision !== revisionBefore) {
+            // The user went on editing, so this is no longer the last action. Undo nothing.
+            await this.putBackDocument(docId, hasNewPages);
+            this.pagesVersion += 1;
+            return;
+          }
         }
-        if (textEditsChanged) {
-          await this.ipc.applyPdfTextEdits(this.docId, next.textEdits);
-          if (this.disposed) return;
+        const current = this.snapshot();
+        if (direction === "undo") {
+          this.editHistory.commitUndo(current);
+        } else {
+          this.editHistory.commitRedo(current);
         }
-        this.pagesVersion += 1;
-      } catch (err) {
-        this.reportError(err);
-        return;
-      } finally {
-        this.pageOperationBusy = false;
-      }
-    }
 
-    if (direction === "undo") {
-      this.editHistory.commitUndo(currentSnapshot);
-    } else {
-      this.editHistory.commitRedo(currentSnapshot);
+        if (hasNewPages) {
+          this.pages = pages;
+          this.pageSpecs = next.pageSpecs;
+        }
+        if (hasNewPages || hasNewText) {
+          this.pagesVersion += 1;
+        }
+        this.annotations = next.annotations;
+        this.annotationsVersion += 1;
+        this.bookmarks = next.bookmarks;
+        this.bookmarksVersion += 1;
+        this.textEdits = next.textEdits;
+        this.images = next.images;
+        this.formFields = next.formFields;
+        this.contentEditsVersion += 1;
+      });
+    } catch (err) {
+      this.reportError(err);
+    } finally {
+      this.pageOperationBusy = false;
     }
-
-    this.annotations = cloneAnnotations(next.annotations);
-    this.annotationsVersion += 1;
-    this.bookmarks = cloneBookmarkTree(next.bookmarks);
-    this.bookmarksVersion += 1;
-    this.textEdits = cloneTextEdits(next.textEdits);
-    this.images = cloneImagePlacements(next.images);
-    this.formFields = cloneFormFields(next.formFields);
-    this.contentEditsVersion += 1;
   }
 
   async saveToOverlay(): Promise<void> {
@@ -621,7 +686,8 @@ export class PdfDocumentSession {
     this.pageOperationBusy = true;
     try {
       this.clearError();
-      const result = await this.ipc.embedPdfDocument(this.docId, payload);
+      const docId = this.docId;
+      const result = await this.inOrder(() => this.ipc.embedPdfDocument(docId, payload));
       if (this.disposed) return;
       if (result.status === "conflict") {
         this.markExternalChange();
@@ -690,7 +756,7 @@ export class PdfDocumentSession {
     try {
       this.clearError();
       const sent = this.buildOverlayData();
-      const keptDoc = await this.ipc.keepPdfOverlay(docId, sent);
+      const keptDoc = await this.inOrder(() => this.ipc.keepPdfOverlay(docId, sent));
       if (this.disposed) return;
       this.resetFromDocumentInfo(keptDoc);
       const kept = keptDoc.overlay;
@@ -714,7 +780,7 @@ export class PdfDocumentSession {
     this.pageOperationBusy = true;
     try {
       this.clearError();
-      const cleanDoc = await this.ipc.clearPdfOverlay(docId);
+      const cleanDoc = await this.inOrder(() => this.ipc.clearPdfOverlay(docId));
       if (this.disposed) return;
       this.resetFromDocumentInfo(cleanDoc);
     } catch (err) {
@@ -750,15 +816,17 @@ export class PdfDocumentSession {
         if (this.changedOnDisk) this.pageSpecs = clonePageSpecs(pending.pageSpecs);
       }
     }
-    if (pending.textEdits.length > 0) {
+    // Without recovered text edits, those of the PDF Overlay have to go: the user undid them.
+    if (pending.textEdits.length > 0 || this.textEdits.length > 0) {
       try {
         await this.ipc.applyPdfTextEdits(this.docId, pending.textEdits);
       } catch {
         // Keep remaining recovered edits even if text block indices shifted
       }
+      this.pagesVersion += 1;
     }
     if (this.disposed || isDisposed?.()) return;
-    this.bookmarks = cloneBookmarkTree(pending.bookmarks);
+    this.bookmarks = withUniqueBookmarkIds(pending.bookmarks);
     this.bookmarksVersion += 1;
     this.annotations = cloneAnnotations(pending.annotations);
     this.annotationsVersion += 1;
@@ -776,21 +844,14 @@ export class PdfDocumentSession {
     if (!this.locked && this.docId) {
       try {
         this.clearError();
-        if (!pageSpecsEqual(this.pageSpecs, this.savedPageSpecs)) {
-          const restoredPages = await this.ipc.applyPdfPagePlan(
-            this.docId,
-            this.savedPageSpecs,
-          );
-          if (this.disposed) return;
-          this.pages = restoredPages;
-          this.pageSpecs = clonePageSpecs(this.savedPageSpecs);
-          this.pagesVersion += 1;
-        }
-        if (!textEditsEqual(this.textEdits, this.savedTextEdits)) {
-          await this.ipc.applyPdfTextEdits(this.docId, this.savedTextEdits);
-          if (this.disposed) return;
-          this.pagesVersion += 1;
-        }
+        const docId = this.docId;
+        const restoredPages = await this.inOrder(() =>
+          this.showInDocument(docId, this.savedPageSpecs, this.savedTextEdits),
+        );
+        if (this.disposed) return;
+        this.pages = restoredPages;
+        this.pageSpecs = clonePageSpecs(this.savedPageSpecs);
+        this.pagesVersion += 1;
       } catch (err) {
         this.reportError(err);
         return;

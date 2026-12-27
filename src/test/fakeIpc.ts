@@ -227,6 +227,27 @@ function defaultTextBlocksForPage(
   }));
 }
 
+/** The page as it looks with the text edits on it, which is what search and Extract Pages use. */
+function withTextEdits(
+  page: FakePdfPage,
+  pageIndex: number,
+  textEdits: PdfTextEdit[],
+): FakePdfPage {
+  const edits = textEdits.filter((edit) => edit.pageIndex === pageIndex);
+  if (edits.length === 0) return page;
+  const textBlocks = defaultTextBlocksForPage(page, pageIndex);
+  for (const edit of edits) {
+    const target = textBlocks.find((b) => b.objectIndex === edit.objectIndex);
+    if (target) target.text = edit.text;
+  }
+  return {
+    ...page,
+    textBlocks,
+    textSpans: undefined,
+    text: textBlocks.map((b) => b.text).join("\n"),
+  };
+}
+
 export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   let theme: Theme = options.initialTheme ?? "light";
   let reopenLastSession: boolean = options.initialReopenLastSession ?? false;
@@ -824,7 +845,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!query) return [];
       const needle = caseSensitive ? query : query.toLowerCase();
       const matches: PdfSearchMatch[] = [];
-      entry.livePages.forEach((page, pageIndex) => {
+      entry.livePages.forEach((sourcePage, pageIndex) => {
+        const page = withTextEdits(sourcePage, pageIndex, entry.textEdits);
         const haystack = caseSensitive ? page.text : page.text.toLowerCase();
         let start = 0;
         let occurrenceOnPage = 0;
@@ -855,7 +877,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!page) {
         throw new Error(`Page index ${pageIndex} out of bounds`);
       }
-      return defaultTextSpansForPage(page);
+      return defaultTextSpansForPage(withTextEdits(page, pageIndex, entry.textEdits));
     },
     async inspectPdfPages(path: string): Promise<PdfPageDimension[]> {
       const fixture = pdfs[path];
@@ -917,6 +939,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         };
       });
       entry.livePages = nextPages;
+      // Mirror Rust pages.rs: the document is put together again from pages without text edits.
+      entry.textEdits = [];
       return toPageDimensions(nextPages);
     },
     async extractPdfPages(
@@ -934,7 +958,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       const chosen = pageIndices.map((idx) => {
         const page = entry.livePages[idx];
         if (!page) throw new Error(`Extract page index ${idx} out of bounds`);
-        return { ...page };
+        return { ...withTextEdits(page, idx, entry.textEdits) };
       });
       pdfs[outputPath] = { pages: cloneFakePages(chosen) };
       extractedPdfs.push({
@@ -956,15 +980,10 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!page) {
         throw new Error(`Page index ${pageIndex} out of bounds`);
       }
-      const blocks = defaultTextBlocksForPage(page, pageIndex);
-      for (const edit of entry.textEdits) {
-        if (edit.pageIndex !== pageIndex) continue;
-        const target = blocks.find((b) => b.objectIndex === edit.objectIndex);
-        if (target) {
-          target.text = edit.text;
-        }
-      }
-      return blocks;
+      return defaultTextBlocksForPage(
+        withTextEdits(page, pageIndex, entry.textEdits),
+        pageIndex,
+      );
     },
     async applyPdfTextEdits(
       docId: string,
@@ -1016,15 +1035,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         // Mirror Rust worker.rs: when pageSpecs is null, embed starts from the on-disk base pages.
         entry.livePages = cloneFakePages(entry.basePages);
       }
-      for (const edit of cloned.textEdits) {
-        const page = entry.livePages[edit.pageIndex];
-        if (!page) continue;
-        const blocks = defaultTextBlocksForPage(page, edit.pageIndex);
-        const target = blocks.find((b) => b.objectIndex === edit.objectIndex);
-        if (target) target.text = edit.text;
-        page.textBlocks = blocks;
-        page.text = blocks.map((b) => b.text).join("\n");
-      }
+      entry.livePages = entry.livePages.map((page, pageIndex) =>
+        withTextEdits(page, pageIndex, cloned.textEdits),
+      );
       entry.textEdits = [];
       entry.fixture.pages = cloneFakePages(entry.livePages);
       entry.basePages = cloneFakePages(entry.livePages);

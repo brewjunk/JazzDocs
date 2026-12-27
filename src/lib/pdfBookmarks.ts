@@ -1,4 +1,5 @@
 import type { PdfBookmarkItem } from "./ipc";
+import { nextUniqueId } from "./pdfGeometry";
 
 export function cloneBookmarkTree(items: PdfBookmarkItem[]): PdfBookmarkItem[] {
   return items.map((item) => ({
@@ -26,6 +27,28 @@ export function bookmarksEqual(
     }
   }
   return true;
+}
+
+export function bookmarkIds(items: PdfBookmarkItem[]): string[] {
+  return items.flatMap((item) => [item.id, ...bookmarkIds(item.children)]);
+}
+
+export function nextUniqueBookmarkId(existing: PdfBookmarkItem[]): string {
+  return nextUniqueId("bm-user", bookmarkIds(existing));
+}
+
+/** Copies the tree. PDF Overlays from older versions can hold the same id more than once. */
+export function withUniqueBookmarkIds(items: PdfBookmarkItem[]): PdfBookmarkItem[] {
+  const allIds = bookmarkIds(items);
+  const usedIds = new Set<string>();
+  const copy = (item: PdfBookmarkItem): PdfBookmarkItem => {
+    const id = usedIds.has(item.id)
+      ? nextUniqueId("bm-user", [...allIds, ...usedIds])
+      : item.id;
+    usedIds.add(id);
+    return { ...item, id, children: item.children.map(copy) };
+  };
+  return items.map(copy);
 }
 
 export function addBookmarkToTree(

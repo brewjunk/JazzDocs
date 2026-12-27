@@ -1353,6 +1353,50 @@ fn edits_existing_text_blocks_in_place_with_subset_font_fallback_and_persists_vi
 }
 
 #[test]
+fn text_edits_applied_again_after_a_page_plan_are_in_search_and_extracted_pages() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let pdf_path = docs_dir.path().join("undo_page_operation.pdf");
+    write_test_pdf_with_subset_font(&pdf_path, "Original Heading", "Original Paragraph");
+    let open = |path: &Path| match core.open_pdf_document(path, None).expect("open pdf") {
+        OpenPdfResponse::Opened { document } => document.doc_id,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+    let doc_id = open(&pdf_path);
+    let matches = |doc_id: &str| {
+        let found = core.pdf().search_pdf_document(doc_id, "Revised", false);
+        found.expect("search").len()
+    };
+    let blocks = core.pdf().get_pdf_page_text_blocks(&doc_id, 0).expect("text blocks");
+    let heading = blocks.iter().find(|b| b.text.contains("Heading")).expect("heading");
+    let edits = [PdfTextEdit {
+        page_index: 0,
+        object_index: heading.object_index,
+        text: "Revised Heading".to_string(),
+        original_text: None,
+    }];
+    let plan = |rotation_delta| {
+        [PdfPageSpec { source: PdfPageSource::Original { page_index: 0 }, rotation_delta }]
+    };
+
+    core.pdf().apply_pdf_text_edits(&doc_id, &edits).expect("edit text");
+    core.pdf().apply_pdf_page_plan(&doc_id, &plan(90)).expect("rotate");
+    core.pdf().apply_pdf_page_plan(&doc_id, &plan(0)).expect("undo the rotation");
+    // The app has to apply the text edits again after every page plan.
+    assert_eq!(matches(&doc_id), 0);
+    core.pdf().apply_pdf_text_edits(&doc_id, &edits).expect("edit text again");
+    assert_eq!(matches(&doc_id), 1);
+
+    let extracted_path = docs_dir.path().join("extracted.pdf");
+    core.pdf().extract_pdf_pages(&doc_id, &[0], &extracted_path).expect("extract");
+    let extracted_id = open(&extracted_path);
+    assert_eq!(matches(&extracted_id), 1);
+    core.pdf().close_pdf_document(&extracted_id);
+    core.pdf().close_pdf_document(&doc_id);
+}
+
+#[test]
 fn inserts_images_onto_pdf_pages_and_persists_via_pdfium_round_trip() {
     let data_dir = TempDir::new().expect("temp data dir");
     let docs_dir = TempDir::new().expect("temp docs dir");

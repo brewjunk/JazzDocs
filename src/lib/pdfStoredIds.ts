@@ -1,12 +1,9 @@
 import type { PdfBookmarkItem, PdfDocumentInfo, PdfOverlayData } from "./ipc";
+import { bookmarkIds } from "./pdfBookmarks";
 
 function sameIds(a: { id: string }[], b: { id: string }[]): boolean {
   const ids = new Set(a.map((item) => item.id));
   return ids.size === b.length && b.every((item) => ids.has(item.id));
-}
-
-function flatIds(items: PdfBookmarkItem[]): string[] {
-  return items.flatMap((item) => [item.id, ...flatIds(item.children)]);
 }
 
 /**
@@ -19,12 +16,12 @@ export function storedIdsMoved(
   sent: Pick<PdfOverlayData, "annotations" | "formFields" | "bookmarks">,
   saved: Pick<PdfDocumentInfo, "annotations" | "formFields" | "bookmarks">,
 ): boolean {
-  const storedIds = new Set(flatIds(storedBookmarks));
-  const savedIds = flatIds(saved.bookmarks);
+  const storedIds = new Set(bookmarkIds(storedBookmarks));
+  const savedIds = bookmarkIds(saved.bookmarks);
   return (
     !sameIds(sent.annotations, saved.annotations ?? []) ||
     !sameIds(sent.formFields, saved.formFields ?? []) ||
-    flatIds(sent.bookmarks).some(
+    bookmarkIds(sent.bookmarks).some(
       (id, index) => storedIds.has(id) && savedIds[index] !== id,
     )
   );

@@ -20,7 +20,6 @@
     DEFAULT_IMAGE_WIDTH_NORM,
     imageContentStyle,
     nextUniqueImageId,
-    upsertTextEdit,
   } from "../lib/pdfContentEdits";
   import { isSideways } from "../lib/pdfGeometry";
   import {
@@ -63,6 +62,7 @@
   import {
     addBookmarkToTree,
     deleteBookmarkInTree,
+    nextUniqueBookmarkId,
     renameBookmarkInTree,
     reorderBookmarkInTree,
   } from "../lib/pdfBookmarks";
@@ -155,8 +155,8 @@
   function onAnnotationsChange(next: PdfAnnotation[]) {
     session.setAnnotations(next);
   }
-  function onTextEditsChange(next: PdfTextEdit[]) {
-    return session.setTextEdits(next);
+  function onTextEdit(edit: PdfTextEdit) {
+    return session.editText(edit);
   }
   function onImagesChange(next: PdfImagePlacement[]) {
     session.setImages(next);
@@ -276,7 +276,6 @@
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
   let lastLockedPath: string | null = null;
-  let nextUserBookmarkSeq = 1;
 
   function setBoundedPageMap<T>(map: Map<number, T>, pageIndex: number, value: T) {
     map.delete(pageIndex);
@@ -510,12 +509,18 @@
     findBarRef?.focusFind();
   }
 
+  /**
+   * Hands everything the user is typing to the session right away, so that a caller about to show
+   * another Document does not have to wait. Resolves once the open document has it too.
+   */
   export async function commitPendingEdits(): Promise<void> {
+    const editedSession = session;
     bookmarksDrawerRef?.commitPendingRename();
     bookmarksDrawerRef?.commitPendingNoteEdit();
     commitAnnotationText();
     commitAllFormTextDrafts();
-    await commitTextBlockEdit();
+    void commitTextBlockEdit();
+    await editedSession.changesApplied();
   }
 
   function handleWheel(event: WheelEvent) {
@@ -578,7 +583,7 @@
     if (!location) return;
 
     const newBookmark: PdfBookmarkItem = {
-      id: `bm-user-${nextUserBookmarkSeq++}`,
+      id: nextUniqueBookmarkId(bookmarks),
       title: `Page ${location.pageIndex + 1}`,
       pageIndex: location.pageIndex,
       yPt: location.yPt,
@@ -774,11 +779,13 @@
     ) {
       return;
     }
-    await commitTextBlockEdit();
-    // Wait for any reactive pagesVersion flush triggered by the previous commit
-    // so our newly opened text block is never cleared immediately.
+    const pageSpecs = session.pageSpecs;
+    void commitTextBlockEdit();
+    // Wait for the reactive pagesVersion flush of any change still being applied, so that it
+    // does not close the text block while the user types in it.
+    await session.changesApplied();
     await tick();
-    if (activeTool !== "editText") return;
+    if (activeTool !== "editText" || session.pageSpecs !== pageSpecs) return;
     const existingEdit = textEdits.find(
       (e) =>
         e.pageIndex === targetPageIndex && e.objectIndex === targetObjectIndex,
@@ -798,13 +805,12 @@
     if (!current) return;
     editingTextBlock = null;
     if (editingTextDraft === current.text) return;
-    const next = upsertTextEdit(textEdits, {
+    await onTextEdit({
       pageIndex: current.pageIndex,
       objectIndex: current.objectIndex,
       text: editingTextDraft,
       originalText: current.text,
     });
-    await onTextEditsChange(next);
   }
 
   function cancelTextBlockEdit() {

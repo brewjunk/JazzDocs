@@ -209,4 +209,149 @@ describe("PdfDocumentSession (direct seam tests)", () => {
     expect(session.pages).toHaveLength(2);
     expect(session.isDirty).toBe(false);
   });
+
+  const revisedTitle = {
+    pageIndex: 0,
+    objectIndex: 0,
+    text: "Revised title",
+    originalText: "Page 1",
+  };
+
+  it("keeps earlier text edits on the page, in search and in Extract Pages when a page operation is undone", async () => {
+    const { fake, session } = await openSampleSession();
+    await session.editText(revisedTitle);
+    await session.rotatePages([1], 90);
+    await session.applyHistoryStep("undo");
+
+    expect(session.textEdits).toEqual([revisedTitle]);
+    const shown = await fake.ipc.getPdfPageText(session.docId!, 0);
+    expect(shown.map((span) => span.text)).toEqual(["Revised title"]);
+    expect(await fake.ipc.searchPdfDocument(session.docId!, "Revised", false)).toHaveLength(1);
+    fake.setNextSavePdfPath("C:/Docs/part.pdf");
+    await session.extractPages([0]);
+    expect(fake.extractedPdfs[0].pages[0].text).toBe("Revised title");
+  });
+
+  it("restores the text edits of the PDF Overlay when recovered changes are discarded", async () => {
+    const { fake, session: earlier } = await openSampleSession();
+    await earlier.editText(revisedTitle);
+    await earlier.saveToOverlay();
+    await earlier.deletePages([2]);
+    const pending = earlier.buildRecoveryOverlay();
+
+    const reopened = await fake.ipc.openPdfDocument("C:/Docs/spec.pdf");
+    if (reopened.status !== "opened") throw new Error("Expected PDF Document to open");
+    const session = PdfDocumentSession.fromOpened(reopened.document, { ipc: fake.ipc });
+    await session.applyRecoveredOverlay(pending);
+    expect(session.pages).toHaveLength(2);
+
+    await session.discardRecovered();
+    expect(session.pages).toHaveLength(3);
+    expect(session.isDirty).toBe(false);
+    const shown = await fake.ipc.getPdfPageText(session.docId!, 0);
+    expect(shown.map((span) => span.text)).toEqual(["Revised title"]);
+  });
+
+  it("does not show text edits of the PDF Overlay that the recovered changes had removed", async () => {
+    const { fake, session: earlier } = await openSampleSession();
+    await earlier.editText(revisedTitle);
+    await earlier.saveToOverlay();
+    await earlier.applyHistoryStep("undo");
+    const pending = earlier.buildRecoveryOverlay();
+
+    const reopened = await fake.ipc.openPdfDocument("C:/Docs/spec.pdf");
+    if (reopened.status !== "opened") throw new Error("Expected PDF Document to open");
+    const session = PdfDocumentSession.fromOpened(reopened.document, { ipc: fake.ipc });
+    await session.applyRecoveredOverlay(pending);
+    const shown = await fake.ipc.getPdfPageText(session.docId!, 0);
+    expect(shown.map((span) => span.text)).toEqual(["Page 1"]);
+  });
+
+  it("gives each Bookmark change its own undo step and leaves other Bookmarks alone", async () => {
+    const { session } = await openSampleSession();
+    const [first, second] = session.bookmarks;
+    const titles = () => session.bookmarks.map((bookmark) => bookmark.title);
+
+    session.setBookmarks([{ ...first, title: "Overview" }, second]);
+    session.setAnnotations([]);
+    session.setBookmarks([session.bookmarks[0]]);
+    expect(titles()).toEqual(["Overview"]);
+
+    await session.applyHistoryStep("undo");
+    expect(titles()).toEqual(["Overview", "Chapter 2"]);
+    expect(session.annotations).toHaveLength(0);
+
+    await session.applyHistoryStep("undo");
+    expect(titles()).toEqual(["Overview", "Chapter 2"]);
+    expect(session.annotations).toHaveLength(1);
+
+    await session.applyHistoryStep("undo");
+    expect(titles()).toEqual(["Chapter 1", "Chapter 2"]);
+    expect(session.isDirty).toBe(false);
+
+    await session.applyHistoryStep("redo");
+    expect(titles()).toEqual(["Overview", "Chapter 2"]);
+  });
+
+  /** Runs `action` while the next text edits are being applied, which takes a while in real life. */
+  function whileApplyingTextEdits(fake: ReturnType<typeof createFakeIpc>, action: () => void) {
+    const apply = fake.ipc.applyPdfTextEdits.bind(fake.ipc);
+    fake.ipc.applyPdfTextEdits = async (docId, textEdits) => {
+      fake.ipc.applyPdfTextEdits = apply;
+      await apply(docId, textEdits);
+      action();
+    };
+  }
+
+  it("keeps what the user does while a text edit is still being applied", async () => {
+    const { fake, session } = await openSampleSession();
+    whileApplyingTextEdits(fake, () => session.setAnnotations([]));
+    await session.editText(revisedTitle);
+
+    await session.applyHistoryStep("undo");
+    expect(session.textEdits).toEqual([]);
+    expect(session.annotations).toHaveLength(0);
+    await session.applyHistoryStep("undo");
+    expect(session.annotations).toHaveLength(1);
+  });
+
+  it("keeps what the user does while an undo is still being applied", async () => {
+    const { fake, session } = await openSampleSession();
+    await session.editText(revisedTitle);
+    whileApplyingTextEdits(fake, () => session.setAnnotations([]));
+    await session.applyHistoryStep("undo");
+
+    expect(session.annotations).toHaveLength(0);
+    const shown = await fake.ipc.getPdfPageText(session.docId!, 0);
+    expect(shown.map((span) => span.text)).toEqual(["Revised title"]);
+    await session.applyHistoryStep("undo");
+    expect(session.annotations).toHaveLength(1);
+    expect(session.textEdits).toEqual([revisedTitle]);
+  });
+
+  it("goes back to the state before when a page operation cannot be finished", async () => {
+    const errors: Array<string | null> = [];
+    const { fake, session } = await openSampleSession({ onError: (msg) => errors.push(msg) });
+    await session.editText(revisedTitle);
+    whileApplyingTextEdits(fake, () => {
+      throw new Error("Text object 0 not found on page 1");
+    });
+
+    await session.movePages([0], "down");
+    expect(errors.at(-1)).toBe("Text object 0 not found on page 1");
+    expect(session.pageSpecs[0].source).toEqual({ kind: "original", pageIndex: 0 });
+    expect(session.textEdits).toEqual([revisedTitle]);
+    const shown = await fake.ipc.getPdfPageText(session.docId!, 0);
+    expect(shown.map((span) => span.text)).toEqual(["Revised title"]);
+  });
+
+  it("keeps both text edits when the second is made before the first is applied", async () => {
+    const { session } = await openSampleSession();
+    const secondEdit = { ...revisedTitle, pageIndex: 1, text: "Revised body", originalText: "Page 2" };
+    await Promise.all([session.editText(revisedTitle), session.editText(secondEdit)]);
+    expect(session.textEdits).toEqual([revisedTitle, secondEdit]);
+
+    await session.applyHistoryStep("undo");
+    expect(session.textEdits).toEqual([revisedTitle]);
+  });
 });
