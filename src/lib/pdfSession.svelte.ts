@@ -796,6 +796,9 @@ export class PdfDocumentSession {
       defaultCopyPdfFileName(this.title),
     );
     if (!targetPath || this.disposed) return null;
+    // Edits that are being saved right now would otherwise be in the copy twice.
+    await this.changesApplied();
+    if (this.disposed) return null;
     try {
       this.clearError();
       await this.ipc.savePdfCopy(this.docId, targetPath, this.buildOverlayData());

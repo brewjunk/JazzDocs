@@ -243,6 +243,33 @@ describe("PdfDocumentSession — edits made during a save", () => {
     expect(session.overlayMode).toBe(true);
   });
 
+  it("does not put an image twice into a copy that is saved during an embed", async () => {
+    const { fake, session, whileEmbedding } = await openSession();
+    const copied: string[][] = [];
+    const saveCopy = fake.ipc.savePdfCopy.bind(fake.ipc);
+    fake.ipc.savePdfCopy = (docId, path, data) => {
+      copied.push(data.images.map((item) => item.id));
+      return saveCopy(docId, path, data);
+    };
+    fake.setNextSavePdfPath("C:/Docs/copy.pdf");
+    session.setImages([image("img-1")]);
+    let copying: Promise<string | null> | undefined;
+    whileEmbedding(() => {
+      session.setImages([...session.images, image("img-2")]);
+      copying = session.saveCopy();
+    });
+    // The embed takes longer than choosing where to save the copy.
+    const embed = fake.ipc.embedPdfDocument;
+    fake.ipc.embedPdfDocument = async (docId, data) => {
+      const result = await embed(docId, data);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return result;
+    };
+    await session.save();
+    expect(await copying).toBe("C:/Docs/copy.pdf");
+    expect(copied).toEqual([["img-2"]]);
+  });
+
   /** Runs `action` before Keep Overlay has finished. */
   function whileKeeping(fake: ReturnType<typeof createFakeIpc>, action: () => void) {
     const keep = fake.ipc.keepPdfOverlay.bind(fake.ipc);
