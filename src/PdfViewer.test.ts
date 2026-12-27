@@ -553,6 +553,13 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     // The brush was put down, too
     await user.click(editMode);
     expect(screen.getByRole("button", { name: "Select" })).toHaveAttribute("aria-pressed", "true");
+
+    // The right-click menu offers it as Edit Document
+    expect(fake.contextMenuItem).toEqual({ label: "Edit Document", checked: true });
+    fake.pickContextMenuItem();
+    await waitFor(() => expect(editMode).not.toBeChecked());
+    expect(fake.contextMenuItem).toEqual({ label: "Edit Document", checked: false });
+
     await user.click(screen.getByRole("tab", { name: /notes\.md/i }));
     expect(screen.queryByRole("switch", { name: "Edit Mode" })).not.toBeInTheDocument();
   });

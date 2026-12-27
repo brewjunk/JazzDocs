@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  ContextMenuItem,
   AppPreferences,
   CreateFromTemplateResult,
   ExternalMarkdownChange,
@@ -350,6 +351,12 @@ export function createTauriIpc(): JazzDocsIpc {
         },
       );
       return unlisten;
+    },
+    setContextMenuItem(item: ContextMenuItem | null) {
+      return invoke<void>("set_context_menu_item", { item });
+    },
+    onContextMenuItem(handler: () => void) {
+      return getCurrentWindow().listen("context-menu-item", () => handler());
     },
     openNewWindow() {
       return invoke<void>("open_new_window");

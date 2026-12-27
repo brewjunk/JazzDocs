@@ -1,4 +1,5 @@
 import type {
+  ContextMenuItem,
   AppPreferences,
   CreateFromTemplateResult,
   DocumentKind,
@@ -170,6 +171,9 @@ export interface FakeIpcController {
   setMarkdownTemplates(templates: MarkdownTemplateInfo[]): void;
   triggerFileDrop(paths: string[]): void;
   triggerOpenDocuments(paths: string[]): void;
+  /** The app's entry in the right-click menu, and picking it. */
+  contextMenuItem: ContextMenuItem | null;
+  pickContextMenuItem(): void;
   triggerExternalChange(path: string, content: string): void;
   triggerExternalPdfChange(path: string, newSha256?: string): void;
   /** Makes the next Reload PDF, Clear Overlay or Keep Overlay fail. */
@@ -281,6 +285,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const isSecondary = options.isSecondaryWindow ?? false;
   let pendingLaunchPaths: string[] = [...(options.initialLaunchPaths ?? [])];
   const dropHandlers: Array<(paths: string[]) => void> = [];
+  const contextMenuHandlers = new Set<() => void>();
   const openDocumentHandlers: Array<(paths: string[]) => void> = [];
   const externalChangeHandlers: Array<(change: ExternalMarkdownChange) => void> = [];
   const externalPdfChangeHandlers: Array<(change: ExternalPdfChange) => void> = [];
@@ -494,6 +499,10 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     fullscreenStates,
     triggerFileDrop(paths: string[]) {
       for (const h of dropHandlers) h(paths);
+    },
+    contextMenuItem: null,
+    pickContextMenuItem() {
+      for (const h of contextMenuHandlers) h();
     },
     triggerOpenDocuments(paths: string[]) {
       for (const h of openDocumentHandlers) h(paths);
@@ -1286,6 +1295,13 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
         const idx = openDocumentHandlers.indexOf(handler);
         if (idx >= 0) openDocumentHandlers.splice(idx, 1);
       };
+    },
+    async setContextMenuItem(item: ContextMenuItem | null): Promise<void> {
+      controller.contextMenuItem = item;
+    },
+    async onContextMenuItem(handler: () => void): Promise<() => void> {
+      contextMenuHandlers.add(handler);
+      return () => contextMenuHandlers.delete(handler);
     },
     async openNewWindow(): Promise<void> {
       controller.newWindowCalls += 1;

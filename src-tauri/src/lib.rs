@@ -1,3 +1,4 @@
+mod context_menu;
 pub mod core;
 pub mod desktop;
 pub mod fs_util;
@@ -497,6 +498,14 @@ async fn share_document(
 }
 
 #[tauri::command]
+fn set_context_menu_item(
+    window: tauri::WebviewWindow,
+    item: Option<context_menu::ContextMenuItem>,
+) -> Result<(), String> {
+    context_menu::set_item(&window, item).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn take_launch_paths(router: State<'_, Arc<LaunchRouter>>) -> Vec<String> {
     router.take_pending_paths()
 }
@@ -660,6 +669,7 @@ pub fn run() {
         )
         .setup(move |app| {
             app.manage(Arc::clone(&launch_router));
+            app.manage(context_menu::ContextMenuItems::default());
             let app_data_dir = match std::env::var_os("JAZZDOCS_APP_DATA_DIR") {
                 Some(override_dir) if !override_dir.is_empty() => PathBuf::from(override_dir),
                 _ => app
@@ -726,6 +736,7 @@ pub fn run() {
             reveal_in_explorer,
             open_external_url,
             take_launch_paths,
+            set_context_menu_item,
             open_new_window,
         ])
         .build(tauri::generate_context!())

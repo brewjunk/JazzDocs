@@ -1,6 +1,6 @@
 [package]
 name = "jazzdocs"
-version = "0.1.5"
+version = "0.1.6"
 description = "Minimalist Windows PDF & Markdown Viewer/Editor"
 authors = ["JazzDocs"]
 license = "MIT"
@@ -28,6 +28,11 @@ sha2 = "0.11"
 ttf-parser = "0.25"
 subsetter = { version = "0.2", default-features = false }
 flate2 = "1"
+
+[target.'cfg(windows)'.dependencies]
+# The versions that Tauri uses, because they share its WebView2 objects.
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
 
 [dev-dependencies]
 tempfile = "3"

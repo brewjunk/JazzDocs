@@ -498,7 +498,7 @@
             onclick={onToggleSplitPane}
             class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
-            <span>Raw Split Pane</span>
+            <span>Split View</span>
             <span class="flex items-center gap-2 text-zinc-400">
               <span>Ctrl+\</span>
               <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
@@ -794,7 +794,9 @@
   </div>
 
   <div class="flex shrink-0 items-center gap-1">
-    {#if canEditPdf}
+    {#if isMarkdownActive}
+      {@render modeSwitch("Split View", splitPaneOpen, onToggleSplitPane)}
+    {:else if canEditPdf}
       {@render modeSwitch("Edit Mode", annotationStripOpen, onToggleAnnotationStrip)}
     {/if}
     {@render modeSwitch("Auto-Save", autoSave, onToggleAutoSave)}

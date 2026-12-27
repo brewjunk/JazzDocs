@@ -18,7 +18,7 @@ function gate() {
 
 async function editNote(user: ReturnType<typeof userEvent.setup>, text: string) {
   await user.click(screen.getByRole("button", { name: "View" }));
-  await user.click(screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }));
+  await user.click(screen.getByRole("menuitemcheckbox", { name: /Split View/i }));
   replaceRawPaneText(
     await screen.findByRole("textbox", { name: /Raw Markdown split pane/i }),
     text,

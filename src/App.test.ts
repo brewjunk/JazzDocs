@@ -15,7 +15,7 @@ async function editViaSplitPane(
   if (!rawPane) {
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(
-      screen.getByRole("menuitemcheckbox", { name: /Raw Split Pane/i }),
+      screen.getByRole("menuitemcheckbox", { name: /Split View/i }),
     );
     rawPane = await screen.findByRole("textbox", {
       name: /Raw Markdown split pane/i,

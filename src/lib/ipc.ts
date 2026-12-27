@@ -313,6 +313,12 @@ export interface MarkdownPdfReport {
   unsupportedCharacters: string[];
 }
 
+/** The app's own entry in the right-click menu. */
+export interface ContextMenuItem {
+  label: string;
+  checked: boolean;
+}
+
 export interface JazzDocsIpc {
   getPreferences(): Promise<AppPreferences>;
   setTheme(theme: Theme): Promise<AppPreferences>;
@@ -431,6 +437,9 @@ export interface JazzDocsIpc {
   onFileDrop(handler: (paths: string[]) => void): Promise<() => void>;
   takeLaunchPaths(): Promise<string[]>;
   onOpenDocuments(handler: (paths: string[]) => void): Promise<() => void>;
+  /** Shows the entry in the right-click menu of this window. Null removes it. */
+  setContextMenuItem(item: ContextMenuItem | null): Promise<void>;
+  onContextMenuItem(handler: () => void): Promise<() => void>;
   openNewWindow(): Promise<void>;
   isSecondaryWindow(): boolean;
   resolveAssetUrl(path: string): string;

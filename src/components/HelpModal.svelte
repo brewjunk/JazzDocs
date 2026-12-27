@@ -104,7 +104,7 @@
           <li>• Type a page number in the right-edge navigator (or click the bottom number to jump to the last page).</li>
           <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">F11</kbd> for PDF Full Screen, then hover the top edge to reveal the menu bar.</li>
           <li>• Drag the right edge of <span class="font-medium text-zinc-800 dark:text-zinc-200">Bookmarks &amp; Notes</span> to resize it, or flip <span class="font-medium text-zinc-800 dark:text-zinc-200">Auto-Save</span> in the titlebar.</li>
-          <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+\</kbd> in Markdown to toggle the live raw split pane.</li>
+          <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+\</kbd> in Markdown to toggle <span class="font-medium text-zinc-800 dark:text-zinc-200">Split View</span>, which shows the raw text beside the preview.</li>
         </ul>
       </section>
     </div>

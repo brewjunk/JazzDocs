@@ -61,7 +61,7 @@
   // The adapter never changes while the app is running.
   const ipc = withOrderedWrites(untrack(() => props.ipc));
 
-  const APP_VERSION = "0.1.5";
+  const APP_VERSION = "0.1.6";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
   let openMenu = $state<MenuId>(null);
@@ -173,6 +173,8 @@
         ? pdfViewerRef
         : null,
   );
+
+  const isMarkdownActive = $derived(activeMarkdownTab !== null);
 
   const canToggleBookmarks = $derived(
     activePdfSession !== null && !activePdfSession.locked,
@@ -956,10 +958,32 @@
     }
   }
 
+  // The right-click menu offers the same switch as the titlebar. Label and state are separate, so
+  // that typing in a Document does not set the entry again.
+  const contextMenuLabel = $derived(
+    isMarkdownActive ? "Split View" : canEditPdf ? "Edit Document" : null,
+  );
+  const contextMenuChecked = $derived(
+    isMarkdownActive ? splitPaneOpen : (activePdfSession?.annotationStripOpen ?? false),
+  );
+  $effect(() => {
+    const item = contextMenuLabel && { label: contextMenuLabel, checked: contextMenuChecked };
+    ipc.setContextMenuItem(item || null).catch(() => {
+      // The titlebar and the View menu have the switch, too.
+    });
+  });
+
+  function handleContextMenuItem() {
+    if (isMarkdownActive) handleToggleSplitPane();
+    else handleToggleAnnotationStrip();
+  }
+
   onMount(() => {
     const stop = startup.start();
+    const contextMenuListener = ipc.onContextMenuItem(handleContextMenuItem);
     return () => {
       stop();
+      void contextMenuListener.then((unlisten) => unlisten());
       if (pdfFirstTimeTipTimer !== null) {
         clearTimeout(pdfFirstTimeTipTimer);
         pdfFirstTimeTipTimer = null;
