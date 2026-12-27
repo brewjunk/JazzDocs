@@ -116,7 +116,7 @@ export class AppStartup {
       ]);
       if (this.disposed) return;
       preferences.use(stored);
-      recent.list = recentDocuments;
+      recent.use(recentDocuments);
 
       if (isPrimary) await this.bringBack(snapshot);
       await this.openAll(launchPaths);

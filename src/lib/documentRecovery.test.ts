@@ -89,7 +89,7 @@ describe("Restoring the Recovery Cache", () => {
     expect(recovery.recoveredTabs).toHaveLength(0);
   });
 
-  it("keeps unsaved Markdown changes when the Document is gone, and skips a missing PDF", async () => {
+  it("keeps unsaved Markdown changes when the Document is gone, and skips a missing PDF Document", async () => {
     const { documents, restore } = setUp({ files: {}, pdfs: {} });
     await restore([markdown(), pdf]);
     expect(documents.all).toHaveLength(1);
@@ -97,12 +97,18 @@ describe("Restoring the Recovery Cache", () => {
   });
 
   it("holds the edits of a locked PDF Document until it is unlocked", async () => {
-    const { documents, recovery, restore } = setUp({
+    const { documents, recovery, restore, host } = setUp({
       pdfs: { [PDF]: { password: "secret", pages: [{ text: "Page 1" }] } },
     });
     await restore([pdf]);
     const [tab] = documents.all;
     expect(tab.kind === "pdf" && tab.session.deferredRecoveryOverlay?.bookmarks).toEqual([BOOKMARK]);
+    expect(recovery.recoveredTabs).toHaveLength(1);
+
+    const unlocked = await host.ipc.openPdfDocument(PDF, "secret");
+    if (tab.kind !== "pdf" || unlocked.status !== "opened") throw new Error("Expected it to open");
+    await tab.session.unlockWithDocument(unlocked.document);
+    expect(tab.session.bookmarks).toEqual([BOOKMARK]);
     expect(recovery.recoveredTabs).toHaveLength(1);
   });
 

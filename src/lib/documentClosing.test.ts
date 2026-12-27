@@ -81,6 +81,14 @@ describe("Closing a Document", () => {
     expect(dropped.documents.all).toHaveLength(0);
   });
 
+  it("stops asking when the Document closes another way", async () => {
+    const { closing, documents, edit } = await setUp([A]);
+    const target = edit(A, "# Changed");
+    await closing.request(target);
+    documents.close(target.tabId);
+    expect(closing.isAsking).toBe(false);
+  });
+
   it("keeps the Document open when saving it fails", async () => {
     const { closing, documents, edit, fake, shell } = await setUp([A]);
     fake.ipc.saveMarkdownDocument = () => Promise.reject(new Error("disk full"));
@@ -94,7 +102,7 @@ describe("Closing a Document", () => {
 
   it("saves without asking when Auto-Save is on", async () => {
     const { closing, documents, preferences, edit, fake } = await setUp([A]);
-    preferences.autoSave = true;
+    preferences.use({ theme: "light", reopenLastSession: false, autoSave: true });
     await closing.request(edit(A, "# Changed"));
     expect(fake.savedFiles[A]).toBe("# Changed");
     expect(documents.all).toHaveLength(0);

@@ -35,7 +35,6 @@
     tabTitle,
   } from "./lib/openDocuments.svelte";
   import { withOrderedWrites } from "./lib/orderedWrites";
-  import { pathsEqual } from "./lib/paths";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
   import { Preferences } from "./lib/preferences.svelte";
   import type {
@@ -432,9 +431,7 @@
     if (!copyPath) return;
     const originalTabId = tab.id;
     await opening.open(copyPath);
-    const openedCopyTab = documents.all.find(
-      (t) => t.kind === "pdf" && pathsEqual(t.session.path, copyPath),
-    );
+    const openedCopyTab = documents.findByPath(copyPath);
     if (openedCopyTab) {
       pdfEditChoiceByTab[openedCopyTab.id] = "copy";
     }

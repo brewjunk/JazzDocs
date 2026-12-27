@@ -5,19 +5,33 @@ import type { AppPreferences, Theme } from "./ipc";
 export class Preferences {
   private readonly host: AppHost;
 
-  theme = $state<Theme>("light");
-  reopenLastSession = $state(false);
-  autoSave = $state(false);
+  private stored = $state<AppPreferences>({
+    theme: "light",
+    reopenLastSession: false,
+    autoSave: false,
+  });
 
   constructor(host: AppHost) {
     this.host = host;
   }
 
+  get theme(): Theme {
+    return this.stored.theme;
+  }
+
+  get reopenLastSession(): boolean {
+    return this.stored.reopenLastSession;
+  }
+
+  get autoSave(): boolean {
+    return this.stored.autoSave;
+  }
+
   /** Applies the stored preferences. */
   use(stored: AppPreferences): void {
     this.useTheme(stored.theme);
-    this.reopenLastSession = stored.reopenLastSession;
-    this.autoSave = stored.autoSave;
+    this.stored.reopenLastSession = stored.reopenLastSession;
+    this.stored.autoSave = stored.autoSave;
   }
 
   toggleTheme = (): Promise<void> =>
@@ -28,12 +42,12 @@ export class Preferences {
   toggleReopenLastSession = (): Promise<void> =>
     this.change(async (ipc) => {
       const stored = await ipc.setReopenLastSession(!this.reopenLastSession);
-      this.reopenLastSession = stored.reopenLastSession;
+      this.stored.reopenLastSession = stored.reopenLastSession;
     });
 
   toggleAutoSave = (): Promise<void> =>
     this.change(async (ipc) => {
-      this.autoSave = (await ipc.setAutoSave(!this.autoSave)).autoSave;
+      this.stored.autoSave = (await ipc.setAutoSave(!this.autoSave)).autoSave;
     });
 
   private async change(store: (ipc: AppHost["ipc"]) => Promise<void>): Promise<void> {
@@ -46,7 +60,7 @@ export class Preferences {
   }
 
   private useTheme(theme: Theme): void {
-    this.theme = theme;
+    this.stored.theme = theme;
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.style.colorScheme = theme;
   }

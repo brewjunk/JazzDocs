@@ -3,6 +3,7 @@ import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { DocumentSaving } from "./documentSaving.svelte";
+import type { JazzDocsIpc } from "./ipc";
 import { isTabDirty, OpenDocuments } from "./openDocuments.svelte";
 import { Preferences } from "./preferences.svelte";
 import { RecentDocuments } from "./recentDocuments.svelte";
@@ -13,12 +14,15 @@ const PDF = "C:/Docs/spec.pdf";
 const TYPED = { id: "typed", title: "Typed", pageIndex: 0, yPt: null, children: [] };
 const AUTO_SAVE_WAIT_MS = 450;
 
-function setUp(options: FakeIpcOptions = {}) {
-  const app = createFakeAppHost({
-    files: { [A]: "# A" },
-    pdfs: { [PDF]: { pages: [{ text: "Page 1" }] } },
-    ...options,
-  });
+function setUp(options: FakeIpcOptions = {}, commands: Partial<JazzDocsIpc> = {}) {
+  const app = createFakeAppHost(
+    {
+      files: { [A]: "# A" },
+      pdfs: { [PDF]: { pages: [{ text: "Page 1" }] } },
+      ...options,
+    },
+    commands,
+  );
   const window = { isRunning: true };
   const modules = withEffects(() => {
     const documents = new OpenDocuments(app.host);
@@ -77,6 +81,27 @@ describe("Saving a Document", () => {
     expect(fake.savedFiles[COPY]).toBe("Draft");
   });
 
+  it("saves the Document that Save As was chosen for, even if another one opens meanwhile", async () => {
+    let pick!: (path: string) => void;
+    const { saving, documents, openMarkdown, openPdf, fake } = setUp(
+      {},
+      {
+        pickSaveMarkdownPath: () =>
+          new Promise((resolve) => {
+            pick = resolve;
+          }),
+      },
+    );
+    const tab = await openMarkdown();
+    const saved = saving.saveAs(tab);
+    await openPdf();
+    pick(COPY);
+    await saved;
+    expect(fake.savedFiles[COPY]).toBe("# A");
+    expect(tab.path).toBe(COPY);
+    expect(documents.activePdf).not.toBeNull();
+  });
+
   it("never replaces a version on disk that the author has not seen", async () => {
     const { saving, openMarkdown, host, shell } = setUp();
     const tab = await openMarkdown();
@@ -129,8 +154,8 @@ describe("Saving a copy of a Markdown Document", () => {
 });
 
 describe("Auto-Save", () => {
-  async function editWithAutoSave(options: FakeIpcOptions = {}) {
-    const app = setUp(options);
+  async function editWithAutoSave(commands: Partial<JazzDocsIpc> = {}) {
+    const app = setUp({}, commands);
     app.preferences.use({ theme: "light", reopenLastSession: false, autoSave: true });
     const tab = await app.openMarkdown();
     tab.content = "# One";
@@ -161,6 +186,20 @@ describe("Auto-Save", () => {
     await vi.advanceTimersByTimeAsync(4 * AUTO_SAVE_WAIT_MS);
     expect(fake.savedFiles[A]).toBe("# Two");
     expect(isTabDirty(tab)).toBe(false);
+  });
+
+  it("saves what the author typed while a slow recent list held up the last save", async () => {
+    const { tab, fake } = await editWithAutoSave({
+      listRecentDocuments: () =>
+        new Promise((resolve) => setTimeout(() => resolve([]), 3 * AUTO_SAVE_WAIT_MS)),
+    });
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_WAIT_MS);
+    expect(fake.savedFiles[A]).toBe("# One");
+    tab.content = "# Two";
+    await vi.advanceTimersByTimeAsync(2 * AUTO_SAVE_WAIT_MS);
+    expect(fake.savedFiles[A]).toBe("# One");
+    await vi.advanceTimersByTimeAsync(2 * AUTO_SAVE_WAIT_MS);
+    expect(fake.savedFiles[A]).toBe("# Two");
   });
 
   it("writes PDF edits to a PDF Overlay", async () => {

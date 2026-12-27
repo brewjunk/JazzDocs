@@ -4,15 +4,24 @@ import type { JazzDocsIpc, RecentDocument } from "./ipc";
 export class RecentDocuments {
   private readonly ipc: JazzDocsIpc;
 
-  list = $state<RecentDocument[]>([]);
+  private documents = $state<RecentDocument[]>([]);
 
   constructor(ipc: JazzDocsIpc) {
     this.ipc = ipc;
   }
 
+  get list(): RecentDocument[] {
+    return this.documents;
+  }
+
+  /** Shows a list that was read already. */
+  use(stored: RecentDocument[]): void {
+    this.documents = stored;
+  }
+
   async refresh(): Promise<void> {
     try {
-      this.list = await this.ipc.listRecentDocuments();
+      this.use(await this.ipc.listRecentDocuments());
     } catch {
       // The list stays as it was.
     }

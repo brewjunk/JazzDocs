@@ -172,6 +172,15 @@ describe("Documents that are passed on", () => {
     expect(documents.activeMarkdown?.path).toBe(C);
   });
 
+  it("are not opened if the window goes away while they wait", async () => {
+    const { start, openPaths, fake } = setUp();
+    const stop = await start();
+    fake.triggerOpenDocuments([A]);
+    stop();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(openPaths()).toEqual([]);
+  });
+
   it("are ignored once the window is gone", async () => {
     const { start, openPaths, fake } = setUp();
     const stop = await start();
