@@ -15,11 +15,16 @@ async function openDensePdf(workspace: JazzDocsE2eWorkspace) {
   return app;
 }
 
-/** Waits until at least 2,000 spans are shown and the page has stopped laying out. */
+/**
+ * Waits until at least 2,000 spans are shown, every page on screen has its text, and the page has
+ * stopped laying out. The text arrives one page at a time, so a pause does not mean it is all there.
+ */
 async function waitForSettledTextLayer(cdp: CdpClient): Promise<void> {
   await cdp.waitFor(
-    `document.querySelectorAll('[data-testid="pdf-text-span"]').length >= 2000`,
-    { timeoutMs: 60_000, description: "at least 2,000 text spans" },
+    `document.querySelectorAll('[data-testid="pdf-text-span"]').length >= 2000 &&
+      Array.from(document.querySelectorAll('[data-testid="pdf-page"]')).every((page) =>
+        page.querySelector('[data-testid="pdf-text-span"]'))`,
+    { timeoutMs: 60_000, description: "at least 2,000 text spans, and text on every page" },
   );
   let previous = -1;
   await expect
