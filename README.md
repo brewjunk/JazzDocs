@@ -23,6 +23,6 @@ To build a Windows installer (`.msi` / `.exe`), run `npm run tauri build`.
 
 ## Version & Contributing
 
-JazzDocs is currently at **v0.1.0** (early development, Windows-only, MIT licensed).
+JazzDocs is currently at **v0.1.3** (Windows-only, MIT licensed).
 
 Issues, bug reports, and pull requests are welcome. If you're submitting code, run `npm run verify` first to check types, tests, and Rust lints.
