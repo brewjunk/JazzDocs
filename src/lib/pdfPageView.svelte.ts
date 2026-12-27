@@ -243,6 +243,11 @@ export class PdfPageView {
     );
   }
 
+  /** The page the user is looking at. */
+  pageInView(): number {
+    return this.location()?.pageIndex ?? this.visibleLayouts[0]?.pageIndex ?? 0;
+  }
+
   /** The page text that the user has selected. */
   selectedText(): PdfTextSelectionResult | null {
     return extractSelectionFromPdfPages(

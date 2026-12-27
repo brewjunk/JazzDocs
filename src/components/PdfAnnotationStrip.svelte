@@ -11,17 +11,7 @@
     type AnnotationColorSwatch,
     type InkThicknessOption,
   } from "../lib/pdfAnnotations";
-
-  export type PdfAnnotationTool =
-    | "select"
-    | "highlight"
-    | "highlightBrush"
-    | "underline"
-    | "strikethrough"
-    | "note"
-    | "textBox"
-    | "ink"
-    | "editText";
+  import type { PdfAnnotationTool } from "../lib/pdfTools.svelte";
 
   interface Props {
     activeTool: PdfAnnotationTool;
