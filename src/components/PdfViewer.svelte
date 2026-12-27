@@ -82,6 +82,7 @@
     scrollTopToBookmarkLocation,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
+  import { followId, followKeys, type PdfFollowedIds } from "../lib/pdfNewerEdits";
   import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
   import BookmarksDrawer from "./BookmarksDrawer.svelte";
   import FindReplaceBar from "./FindReplaceBar.svelte";
@@ -1706,6 +1707,21 @@
         });
     }
   }
+
+  /** Goes on with the same items after saving gave them other ids. */
+  function followIds(ids: PdfFollowedIds) {
+    selectedAnnotationId = followId(ids.annotations, selectedAnnotationId);
+    lastDraftAnnotationId = followId(ids.annotations, lastDraftAnnotationId);
+    if (textBoxDrag) {
+      const id = followId(ids.annotations, textBoxDrag.id);
+      textBoxDrag = id === null ? null : { ...textBoxDrag, id };
+    }
+    formTextDrafts = followKeys(ids.formFields, formTextDrafts);
+    committedFormTexts = followKeys(ids.formFields, committedFormTexts);
+    void bookmarksDrawerRef?.followIds(ids);
+  }
+
+  $effect(() => session.onIdsFollowed(followIds));
 
   // Reset per-document state when switching PDF tabs or unlocking
   $effect(() => {

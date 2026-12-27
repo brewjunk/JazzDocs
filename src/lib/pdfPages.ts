@@ -408,9 +408,12 @@ function cloneSnapshot(snapshot: PdfEditSnapshot): PdfEditSnapshot {
 export class PdfEditHistory {
   private undoStack: PdfEditSnapshot[] = [];
   private redoStack: PdfEditSnapshot[] = [];
+  /** How many steps were ever recorded. It tells which ones are newer than a moment. */
+  stepsRecorded = 0;
 
   push(previousState: PdfEditSnapshot): void {
     this.undoStack.push(cloneSnapshot(previousState));
+    this.stepsRecorded += 1;
     if (this.undoStack.length > MAX_PDF_HISTORY_STEPS) {
       this.undoStack.shift();
     }
@@ -439,6 +442,19 @@ export class PdfEditHistory {
     if (!next) return null;
     this.undoStack.push(cloneSnapshot(currentState));
     return cloneSnapshot(next);
+  }
+
+  /** Updates the undo steps recorded since `stepsRecorded` was `since`. */
+  updateNewerSteps(
+    since: number,
+    update: (state: PdfEditSnapshot) => PdfEditSnapshot,
+    keepOlder: boolean,
+  ): void {
+    const olderCount = Math.max(0, this.undoStack.length - (this.stepsRecorded - since));
+    const older = this.undoStack.slice(0, olderCount);
+    const newer = this.undoStack.slice(olderCount).map((state) => cloneSnapshot(update(state)));
+    if (!keepOlder) this.redoStack = [];
+    this.undoStack = [...(keepOlder ? older : []), ...newer];
   }
 
   clear(): void {

@@ -3,6 +3,7 @@
   import type { PdfAnnotation, PdfBookmarkItem } from "../lib/ipc";
   import { drawerSlide } from "../lib/motion";
   import { annotationDisplayLabel } from "../lib/pdfAnnotations";
+  import { followId, followKeys, type PdfFollowedIds } from "../lib/pdfNewerEdits";
 
   interface Props {
     docId: string | null;
@@ -41,6 +42,8 @@
   let editingAnnotId = $state<string | null>(null);
   let editingAnnotNote = $state("");
   let noteEditInputEl = $state<HTMLInputElement | null>(null);
+  /** An input is replaced when its item gets another id, which must not end the typing. */
+  let isFollowingIds = false;
   let lastDocId: string | null = null;
   let drawerWidth = $state(260);
   let isResizing = $state(false);
@@ -92,6 +95,21 @@
       editingAnnotNote = "";
     }
   });
+
+  /** Goes on with the same items after saving gave them other ids. */
+  export async function followIds(ids: PdfFollowedIds) {
+    const active = document.activeElement;
+    const isTypingTitle = active !== null && active === renameInputEl;
+    const isTypingNote = active !== null && active === noteEditInputEl;
+    isFollowingIds = true;
+    collapsedIds = followKeys(ids.bookmarks, collapsedIds);
+    editingId = followId(ids.bookmarks, editingId);
+    editingAnnotId = followId(ids.annotations, editingAnnotId);
+    await tick();
+    isFollowingIds = false;
+    if (isTypingTitle) renameInputEl?.focus();
+    if (isTypingNote) noteEditInputEl?.focus();
+  }
 
   export function commitPendingRename() {
     commitRename();
@@ -158,6 +176,14 @@
     renameInputEl?.select();
   }
 
+  function handleRenameBlur() {
+    if (!isFollowingIds) commitRename();
+  }
+
+  function handleNoteEditBlur() {
+    if (!isFollowingIds) commitNoteEdit();
+  }
+
   function commitRename() {
     if (editingId === null) return;
     const id = editingId;
@@ -216,7 +242,7 @@
               bind:value={editingTitle}
               type="text"
               aria-label="Rename bookmark"
-              onblur={commitRename}
+              onblur={handleRenameBlur}
               onkeydown={handleRenameKeydown}
               class="min-w-0 flex-1 rounded border border-zinc-400 bg-white px-1.5 py-0.5 text-xs text-zinc-900 outline-none dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-100"
             />
@@ -367,7 +393,7 @@
                   bind:value={editingAnnotNote}
                   type="text"
                   aria-label="Edit annotation note"
-                  onblur={commitNoteEdit}
+                  onblur={handleNoteEditBlur}
                   onkeydown={handleNoteEditKeydown}
                   class="w-full rounded border border-zinc-400 bg-white px-1.5 py-1 text-xs text-zinc-900 outline-none dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-100"
                 />

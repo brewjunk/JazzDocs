@@ -327,3 +327,105 @@ describe("PDF Document Viewer — text being edited is kept", () => {
     });
   });
 });
+
+describe("PDF Document Viewer — typing while saving", () => {
+  const storedNote = (id: string, note: string, top: number) => ({
+    id,
+    kind: "note" as const,
+    pageIndex: 0,
+    rects: [{ left: 0.1, top, width: 0.03, height: 0.03 }],
+    color: "#F4D06F",
+    quotedText: "",
+    note,
+  });
+
+  /** Opens a PDF Document where saving takes until `finishSave` and moves ids like the backend. */
+  async function openWithSlowSave() {
+    const user = userEvent.setup();
+    const fake = createFakeIpc({
+      pdfs: {
+        [REPORT]: {
+          pages: [{ text: "Quarterly report" }],
+          bookmarks: ["One", "Two", "Three"].map((title, index) => ({
+            id: `bm-${index + 1}`, title, pageIndex: 0, yPt: 700, children: [],
+          })),
+          annotations: [
+            storedNote("annot-p0-0", "First", 0.1),
+            storedNote("annot-p0-1", "Second", 0.3),
+            storedNote("annot-p0-2", "Third", 0.5),
+          ],
+        },
+      },
+      nextOpenPath: REPORT,
+    });
+    let finishSave!: () => void;
+    const finished = new Promise<void>((resolve) => (finishSave = resolve));
+    const embed = fake.ipc.embedPdfDocument.bind(fake.ipc);
+    fake.ipc.embedPdfDocument = async (docId, data) => {
+      const result = await embed(docId, data);
+      await finished;
+      if (result.status !== "embedded") return result;
+      const { document } = result;
+      return {
+        status: "embedded",
+        document: {
+          ...document,
+          bookmarks: document.bookmarks.map((item, i) => ({ ...item, id: `bm-${i + 1}` })),
+          annotations: document.annotations.map((item, i) => ({ ...item, id: `annot-p0-${i}` })),
+        },
+      };
+    };
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("img", { name: /Page 1 of 1/i });
+    await user.keyboard("{Control>}b{/Control}");
+    const drawer = within(screen.getByTestId("pdf-bookmarks-drawer"));
+    return { user, fake, drawer, finishSave };
+  }
+
+  it("renames the Bookmark that the user chose, although its id has moved", async () => {
+    const { user, fake, drawer, finishSave } = await openWithSlowSave();
+    await user.click(drawer.getByRole("button", { name: "Delete One" }));
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    await user.click(drawer.getByRole("button", { name: "Rename Two" }));
+    const input = await drawer.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(input);
+    await user.type(input, "Second");
+    finishSave();
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(drawer.getByRole("textbox", { name: "Rename bookmark" })).toHaveFocus(),
+    );
+    await user.keyboard("{Control>}s{/Control}");
+
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(2));
+    expect(fake.embeddedPdfDocuments[1].data.bookmarks.map((item) => item.title)).toEqual([
+      "Second",
+      "Three",
+    ]);
+  });
+
+  it("puts typed text into the Annotation that the user chose, although its id has moved", async () => {
+    const { user, fake, finishSave } = await openWithSlowSave();
+    const pins = () => screen.getAllByTestId("pdf-annotation");
+    await user.click(pins()[0]);
+    await user.click(await screen.findByRole("button", { name: /^Delete Annotation/i }));
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    await user.click(pins()[0]);
+    const input = await screen.findByDisplayValue("Second");
+    await user.type(input, " thought");
+    finishSave();
+    await waitFor(() =>
+      expect(pins()[0]).toHaveAttribute("data-annotation-id", "annot-p0-0"),
+    );
+    await user.keyboard("{Control>}s{/Control}");
+
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(2));
+    expect(fake.embeddedPdfDocuments[1].data.annotations.map((item) => item.note)).toEqual([
+      "Second thought",
+      "Third",
+    ]);
+  });
+});

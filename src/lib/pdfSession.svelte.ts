@@ -42,6 +42,7 @@ import {
   type PagePlanMutationResult,
   type PdfEditSnapshot,
 } from "./pdfPages";
+import { newerEdits, type PdfFollowedIds } from "./pdfNewerEdits";
 import { storedIdsMoved } from "./pdfStoredIds";
 import { unsupportedCharactersMessage } from "./markdownPdfReport";
 
@@ -50,6 +51,9 @@ export const PDF_EDITS_NOT_KEPT_MESSAGE =
 
 export const PDF_CHANGED_ON_DISK_MESSAGE =
   "The PDF Document changed outside JazzDocs. Choose what to do in the banner first.";
+
+export const PDF_IMAGE_BEING_SAVED_MESSAGE =
+  "This image is being saved into the PDF Document and can't be changed any more.";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -103,6 +107,9 @@ export class PdfDocumentSession {
   private disposed = false;
   /** The last change that the backend has to apply to the open document. */
   private lastDocumentChange: Promise<unknown> = Promise.resolve();
+  /** Images that become part of the page right now. They could not be taken out of it again. */
+  private imagesBeingEmbedded: PdfImagePlacement[] = [];
+  private readonly idFollowers = new Set<(ids: PdfFollowedIds) => void>();
   /** On-disk page count of the source PDF (-1 when opened with an active page-plan overlay). */
   private basePageCount = 0;
 
@@ -266,6 +273,44 @@ export class PdfDocumentSession {
     this.incorrectPassword = false;
   }
 
+  /**
+   * Goes on with the saved document, and puts what the user did since `sent` was sent on top of
+   * it. That stays unsaved and can be undone. `since` is the number of undo steps at that time.
+   */
+  private continueWithSaved(
+    doc: PdfDocumentInfo,
+    sent: PdfOverlayData,
+    since: number,
+    keepOlderHistory: boolean,
+  ): void {
+    const current = this.snapshot();
+    const currentOverlayMode = this.overlayMode;
+    this.applyOpenedDocument(doc, false);
+    const saved = this.snapshot();
+    const newer = newerEdits(sent, saved, doc.overlay ? doc.overlay.pageSpecs : undefined);
+    this.editHistory.updateNewerSteps(
+      since,
+      (state) => ({ ...saved, ...newer.onSaved(state) }),
+      keepOlderHistory,
+    );
+    const { bookmarks, annotations, images, formFields } = newer.onSaved(current);
+    this.bookmarks = bookmarks;
+    this.annotations = annotations;
+    this.images = images;
+    this.formFields = formFields;
+    if (currentOverlayMode !== sent.overlayMode) this.overlayMode = currentOverlayMode;
+    for (const follow of this.idFollowers) follow(newer.ids);
+  }
+
+  /**
+   * Tells `follow` when saving gave items other ids, before anything is shown with them. Returns
+   * a function that stops this.
+   */
+  onIdsFollowed(follow: (ids: PdfFollowedIds) => void): () => void {
+    this.idFollowers.add(follow);
+    return () => this.idFollowers.delete(follow);
+  }
+
   resetFromDocumentInfo(doc: PdfDocumentInfo): void {
     this.applyOpenedDocument(doc, true);
   }
@@ -411,6 +456,12 @@ export class PdfDocumentSession {
 
   setImages(next: PdfImagePlacement[]): void {
     if (imagePlacementsEqual(this.images, next)) return;
+    const isEmbeddedAsShown = (image: PdfImagePlacement) =>
+      next.some((other) => imagePlacementsEqual([other], [image]));
+    if (!this.imagesBeingEmbedded.every(isEmbeddedAsShown)) {
+      this.onError?.(PDF_IMAGE_BEING_SAVED_MESSAGE);
+      return;
+    }
     this.editHistory.push(this.snapshot());
     this.images = cloneImagePlacements(next);
     this.contentEditsVersion += 1;
@@ -672,17 +723,20 @@ export class PdfDocumentSession {
       this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
       return;
     }
-    const payload = this.buildOverlayData();
-    const shouldClearHistory =
-      this.hasOverlay ||
-      payload.pageSpecs !== null ||
-      payload.textEdits.length > 0 ||
-      payload.images.length > 0;
     this.pageOperationBusy = true;
     try {
       this.clearError();
       const docId = this.docId;
       await this.inOrder(async () => {
+        if (this.disposed) return;
+        const payload = this.buildOverlayData();
+        const shouldClearHistory =
+          this.hasOverlay ||
+          payload.pageSpecs !== null ||
+          payload.textEdits.length > 0 ||
+          payload.images.length > 0;
+        const stepsAtSave = this.editHistory.stepsRecorded;
+        this.imagesBeingEmbedded = payload.images;
         const result = await this.ipc.embedPdfDocument(docId, payload);
         if (this.disposed) return;
         if (result.status === "conflict") {
@@ -695,12 +749,18 @@ export class PdfDocumentSession {
           payload,
           result.document,
         );
-        this.applyOpenedDocument(result.document, shouldClearHistory || idsMoved);
+        this.continueWithSaved(
+          result.document,
+          payload,
+          stepsAtSave,
+          !shouldClearHistory && !idsMoved,
+        );
         this.recovered = false;
       });
     } catch (err) {
       this.reportError(err);
     } finally {
+      this.imagesBeingEmbedded = [];
       this.pageOperationBusy = false;
     }
   }
@@ -779,11 +839,13 @@ export class PdfDocumentSession {
     this.pageOperationBusy = true;
     try {
       this.clearError();
-      const sent = this.buildOverlayData();
       await this.inOrder(async () => {
+        if (this.disposed) return;
+        const sent = this.buildOverlayData();
+        const stepsAtSave = this.editHistory.stepsRecorded;
         const keptDoc = await this.ipc.keepPdfOverlay(docId, sent);
         if (this.disposed) return;
-        this.resetFromDocumentInfo(keptDoc);
+        this.continueWithSaved(keptDoc, sent, stepsAtSave, false);
         const kept = keptDoc.overlay;
         if (
           kept &&
