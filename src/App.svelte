@@ -18,10 +18,9 @@
   import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
+  import { DocumentSaving } from "./lib/documentSaving.svelte";
   import {
     acceptDiskVersion,
-    applyDiskChange,
-    applySave,
     keepOwnVersion,
     restoreMarkdownTab,
   } from "./lib/markdownTabState";
@@ -31,18 +30,17 @@
   import {
     isPdfPath,
     isTabDirty,
-    type MarkdownTab,
     type OpenDocumentTab,
     OpenDocuments,
     type PdfTab,
     tabPath,
     tabTitle,
   } from "./lib/openDocuments.svelte";
+  import { Preferences } from "./lib/preferences.svelte";
   import { withOrderedWrites } from "./lib/orderedWrites";
   import { pathsEqual } from "./lib/paths";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
   import {
-    defaultCopyMarkdownFileName,
     evaluateCloseRequest,
     selectTargetTabs,
     type CloseCandidateTab,
@@ -56,9 +54,7 @@
     RecoveryTab,
     ShareBlockedReason,
     ShareChannel,
-    Theme,
   } from "./lib/ipc";
-  import type { PdfDocumentSession } from "./lib/pdfSession.svelte";
   import { RecentDocuments } from "./lib/recentDocuments.svelte";
 
   interface DocumentViewportHandle {
@@ -80,15 +76,10 @@
   const APP_VERSION = "0.1.3";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
-  let theme = $state<Theme>("light");
-  let reopenLastSession = $state(false);
-  let autoSave = $state(false);
   let startupReady = $state(false);
-  let autoSaveRevision = $state(0);
   /** The window takes no input any more, because nothing typed from now on would be saved. */
   let closingCleanly = $state(false);
   let isReadyToClose = false;
-  const autoSaveInFlight = new Map<string, Promise<void>>();
   let unsavedCloseTarget = $state<CloseTarget | null>(null);
   let unsavedCloseBusy = $state(false);
   let openMenu = $state<MenuId>(null);
@@ -157,10 +148,16 @@
     },
   };
   const recent = new RecentDocuments(ipc);
+  const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
+  const saving = new DocumentSaving(host, {
+    documents,
+    preferences,
+    recent,
+    isRunning: () => startupReady && !closingCleanly,
+  });
   documents.onClosed((id) => {
     delete pdfEditChoiceByTab[id];
-    markdownSaves.delete(id);
     if (unsavedCloseTarget?.kind === "tab" && unsavedCloseTarget.tabId === id) {
       unsavedCloseTarget = null;
     }
@@ -314,43 +311,6 @@
   function defaultPdfFileName(title: string): string {
     const stripped = title.replace(/\.(md|markdown)$/i, "");
     return `${stripped || "Document"}.pdf`;
-  }
-
-  function applyTheme(next: Theme) {
-    theme = next;
-    document.documentElement.classList.toggle("dark", next === "dark");
-    document.documentElement.style.colorScheme = next;
-  }
-
-  async function handleToggleTheme() {
-    openMenu = null;
-    const next: Theme = theme === "light" ? "dark" : "light";
-    try {
-      const prefs = await ipc.setTheme(next);
-      applyTheme(prefs.theme);
-    } catch (err) {
-      errorMessage = formatError(err);
-    }
-  }
-
-  async function handleToggleReopenLastSession() {
-    openMenu = null;
-    try {
-      const prefs = await ipc.setReopenLastSession(!reopenLastSession);
-      reopenLastSession = prefs.reopenLastSession;
-    } catch (err) {
-      errorMessage = formatError(err);
-    }
-  }
-
-  async function handleToggleAutoSave() {
-    openMenu = null;
-    try {
-      const prefs = await ipc.setAutoSave(!autoSave);
-      autoSave = prefs.autoSave;
-    } catch (err) {
-      errorMessage = formatError(err);
-    }
   }
 
   async function handleNewWindow() {
@@ -581,81 +541,24 @@
     }
   }
 
-  const markdownSaves = new Map<string, Promise<void>>();
-
-  /** Saves one after the other, so that a tab never takes its own save for a newer version. */
-  function saveMarkdownTab(tab: MarkdownTab, newPath?: string): Promise<void> {
-    const previous = markdownSaves.get(tab.id) ?? Promise.resolve();
-    const save = previous.then(async () => {
-      const targetPath = newPath ?? tab.path;
-      if (targetPath) await writeMarkdownTab(tab, targetPath);
-    });
-    markdownSaves.set(tab.id, save);
-    return save;
-  }
-
-  async function writeMarkdownTab(tab: MarkdownTab, targetPath: string) {
-    try {
-      errorMessage = null;
-      const previousPath = tab.path;
-      const isNewPath = previousPath === null || !pathsEqual(previousPath, targetPath);
-      const before = { ...tab };
-      const result = await ipc.saveMarkdownDocument(
-        targetPath,
-        before.content,
-        isNewPath ? null : before.diskContent,
-      );
-      if (result.status === "conflict") {
-        applyDiskChange(tab, result.content);
-        errorMessage = `${tab.title} has newer changes on disk. Choose Reload, Keep mine or Save As first.`;
-        return;
-      }
-      const saved = result.document;
-      tab.path = saved.path;
-      tab.title = saved.title;
-      applySave(tab, before, isNewPath);
-      if (saved.path) {
-        documents.takeInMarkdownChange({ path: saved.path, content: saved.content }, tab);
-      }
-      if (previousPath && isNewPath) {
-        documents.unwatchIfUnused(previousPath);
-      }
-      documents.persistSession();
-      await recent.refresh();
-    } catch (err) {
-      errorMessage = formatError(err);
-    }
-  }
-
-  /**
-   * The PDF Document that is shown now, once it has everything the user is typing. The user may
-   * show another tab in the meantime, so actions must go on with the result.
-   */
-  async function committedPdfSession(): Promise<PdfDocumentSession | null> {
-    const tab = activePdfTab;
-    if (!tab || tab.session.locked || !tab.session.docId) return null;
-    await pdfViewerRef?.commitPendingEdits();
-    return documents.find(tab.id) ? tab.session : null;
-  }
-
   async function handleSaveToPdfOverlay() {
     openMenu = null;
-    await (await committedPdfSession())?.saveToOverlay();
+    await (await saving.committedPdf())?.saveToOverlay();
   }
 
   async function handleTogglePdfOverlayMode() {
     openMenu = null;
-    await (await committedPdfSession())?.toggleOverlayMode();
+    await (await saving.committedPdf())?.toggleOverlayMode();
   }
 
   async function handleEmbedPdfOverlay() {
     openMenu = null;
-    await (await committedPdfSession())?.embed();
+    await (await saving.committedPdf())?.embed();
   }
 
   async function handleSavePdfCopy() {
     openMenu = null;
-    await (await committedPdfSession())?.saveCopy();
+    await (await saving.committedPdf())?.saveCopy();
   }
 
   async function handleSaveAndEditPdfCopy() {
@@ -695,7 +598,7 @@
   }
 
   async function handleKeepPdfOverlay() {
-    await (await committedPdfSession())?.keepOverlay();
+    await (await saving.committedPdf())?.keepOverlay();
   }
 
   async function handleClearPdfOverlay() {
@@ -705,23 +608,12 @@
 
   async function handleSave() {
     openMenu = null;
-    if (activeMarkdownTab) {
-      if (!activeMarkdownTab.path) {
-        await handleSaveAs();
-        return;
-      }
-      await saveMarkdownTab(activeMarkdownTab);
-      return;
-    }
-    await (await committedPdfSession())?.save();
+    if (activeTab) await saving.save(activeTab);
   }
 
   async function handleSaveAs() {
     openMenu = null;
-    if (!activeMarkdownTab) return;
-    const targetPath = await ipc.pickSaveMarkdownPath(activeMarkdownTab.title);
-    if (!targetPath) return;
-    await saveMarkdownTab(activeMarkdownTab, targetPath);
+    if (activeMarkdownTab) await saving.saveAs(activeMarkdownTab);
   }
 
   async function handleSaveAsPdf() {
@@ -760,7 +652,7 @@
       }
       return;
     }
-    await (await committedPdfSession())?.print();
+    await (await saving.committedPdf())?.print();
   }
 
   async function handleRevealInExplorer(path: string) {
@@ -902,7 +794,7 @@
     unsavedCloseTarget = null;
     documents.persistSession();
     documents.releaseAll();
-    await workInProgress({ kind: "window" });
+    await saving.settled(documents.all);
     await ipc.writesFinished();
     try {
       await ipc.markCleanShutdown();
@@ -928,10 +820,7 @@
       title: tabTitle(tab),
       path: tabPath(tab),
       isDirty: isTabDirty(tab),
-      canAutoSave:
-        tab.kind === "markdown"
-          ? canAutoSaveMarkdown(tab)
-          : canAutoSavePdf(tab),
+      canAutoSave: saving.canAutoSave(tab),
     }));
   }
 
@@ -950,28 +839,6 @@
     return documents.all.filter((t) => isTabDirty(t));
   }
 
-  async function flushAutoSaveForTab(tabId: string): Promise<void> {
-    const inFlight = autoSaveInFlight.get(tabId);
-    if (inFlight) {
-      await inFlight;
-    }
-    const tab = documents.find(tabId);
-    if (!tab) return;
-    if (tab.kind === "markdown" && canAutoSaveMarkdown(tab) && tab.path) {
-      await saveMarkdownTab(tab);
-    } else if (tab.kind === "pdf" && canAutoSavePdf(tab)) {
-      await tab.session.saveToOverlay();
-    }
-  }
-
-  /** Waits for saves and for PDF edits that are not in their Document yet. */
-  async function workInProgress(target: CloseTarget): Promise<void> {
-    const tabs = documents.all.filter((t) => target.kind === "window" || t.id === target.tabId);
-    await Promise.all(
-      tabs.map((t) => (t.kind === "pdf" ? t.session.changesApplied() : markdownSaves.get(t.id))),
-    );
-  }
-
   async function requestClose(target: CloseTarget) {
     openMenu = null;
     if (unsavedCloseBusy || closingCleanly) return;
@@ -986,15 +853,17 @@
 
     // A Document that is being saved right now needs no question, but one with an edit that is
     // still being applied does.
-    await workInProgress(target);
+    await saving.settled(
+      documents.all.filter((t) => target.kind === "window" || t.id === target.tabId),
+    );
 
     const initial = evaluateCloseRequest(
       buildCloseCandidates(),
       target,
-      autoSave,
+      preferences.autoSave,
     );
     for (const tabId of initial.tabsToAutoSave) {
-      await flushAutoSaveForTab(tabId);
+      await saving.autoSaveNow(tabId);
     }
 
     const remaining = evaluateCloseRequest(
@@ -1035,34 +904,15 @@
     try {
       for (const tab of tabsToSave) {
         if (!documents.find(tab.id)) continue;
-        if (tab.kind === "markdown") {
-          let newPath: string | undefined;
-          if (!tab.path) {
-            newPath = (await ipc.pickSaveMarkdownPath(tab.title)) ?? undefined;
-            if (!newPath) {
-              unsavedCloseTarget = null;
-              return;
-            }
-          }
-          await saveMarkdownTab(tab, newPath);
-          if (isTabDirty(tab)) {
-            unsavedCloseTarget = null;
-            return;
-          }
-        } else {
-          if (tab.session.locked || !tab.session.docId) {
-            errorMessage = `Unlock ${tab.session.title} before saving, or choose Ignore Changes.`;
-            unsavedCloseTarget = null;
-            return;
-          }
-          if (activePdfTab?.id === tab.id) {
-            await pdfViewerRef?.commitPendingEdits();
-          }
-          await tab.session.save();
-          if (isTabDirty(tab)) {
-            unsavedCloseTarget = null;
-            return;
-          }
+        if (tab.kind === "pdf" && (tab.session.locked || !tab.session.docId)) {
+          errorMessage = `Unlock ${tab.session.title} before saving, or choose Ignore Changes.`;
+          unsavedCloseTarget = null;
+          return;
+        }
+        await saving.save(tab);
+        if (isTabDirty(tab)) {
+          unsavedCloseTarget = null;
+          return;
         }
       }
       unsavedCloseTarget = null;
@@ -1081,36 +931,7 @@
       for (const tab of tabsToCopy) {
         if (!documents.find(tab.id)) continue;
         if (tab.kind === "markdown") {
-          const defaultName = defaultCopyMarkdownFileName(
-            tab.title,
-            tab.path !== null,
-          );
-          const copyPath = await ipc.pickSaveMarkdownPath(defaultName);
-          if (!copyPath) {
-            unsavedCloseTarget = null;
-            return;
-          }
-          if (tab.path !== null && pathsEqual(tab.path, copyPath)) {
-            errorMessage =
-              "Choose a different path for Save a Copy, or use Save Now to update the original Document.";
-            unsavedCloseTarget = null;
-            return;
-          }
-          try {
-            errorMessage = null;
-            const savedCopy = await ipc.saveMarkdownDocument(
-              copyPath,
-              tab.content,
-              null,
-            );
-            if (savedCopy.status === "saved" && savedCopy.document.path) {
-              const { path, content } = savedCopy.document;
-              documents.takeInMarkdownChange({ path, content });
-              documents.unwatchIfUnused(path);
-            }
-            await recent.refresh();
-          } catch (err) {
-            errorMessage = formatError(err);
+          if (!(await saving.copyMarkdown(tab))) {
             unsavedCloseTarget = null;
             return;
           }
@@ -1195,46 +1016,6 @@
     };
   }
 
-  function canAutoSaveMarkdown(tab: MarkdownTab): boolean {
-    return (
-      tab.path !== null &&
-      tab.content !== tab.diskContent &&
-      tab.externalChangeContent === null &&
-      !tab.recovered
-    );
-  }
-
-  function canAutoSavePdf(tab: PdfTab): boolean {
-    const s = tab.session;
-    return (
-      !s.locked &&
-      s.docId !== null &&
-      !s.pageOperationBusy &&
-      !s.changedOnDisk &&
-      !s.recovered &&
-      s.isDirty
-    );
-  }
-
-  async function saveRecoveredTab(tab: OpenDocumentTab) {
-    if (tab.kind === "markdown") {
-      if (!tab.path) {
-        const targetPath = await ipc.pickSaveMarkdownPath(tab.title);
-        if (!targetPath) return;
-        await saveMarkdownTab(tab, targetPath);
-        return;
-      }
-      await saveMarkdownTab(tab);
-      return;
-    }
-    if (!tab.session.locked && tab.session.docId) {
-      if (activePdfTab?.id === tab.id) {
-        await pdfViewerRef?.commitPendingEdits();
-      }
-      await tab.session.save();
-    }
-  }
-
   async function discardRecoveredTab(tab: OpenDocumentTab) {
     if (tab.kind === "markdown") {
       if (tab.path === null) {
@@ -1250,7 +1031,7 @@
 
   async function handleSaveAllRecovered() {
     for (const tab of [...recoveredUnsavedTabs]) {
-      await saveRecoveredTab(tab);
+      await saving.save(tab);
     }
   }
 
@@ -1272,53 +1053,6 @@
         // Saved again with the next change.
       });
     }, 150);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  });
-
-  $effect(() => {
-    if (!startupReady || !autoSave || closingCleanly) return;
-    void autoSaveRevision;
-    const dirtyMarkdownTabs = documents.all.filter(
-      (tab): tab is MarkdownTab =>
-        tab.kind === "markdown" && canAutoSaveMarkdown(tab),
-    );
-    const dirtyPdfTabs = documents.all.filter(
-      (tab): tab is PdfTab => tab.kind === "pdf" && canAutoSavePdf(tab),
-    );
-    // Read reactive versions/contents so Svelte tracks subsequent edits on already-dirty tabs.
-    const _markdownTrack = dirtyMarkdownTabs.map((t) => t.content);
-    const _pdfTrack = dirtyPdfTabs.map((t) => t.session.editRevision);
-    void _markdownTrack;
-    void _pdfTrack;
-
-    if (dirtyMarkdownTabs.length === 0 && dirtyPdfTabs.length === 0) return;
-
-    const timer = window.setTimeout(() => {
-      if (closingCleanly || !autoSave) return;
-      for (const tab of dirtyMarkdownTabs) {
-        if (!canAutoSaveMarkdown(tab) || !tab.path || autoSaveInFlight.has(tab.id)) {
-          continue;
-        }
-        const promise = saveMarkdownTab(tab).finally(() => {
-          autoSaveInFlight.delete(tab.id);
-          autoSaveRevision += 1;
-        });
-        autoSaveInFlight.set(tab.id, promise);
-      }
-      for (const tab of dirtyPdfTabs) {
-        if (!canAutoSavePdf(tab) || autoSaveInFlight.has(tab.id)) {
-          continue;
-        }
-        const promise = tab.session.saveToOverlay().finally(() => {
-          autoSaveInFlight.delete(tab.id);
-          autoSaveRevision += 1;
-        });
-        autoSaveInFlight.set(tab.id, promise);
-      }
-    }, 450);
-
     return () => {
       window.clearTimeout(timer);
     };
@@ -1447,7 +1181,7 @@
   }
 
   async function applyPdfHistoryStep(direction: "undo" | "redo") {
-    await (await committedPdfSession())?.applyHistoryStep(direction);
+    await (await saving.committedPdf())?.applyHistoryStep(direction);
   }
 
   function handleUndo() {
@@ -1734,9 +1468,7 @@
             : orDefault(ipc.takeLaunchPaths(), []),
         ]);
       if (disposed) return;
-      applyTheme(prefs.theme);
-      reopenLastSession = prefs.reopenLastSession;
-      autoSave = prefs.autoSave;
+      preferences.use(prefs);
       recent.list = recentDocuments;
 
       if (
@@ -1912,9 +1644,9 @@
       class={isFullscreen ? "fixed inset-x-0 top-0 z-50 shadow-lg" : "shrink-0"}
     >
       <Titlebar
-        {theme}
-        {reopenLastSession}
-        {autoSave}
+        theme={preferences.theme}
+        reopenLastSession={preferences.reopenLastSession}
+        autoSave={preferences.autoSave}
         {splitPaneOpen}
         {bookmarksDrawerOpen}
         annotationStripOpen={activePdfSession?.annotationStripOpen ?? false}
@@ -1964,8 +1696,8 @@
           aboutModalOpen = true;
         }}
         onCloseDocument={handleCloseDocument}
-        onToggleAutoSave={() => void handleToggleAutoSave()}
-        onToggleReopenLastSession={() => void handleToggleReopenLastSession()}
+        onToggleAutoSave={() => void preferences.toggleAutoSave()}
+        onToggleReopenLastSession={() => void preferences.toggleReopenLastSession()}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onFind={() => handleOpenFind("find")}
@@ -1982,7 +1714,7 @@
         onToggleFullscreen={handleToggleFullscreen}
         onSelectTab={handleSelectTab}
         onCloseTab={handleCloseTab}
-        onToggleTheme={() => void handleToggleTheme()}
+        onToggleTheme={() => void preferences.toggleTheme()}
         onMinimize={() => void ipc.minimizeWindow()}
         onToggleMaximize={() => void ipc.toggleMaximizeWindow()}
         onCloseWindow={handleCloseWindow}
@@ -2052,7 +1784,7 @@
           type="button"
           onclick={() =>
             void (activeRecoveredTab
-              ? saveRecoveredTab(activeRecoveredTab)
+              ? saving.save(activeRecoveredTab)
               : handleSaveAllRecovered())}
           class="rounded bg-emerald-900 px-2.5 py-1 font-medium text-white hover:bg-emerald-800 dark:bg-emerald-200 dark:text-emerald-950 dark:hover:bg-emerald-100"
         >
@@ -2224,7 +1956,7 @@
         documentId={activeMarkdownTab.id}
         documentPath={activeMarkdownTab.path}
         bind:content={activeMarkdownTab.content}
-        {theme}
+        theme={preferences.theme}
         {splitPaneOpen}
         {findBarMode}
         resolveAssetUrl={(path) => ipc.resolveAssetUrl(path)}
