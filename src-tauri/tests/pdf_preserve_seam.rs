@@ -511,6 +511,71 @@ fn a_failed_reload_keeps_the_document_and_its_overlay_until_it_works() {
     assert!(!fx.core.pdf().has_overlay(&fx.path).expect("overlay"));
 }
 
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_damaged_overlay_is_reported_once_and_kept_while_the_document_still_opens() {
+    let fx = Fixture::new();
+    let overlays = fx.path.with_file_name("data").join("overlays");
+    let doc = fx.open();
+    let mut data = unedited(&doc);
+    data.annotations.push(new_note(1, "Mine"));
+    fx.core.pdf().save_pdf_overlay(&doc.doc_id, data.clone()).expect("save overlay");
+    let overlay_path = overlays.join(&file_names(&overlays)[0]);
+    let good = std::fs::read(&overlay_path).expect("read overlay");
+
+    for damaged in [&good[..good.len() / 2], b"", b"\0\0\0\0"] {
+        std::fs::write(&overlay_path, damaged).expect("damage overlay");
+        // Whatever was in there has not been embedded, so Share stays blocked until then.
+        assert!(fx.core.pdf().has_overlay(&fx.path).expect("overlay"));
+
+        let opened = fx.open();
+        assert!(opened.overlay_damaged);
+        assert_eq!(opened.overlay, None);
+        assert_eq!(notes(&opened), notes(&doc));
+        let kept = overlay_path.with_extension("damaged.json");
+        assert_eq!(std::fs::read(kept).expect("read kept overlay"), damaged);
+
+        assert!(!fx.core.pdf().has_overlay(&fx.path).expect("overlay"));
+        assert!(!fx.open().overlay_damaged);
+    }
+
+    let doc = fx.open();
+    fx.core.pdf().save_pdf_overlay(&doc.doc_id, data).expect("save a new overlay");
+    let reopened = fx.open();
+    assert!(!reopened.overlay_damaged);
+    assert_eq!(notes(&reopened).last(), Some(&"Mine"));
+}
+
+#[test]
+fn embedding_and_saving_a_copy_leave_no_other_files_behind() {
+    let fx = Fixture::new();
+    let folder = fx.path.parent().expect("folder");
+    let doc = fx.open();
+    let mut data = unedited(&doc);
+    let unchanged_copy = folder.join("unchanged.pdf");
+    fx.core.pdf().save_pdf_copy(&doc.doc_id, &unchanged_copy, data.clone()).expect("copy");
+    assert_eq!(
+        std::fs::read(&unchanged_copy).expect("read copy"),
+        std::fs::read(&fx.path).expect("read original")
+    );
+
+    data.annotations.push(new_note(1, "Mine"));
+    let copy = folder.join("copy.pdf");
+    fx.core.pdf().save_pdf_copy(&doc.doc_id, &copy, data.clone()).expect("copy");
+    let embedded = fx.embed(&doc, data);
+    assert_eq!(notes(&embedded).last(), Some(&"Mine"));
+    assert_eq!(notes(&fx.open_path(&copy)).last(), Some(&"Mine"));
+    assert_eq!(file_names(folder), ["copy.pdf", "data", "form.pdf", "unchanged.pdf"]);
+}
+
 /// The user renames a field value, answers a note, deletes another and turns the first page.
 fn my_edits(doc: &PdfDocumentInfo) -> PdfOverlayData {
     let mut data = unedited(doc);

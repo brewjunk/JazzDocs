@@ -1,27 +1,13 @@
 //! Tells whether a **PDF Document** on disk is still the one that was opened.
 
 use crate::core::CoreError;
+pub(super) use crate::fs_util::{read_file_stamp, FileStamp};
 use crate::overlay::sha256_file;
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
 
 /// From this size on, an unchanged stamp is trusted without reading the document again.
 const TRUST_STAMP_FROM_BYTES: u64 = 1024 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileStamp {
-    modified: Option<SystemTime>,
-    len: u64,
-}
-
-pub(super) fn read_file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = fs::metadata(path).ok()?;
-    Some(FileStamp {
-        modified: meta.modified().ok(),
-        len: meta.len(),
-    })
-}
 
 /// Must be recorded before the document is loaded, so that a change in between is noticed.
 #[derive(Debug, Clone, PartialEq, Eq)]

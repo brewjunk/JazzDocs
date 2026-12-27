@@ -370,6 +370,35 @@ fn opening_a_changed_markdown_document_in_a_second_window_still_updates_the_firs
 }
 
 #[test]
+fn a_window_still_hears_of_changes_after_another_one_saved_over_its_document_and_closed_it() {
+    let data_dir = tempfile::TempDir::new().expect("temp data dir");
+    let docs_dir = tempfile::TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = canonical_path(&docs_dir).join("shared.md");
+    std::fs::write(&doc_path, "# One").expect("seed");
+    let windows = windows(&["main", "window-2"]);
+    core.open_markdown_document(&doc_path).expect("open in main");
+
+    let save = |content: &str, expected: Option<&str>| {
+        core.save_markdown_document_in_window(&windows, "window-2", &doc_path, content, expected)
+            .expect("save")
+    };
+    save("# Saved As", None);
+    // Further saves of the same tab do not count as another one.
+    save("# Saved again", Some("# Saved As"));
+    core.unwatch_markdown_document(&doc_path);
+
+    std::fs::write(&doc_path, "# Changed outside JazzDocs").expect("change");
+    let changes = core.poll_external_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].content, "# Changed outside JazzDocs");
+
+    core.unwatch_markdown_document(&doc_path);
+    std::fs::write(&doc_path, "# Nobody watches").expect("change");
+    assert!(core.poll_external_changes().is_empty());
+}
+
+#[test]
 fn replacing_a_markdown_document_from_a_template_notifies_every_other_window() {
     let data_dir = tempfile::TempDir::new().expect("temp data dir");
     let docs_dir = tempfile::TempDir::new().expect("temp docs dir");

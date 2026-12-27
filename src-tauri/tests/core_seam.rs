@@ -12,6 +12,7 @@ use paths::canonical_path;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
 #[test]
@@ -888,6 +889,56 @@ fn polling_during_saves_never_reports_an_older_version_of_the_document() {
     }
     saver.join().expect("saver thread");
     assert_eq!(reported, vec![]);
+}
+
+fn set_modified(path: &Path, modified: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(modified))
+        .expect("set modified time");
+}
+
+#[test]
+fn polling_reads_a_markdown_document_again_only_when_its_time_or_length_changes() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = canonical_path(&docs_dir).join("idle.md");
+    let long_ago = SystemTime::now() - Duration::from_secs(60);
+    fs::write(&doc_path, "# One").expect("seed");
+    set_modified(&doc_path, long_ago);
+    core.open_markdown_document(&doc_path).expect("open");
+    assert!(core.poll_external_changes().is_empty());
+
+    // Only reading the text could tell this from the version that is known.
+    fs::write(&doc_path, "# Two").expect("change");
+    set_modified(&doc_path, long_ago);
+    assert!(core.poll_external_changes().is_empty());
+
+    set_modified(&doc_path, long_ago + Duration::from_secs(1));
+    assert_eq!(core.poll_external_changes()[0].content, "# Two");
+
+    fs::write(&doc_path, "# Longer").expect("change");
+    set_modified(&doc_path, long_ago + Duration::from_secs(1));
+    assert_eq!(core.poll_external_changes()[0].content, "# Longer");
+}
+
+#[test]
+fn polling_notices_a_second_change_within_the_same_tick_of_the_file_clock() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+    let doc_path = canonical_path(&docs_dir).join("busy.md");
+    let now = SystemTime::now();
+    fs::write(&doc_path, "# One").expect("seed");
+    set_modified(&doc_path, now);
+    core.open_markdown_document(&doc_path).expect("open");
+    assert!(core.poll_external_changes().is_empty());
+
+    fs::write(&doc_path, "# Two").expect("change");
+    set_modified(&doc_path, now);
+    assert_eq!(core.poll_external_changes()[0].content, "# Two");
 }
 
 #[test]

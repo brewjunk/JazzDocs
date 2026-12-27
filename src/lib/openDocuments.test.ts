@@ -101,6 +101,22 @@ describe("Open Documents", () => {
     expect(fake.closedPdfDocIds).toHaveLength(1);
   });
 
+  it("ends one watch for each time a Markdown Document was opened", async () => {
+    const { documents, show, host, fake } = openDocuments();
+    const first = await show(A);
+    const second = await show(A);
+    documents.close(first);
+    documents.close(second);
+    await host.ipc.writesFinished();
+    expect(fake.unwatchedPaths).toEqual([A, A]);
+
+    await show(B);
+    // Creating a Document opens it, but here a tab has it already.
+    documents.showCreated({ path: B, title: "b.md", content: "# New" });
+    await host.ipc.writesFinished();
+    expect(fake.unwatchedPaths).toEqual([A, A, B]);
+  });
+
   it("releases a PDF Document that was loaded too late", async () => {
     const { documents, host, fake } = openDocuments();
     expect(await documents.load(PDF, () => true)).toBeNull();

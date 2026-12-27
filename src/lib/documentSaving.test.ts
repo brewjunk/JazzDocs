@@ -143,6 +143,17 @@ describe("Saving a copy of a Markdown Document", () => {
     expect(isTabDirty(tab)).toBe(true);
   });
 
+  it("ends the watch of the copy even if a tab shows the Document it replaced", async () => {
+    const { saving, documents, openMarkdown, host, fake } = setUp({
+      files: { [A]: "# A", [COPY]: "# Old copy" },
+      nextSavePath: COPY,
+    });
+    await documents.load(COPY);
+    expect(await saving.copyMarkdown(await openMarkdown())).toBe(true);
+    await host.ipc.writesFinished();
+    expect(fake.unwatchedPaths).toEqual([COPY]);
+  });
+
   it("refuses to replace the original", async () => {
     const { saving, openMarkdown, shell, fake } = setUp({ nextSavePath: "c:\\docs\\a.md" });
     const tab = await openMarkdown();

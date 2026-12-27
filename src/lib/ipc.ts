@@ -267,6 +267,8 @@ export interface PdfDocumentInfo {
   annotations: PdfAnnotation[];
   formFields?: PdfFormFieldInfo[];
   overlay?: PdfOverlaySnapshot | null;
+  /** There is a PDF Overlay, but it cannot be read, so its edits are missing here. */
+  overlayDamaged?: boolean;
 }
 
 export type OpenPdfResponse =

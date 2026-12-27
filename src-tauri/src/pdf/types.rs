@@ -198,6 +198,9 @@ pub struct PdfDocumentInfo {
     pub form_fields: Vec<PdfFormFieldInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay: Option<crate::overlay::PdfOverlaySnapshot>,
+    /// There is a **PDF Overlay**, but it cannot be read, so its edits are missing here.
+    #[serde(default)]
+    pub overlay_damaged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

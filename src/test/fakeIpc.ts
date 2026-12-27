@@ -67,6 +67,7 @@ export interface FakePdfFixture {
   annotations?: PdfAnnotation[];
   formFields?: PdfFormFieldInfo[];
   sourceSha256?: string;
+  overlayDamaged?: boolean;
 }
 
 export interface FakePdfOverlaySaveCall {
@@ -820,6 +821,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
           annotations,
           formFields,
           overlay: overlaySnapshot,
+          overlayDamaged: fixture.overlayDamaged ?? false,
         },
       };
     },

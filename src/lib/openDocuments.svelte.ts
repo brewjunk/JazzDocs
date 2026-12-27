@@ -164,6 +164,8 @@ export class OpenDocuments {
         pathsEqual(t.path, doc.path),
     );
     if (existing) {
+      // Creating it has started another watch.
+      this.unwatch(doc.path);
       existing.title = doc.title;
       existing.content = doc.content;
       existing.diskContent = doc.content;
@@ -183,7 +185,7 @@ export class OpenDocuments {
     if (idx < 0) return;
     const [closed] = this.tabs.splice(idx, 1);
     if (closed.kind === "markdown") {
-      this.unwatchIfUnused(closed.path);
+      this.unwatch(closed.path);
     } else {
       this.releasePdf(closed);
     }
@@ -205,19 +207,15 @@ export class OpenDocuments {
     for (const tab of this.tabs) {
       if (tab.kind === "pdf") {
         this.releasePdf(tab);
-      } else if (tab.path) {
-        void this.host.ipc.unwatchMarkdownDocument(tab.path);
+      } else {
+        this.unwatch(tab.path);
       }
     }
   }
 
-  unwatchIfUnused(path: string | null): void {
-    if (
-      path &&
-      !this.tabs.some((t) => t.kind === "markdown" && t.path !== null && pathsEqual(t.path, path))
-    ) {
-      void this.host.ipc.unwatchMarkdownDocument(path);
-    }
+  /** Ends one watch. Opening a Markdown Document and saving it to a new path each start one. */
+  unwatch(path: string | null): void {
+    if (path) void this.host.ipc.unwatchMarkdownDocument(path);
   }
 
   /** Remembers what is open for Reopen Last Session. */

@@ -143,18 +143,29 @@ fn overlay_file_path(app_data_dir: &Path, canonical_path: &str) -> PathBuf {
     app_data_dir.join("overlays").join(format!("{key_hash}.json"))
 }
 
-pub fn read_overlay(
-    app_data_dir: &Path,
-    path: &Path,
-) -> Result<Option<PdfOverlayRecord>, CoreError> {
-    let canonical = canonical_pdf_path(path);
-    let overlay_path = overlay_file_path(app_data_dir, &canonical);
-    if !overlay_path.exists() {
-        return Ok(None);
+/// The **PDF Overlay** that is stored for a **PDF Document**.
+#[derive(Debug)]
+pub enum StoredOverlay {
+    Missing,
+    Damaged,
+    Readable(Box<PdfOverlayRecord>),
+}
+
+/// An error means that the overlay may well be fine but cannot be read right now.
+pub fn read_overlay(app_data_dir: &Path, path: &Path) -> Result<StoredOverlay, CoreError> {
+    let overlay_path = overlay_file_path(app_data_dir, &canonical_pdf_path(path));
+    match fs_util::retry_while_locked(|| fs::read(&overlay_path)) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw)
+            .map_or(StoredOverlay::Damaged, StoredOverlay::Readable)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(StoredOverlay::Missing),
+        Err(err) => Err(err.into()),
     }
-    let raw = fs::read_to_string(&overlay_path)?;
-    let record: PdfOverlayRecord = serde_json::from_str(&raw)?;
-    Ok(Some(record))
+}
+
+/// Keeps a damaged overlay under another name, so that the next one does not replace it.
+pub fn set_aside_damaged_overlay(app_data_dir: &Path, path: &Path) -> std::io::Result<()> {
+    let overlay_path = overlay_file_path(app_data_dir, &canonical_pdf_path(path));
+    fs_util::rename_over(&overlay_path, &overlay_path.with_extension("damaged.json"))
 }
 
 pub fn write_overlay(
@@ -178,7 +189,7 @@ pub fn write_overlay(
         base,
     };
     let json = serde_json::to_string_pretty(&record)?;
-    fs_util::write_atomic(&overlay_path, json.as_bytes())?;
+    fs_util::write_document_atomic(&overlay_path, json.as_bytes())?;
 
     Ok(record)
 }

@@ -481,17 +481,13 @@
   async function handleSaveAsPdf() {
     openMenu = null;
     if (!activeMarkdownTab) return;
-    const targetPath = await ipc.pickSavePdfPath(
-      defaultPdfFileName(activeMarkdownTab.title),
-    );
+    // Another Document may be shown by the time the user has picked a path.
+    const { content, path, title } = activeMarkdownTab;
+    const targetPath = await ipc.pickSavePdfPath(defaultPdfFileName(title));
     if (!targetPath) return;
     try {
       errorMessage = null;
-      const report = await ipc.exportMarkdownToPdf(
-        activeMarkdownTab.content,
-        activeMarkdownTab.path,
-        targetPath,
-      );
+      const report = await ipc.exportMarkdownToPdf(content, path, targetPath);
       errorMessage = unsupportedCharactersMessage(report, "shown in the PDF") ?? errorMessage;
     } catch (err) {
       errorMessage = formatError(err);
@@ -1223,6 +1219,25 @@
           Save As
         </button>
       </div>
+    </div>
+  {/if}
+
+  {#if activePdfSession && !activePdfSession.locked && activePdfSession.overlayDamaged}
+    <div
+      role="alert"
+      data-testid="overlay-damaged-banner"
+      class="flex items-center justify-between gap-4 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200"
+    >
+      <span>
+        The PDF Overlay of {activePdfSession.title} is damaged, so the edits in it can't be shown. The PDF Document itself is fine.
+      </span>
+      <button
+        type="button"
+        onclick={() => activePdfSession && (activePdfSession.overlayDamaged = false)}
+        class="shrink-0 font-medium underline"
+      >
+        Dismiss
+      </button>
     </div>
   {/if}
 

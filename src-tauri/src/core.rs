@@ -1,5 +1,5 @@
 use crate::desktop::{DesktopAdapter, PrintOutcome, WindowsDesktopAdapter};
-use crate::fs_util;
+use crate::fs_util::{self, read_file_stamp, FileStamp};
 use crate::ipc_validation::{
     self, DOCUMENT_EXTENSIONS, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS,
 };
@@ -182,6 +182,9 @@ struct WatchedMarkdown {
     path: PathBuf,
     path_str: String,
     last_known_content: String,
+    /// The file that `last_known_content` was read from, once its stamp can be trusted.
+    stamp: Option<FileStamp>,
+    /// How many tabs show the **Document**, in all windows.
     ref_count: usize,
 }
 
@@ -647,7 +650,7 @@ impl AppCore {
         let path = ipc_validation::validate_writable_file_path(path, MARKDOWN_EXTENSIONS)?;
         let document = {
             let _io = self.lock_markdown_io();
-            self.write_markdown(&path, content)?
+            self.write_markdown(&path, content, false)?
         };
         self.record_recent_document(&path, DocumentKind::Markdown);
         Ok(document)
@@ -656,7 +659,8 @@ impl AppCore {
     /// Saves for the window `label` and tells the other windows about the new text.
     ///
     /// `expected_content` is the text on disk that the author's changes are based on. If the
-    /// **Document** holds something else by now, nothing is written.
+    /// **Document** holds something else by now, nothing is written. Without it, `path` is one the
+    /// author has just picked, and the window watches it from now on.
     pub fn save_markdown_document_in_window(
         &self,
         windows: &dyn InstanceWindowAdapter,
@@ -682,7 +686,7 @@ impl AppCore {
                     Err(err) => return Err(err.into()),
                 }
             }
-            let document = self.write_markdown(&path, content)?;
+            let document = self.write_markdown(&path, content, expected_content.is_none())?;
             notify_other_windows(windows, label, &document);
             document
         };
@@ -695,8 +699,13 @@ impl AppCore {
     }
 
     /// Writes a Markdown **Document**. The caller holds the `markdown_io` lock.
-    fn write_markdown(&self, path: &Path, content: &str) -> Result<MarkdownDocument, CoreError> {
-        let prev_entry = self.track_saved_markdown(path, content);
+    fn write_markdown(
+        &self,
+        path: &Path,
+        content: &str,
+        starts_watching: bool,
+    ) -> Result<MarkdownDocument, CoreError> {
+        let prev_entry = self.track_saved_markdown(path, content, starts_watching);
         if let Err(err) = fs_util::write_document_atomic(path, content.as_bytes()) {
             self.restore_watched_markdown(path, prev_entry);
             return Err(err.into());
@@ -720,18 +729,27 @@ impl AppCore {
                     path: path.to_path_buf(),
                     path_str,
                     last_known_content: content.to_string(),
+                    stamp: None,
                     ref_count: 1,
                 });
         }
     }
 
-    fn track_saved_markdown(&self, path: &Path, content: &str) -> Option<WatchedMarkdown> {
+    fn track_saved_markdown(
+        &self,
+        path: &Path,
+        content: &str,
+        starts_watching: bool,
+    ) -> Option<WatchedMarkdown> {
         let path_str = path.to_string_lossy().to_string();
         let key = normalize_path_key(&path_str);
         if let Ok(mut watched) = self.watched_markdown.lock() {
             let previous = watched.get(&key).cloned();
             if let Some(entry) = watched.get_mut(&key) {
                 entry.last_known_content = content.to_string();
+                if starts_watching {
+                    entry.ref_count += 1;
+                }
             } else {
                 watched.insert(
                     key,
@@ -739,6 +757,7 @@ impl AppCore {
                         path: path.to_path_buf(),
                         path_str,
                         last_known_content: content.to_string(),
+                        stamp: None,
                         ref_count: 1,
                     },
                 );
@@ -787,10 +806,20 @@ impl AppCore {
 
     fn poll_markdown(&self, key: &str) -> Option<ExternalMarkdownChange> {
         let _io = self.lock_markdown_io();
-        let path = self.watched_markdown.lock().ok()?.get(key)?.path.clone();
+        let (path, known_stamp) = {
+            let watched = self.watched_markdown.lock().ok()?;
+            let entry = watched.get(key)?;
+            (entry.path.clone(), entry.stamp)
+        };
+        // Taken before reading, so that a change in between is noticed next time.
+        let stamp = read_file_stamp(&path).filter(FileStamp::is_settled);
+        if stamp.is_some() && stamp == known_stamp {
+            return None;
+        }
         let content = fs::read_to_string(&path).ok()?;
         let mut watched = self.watched_markdown.lock().ok()?;
         let entry = watched.get_mut(key)?;
+        entry.stamp = stamp;
         if entry.last_known_content == content {
             return None;
         }

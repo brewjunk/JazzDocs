@@ -79,7 +79,7 @@ export class DocumentSaving {
       if (savedCopy.status === "saved" && savedCopy.document.path) {
         const { path, content } = savedCopy.document;
         documents.takeInMarkdownChange({ path, content });
-        documents.unwatchIfUnused(path);
+        documents.unwatch(path);
       }
       await recent.refresh();
       return true;
@@ -178,7 +178,7 @@ export class DocumentSaving {
         documents.takeInMarkdownChange({ path: saved.path, content: saved.content }, tab);
       }
       if (previousPath && isNewPath) {
-        documents.unwatchIfUnused(previousPath);
+        documents.unwatch(previousPath);
       }
       documents.persistSession();
       await recent.refresh();

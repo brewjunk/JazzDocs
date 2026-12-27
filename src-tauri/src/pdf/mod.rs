@@ -19,6 +19,7 @@ mod worker;
 use crate::core::CoreError;
 use crate::overlay::{
     self, ExternalPdfChange, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfSourceContent,
+    StoredOverlay,
 };
 use disk_state::{read_file_stamp, DiskState};
 use merge::{
@@ -118,7 +119,12 @@ impl PdfStore {
         guardrails::validate_pdf_file_on_disk(&path)?;
         let doc_id = worker::next_doc_id();
         let title = document_title(&path);
-        let overlay_record = overlay::read_overlay(&self.app_data_dir, &path)?;
+        let (overlay_record, overlay_damaged) =
+            match overlay::read_overlay(&self.app_data_dir, &path)? {
+                StoredOverlay::Readable(record) => (Some(*record), false),
+                StoredOverlay::Damaged => (None, true),
+                StoredOverlay::Missing => (None, false),
+            };
         let disk = if overlay_record.is_some() {
             DiskState::read(&path)?
         } else {
@@ -126,6 +132,11 @@ impl PdfStore {
         };
         let mut response = worker::open_pdf(doc_id.clone(), &path, title, password)?;
         if let OpenPdfResponse::Opened { ref mut document } = response {
+            if overlay_damaged {
+                document.overlay_damaged = true;
+                // If this fails, the user is told again the next time.
+                let _ = overlay::set_aside_damaged_overlay(&self.app_data_dir, &path);
+            }
             let mut track = OpenPdfTrack {
                 path,
                 changed_on_disk: false,
@@ -167,7 +178,8 @@ impl PdfStore {
     }
 
     pub fn has_overlay(&self, path: &Path) -> Result<bool, CoreError> {
-        Ok(overlay::read_overlay(&self.app_data_dir, path)?.is_some())
+        let stored = overlay::read_overlay(&self.app_data_dir, path)?;
+        Ok(!matches!(stored, StoredOverlay::Missing))
     }
 
     fn update_track(&self, doc_id: &str, update: impl FnOnce(&mut OpenPdfTrack)) {

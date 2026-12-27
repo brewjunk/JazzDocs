@@ -144,6 +144,8 @@ export class PdfDocumentSession {
   overlayMode = $state(false);
   /** Another program changed the PDF Document, and the user has not chosen yet what to do. */
   changedOnDisk = $state(false);
+  /** The edits in the PDF Overlay could not be read, and the user has not dismissed that yet. */
+  overlayDamaged = $state(false);
 
   locked = $state(false);
   incorrectPassword = $state(false);
@@ -269,6 +271,7 @@ export class PdfDocumentSession {
     this.hasOverlay = overlay !== null;
     this.overlayMode = overlay?.overlayMode ?? false;
     this.changedOnDisk = overlay?.hashMismatch ?? false;
+    this.overlayDamaged = doc.overlayDamaged ?? false;
     this.locked = false;
     this.incorrectPassword = false;
   }

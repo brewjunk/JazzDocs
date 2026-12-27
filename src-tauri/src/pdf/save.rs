@@ -11,7 +11,6 @@ use super::objects::SourceObjects;
 use super::page_tree::apply_page_plan;
 use super::pages::{build_pdf_from_page_specs, is_identity_page_specs, read_page_dimensions};
 use super::types::*;
-use super::worker::temp_atomic_pdf_path;
 use crate::core::CoreError;
 use crate::overlay::{PdfOverlayData, PdfSourceContent};
 use pdfium_render::prelude::*;
@@ -89,29 +88,28 @@ pub(super) fn read_document_info(
             .collect(),
         form_fields: content.form_fields,
         overlay: None,
+        overlay_damaged: false,
     })
 }
 
-pub(super) fn write_embedded_document_to_temp_file(
+pub(super) fn embedded_document_bytes(
     source_path: &Path,
     password: Option<&str>,
     pdfium: &Pdfium,
     data: &PdfOverlayData,
     merge: Option<&MergeBase>,
-    tmp_path: &Path,
-) -> Result<(), CoreError> {
+) -> Result<Vec<u8>, CoreError> {
     if password.is_some() {
         return Err(CoreError::Pdf(ENCRYPTED_MESSAGE.to_string()));
     }
     match edited_document(source_path, None, pdfium, data, merge, EditPurpose::Save)? {
         Some(mut edited) => {
-            edited.doc.save(tmp_path)?;
+            let mut bytes = Vec::new();
+            edited.doc.save_to(&mut bytes)?;
+            Ok(bytes)
         }
-        None => {
-            std::fs::copy(source_path, tmp_path)?;
-        }
+        None => Ok(std::fs::read(source_path)?),
     }
-    Ok(())
 }
 
 pub(super) struct EditedDocument {
@@ -290,16 +288,6 @@ pub(super) fn save_embedded_copy(
     data: &PdfOverlayData,
     merge: Option<&MergeBase>,
 ) -> Result<(), CoreError> {
-    let tmp_path = temp_atomic_pdf_path(output_path);
-    if let Err(err) =
-        write_embedded_document_to_temp_file(source_path, password, pdfium, data, merge, &tmp_path)
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = crate::fs_util::rename_over(&tmp_path, output_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Io(err));
-    }
-    Ok(())
+    let bytes = embedded_document_bytes(source_path, password, pdfium, data, merge)?;
+    Ok(crate::fs_util::write_document_atomic(output_path, &bytes)?)
 }

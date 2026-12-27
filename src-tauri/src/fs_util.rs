@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
@@ -95,6 +95,31 @@ fn write_new_file(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
 /// Reads text, waiting out a short lock by another program.
 pub fn read_to_string(path: &Path) -> io::Result<String> {
     retry_while_locked(|| fs::read_to_string(path))
+}
+
+/// Tells whether a file has been written to without reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+impl FileStamp {
+    /// Whether a later write is sure to give the file another stamp. File clocks tick slowly, on
+    /// some drives every two seconds, so two quick writes can have the same time.
+    pub fn is_settled(&self) -> bool {
+        self.modified
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(2))
+    }
+}
+
+pub fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
 }
 
 /// Deletes the file if there is one, waiting out a short lock by another program.

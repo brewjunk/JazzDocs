@@ -10,7 +10,7 @@ use super::pages::{apply_page_plan_to_entry, extract_pages_to_file, read_page_di
 use super::print::{
     load_edited_pdf_to_print, load_pdf_to_print, render_page_to_print, PrintSource, PrintedPdfPage,
 };
-use super::save::{read_document_info, save_embedded_copy, write_embedded_document_to_temp_file};
+use super::save::{embedded_document_bytes, read_document_info, save_embedded_copy};
 use super::types::*;
 use crate::core::CoreError;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -414,15 +414,11 @@ fn embed_document_and_reload<'a>(
     let path = entry.path.clone();
     let tmp_path = temp_atomic_pdf_path(&path);
 
-    let written = write_embedded_document_to_temp_file(
-        &path,
-        entry.password.as_deref(),
-        pdfium,
-        data,
-        None,
-        &tmp_path,
-    )
-    .and_then(|()| {
+    let written = embedded_document_bytes(&path, entry.password.as_deref(), pdfium, data, None)
+    .and_then(|bytes| {
+        // On disk for certain before it replaces the document further down.
+        crate::fs_util::write_document_atomic(&tmp_path, &bytes)?;
+        drop(bytes);
         let embedded = load_pdf_from_disk(pdfium, &tmp_path, None).map_err(|_| {
             CoreError::Pdf(format!(
                 "Your edits could not be saved into '{}'. The PDF Document was not changed.",

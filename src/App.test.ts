@@ -469,6 +469,37 @@ describe("Markdown Document PDF Export & Printing", () => {
     expect(fake.exportedMarkdownPdfs).toHaveLength(1);
   });
 
+  it("exports the Document that Save as PDF was chosen for when another one opens meanwhile", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/alpha.md": "# Alpha", "C:/Docs/beta.md": "# Beta" },
+      nextOpenPath: "C:/Docs/alpha.md",
+    });
+    let pickPath!: (path: string) => void;
+    fake.ipc.pickSavePdfPath = () => new Promise((resolve) => (pickPath = resolve));
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /Save as PDF/i }));
+    fake.triggerOpenDocuments(["C:/Docs/beta.md"]);
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /beta\.md/ })).toHaveAttribute("aria-selected", "true"),
+    );
+    pickPath("C:/Exports/alpha.pdf");
+
+    await waitFor(() =>
+      expect(fake.exportedMarkdownPdfs).toEqual([
+        {
+          content: "# Alpha",
+          sourcePath: "C:/Docs/alpha.md",
+          outputPath: "C:/Exports/alpha.pdf",
+        },
+      ]),
+    );
+  });
+
   it("prints an active Markdown Document via Ctrl+P and File -> Print", async () => {
     const fake = createFakeIpc({
       files: {
@@ -503,6 +534,29 @@ describe("Markdown Document PDF Export & Printing", () => {
     await waitFor(() => {
       expect(fake.printedMarkdownDocuments).toHaveLength(2);
     });
+  });
+});
+
+describe("A damaged PDF Overlay", () => {
+  it("is reported for its own PDF Document, which still opens", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/damaged.pdf": { pages: [{ text: "Still here" }], overlayDamaged: true },
+        "C:/Docs/fine.pdf": { pages: [{ text: "Fine" }] },
+      },
+      initialLaunchPaths: ["C:/Docs/damaged.pdf", "C:/Docs/fine.pdf"],
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await screen.findByRole("tab", { name: /fine\.pdf/ });
+    expect(screen.queryByTestId("overlay-damaged-banner")).not.toBeInTheDocument();
+
+    // Opening the other one must not have hidden it.
+    await user.click(screen.getByRole("tab", { name: /damaged\.pdf/ }));
+    const banner = await screen.findByTestId("overlay-damaged-banner");
+    expect(banner).toHaveTextContent("The PDF Overlay of damaged.pdf is damaged");
+    await user.click(within(banner).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("overlay-damaged-banner")).not.toBeInTheDocument();
   });
 });
 
