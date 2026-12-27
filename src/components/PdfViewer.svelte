@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync, onDestroy, tick } from "svelte";
+  import { flushSync, onDestroy, tick, untrack } from "svelte";
   import type {
     JazzDocsIpc,
     PdfAnnotation,
@@ -207,6 +207,7 @@
   let searchMatches = $state<PdfSearchMatch[]>([]);
   let activeMatchIndex = $state(0);
   let searchRequestSeq = 0;
+  let lastShownSearch = "";
 
   let activeTool = $state<PdfAnnotationTool>("select");
   let activeHighlightColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
@@ -263,6 +264,8 @@
   } | null>(null);
 
   let formTextDrafts = $state<Record<string, string>>({});
+  /** The values the drafts started from. A draft that differs has text not committed yet. */
+  let committedFormTexts: Record<string, string> = {};
 
   let activeWindowDragCleanup: (() => void) | null = null;
 
@@ -803,14 +806,21 @@
   async function commitTextBlockEdit(): Promise<void> {
     const current = editingTextBlock;
     if (!current) return;
+    const { pageSpecs } = session;
+    const text = editingTextDraft;
     editingTextBlock = null;
-    if (editingTextDraft === current.text) return;
-    await onTextEdit({
+    if (text === current.text) return;
+    const isApplied = await onTextEdit({
       pageIndex: current.pageIndex,
       objectIndex: current.objectIndex,
-      text: editingTextDraft,
+      text,
       originalText: current.text,
     });
+    if (!isApplied && !editingTextBlock && session.pageSpecs === pageSpecs) {
+      // Let the user try again instead of losing what they typed.
+      editingTextBlock = current;
+      editingTextDraft = text;
+    }
   }
 
   function cancelTextBlockEdit() {
@@ -1699,7 +1709,8 @@
 
   // Reset per-document state when switching PDF tabs or unlocking
   $effect(() => {
-    const currentId = docId;
+    // A locked Document has no page area yet to fit the zoom to.
+    const currentId = locked ? null : docId;
     if (currentId !== lastDocId) {
       lastDocId = currentId;
       lastPagesVersion = pagesVersion;
@@ -1722,6 +1733,8 @@
       selectedImageId = null;
       editingTextBlock = null;
       editingTextDraft = "";
+      formTextDrafts = {};
+      committedFormTexts = {};
       textDraft = "";
       activeWindowDragCleanup?.();
       activeWindowDragCleanup = null;
@@ -1758,15 +1771,21 @@
     }
   });
 
-  // Sync form text drafts whenever formFields change (including Undo/Redo and save)
+  // Sync form text drafts whenever formFields change (including Undo/Redo and save), except where
+  // the user is typing
   $effect(() => {
+    const drafts = untrack(() => formTextDrafts);
     const nextDrafts: Record<string, string> = {};
+    const nextCommitted: Record<string, string> = {};
     for (const f of formFields) {
-      if (f.kind === "text") {
-        nextDrafts[f.id] = f.value;
-      }
+      if (f.kind !== "text") continue;
+      const draft = drafts[f.id];
+      const isTyping = draft !== undefined && draft !== committedFormTexts[f.id];
+      nextDrafts[f.id] = isTyping ? draft : f.value;
+      nextCommitted[f.id] = f.value;
     }
     formTextDrafts = nextDrafts;
+    committedFormTexts = nextCommitted;
   });
 
   // Clear selected image if removed via Undo/Redo
@@ -1886,13 +1905,14 @@
     }, settleMs);
   });
 
-  // Debounced cross-page PDF text search when Find bar is open and query/case changes
+  // Debounced cross-page PDF text search when Find bar is open and the query, case or text changes
   $effect(() => {
     const currentId = docId;
     const isOpen = findBarOpen;
     const isLocked = locked;
     const query = searchQuery;
     const cs = caseSensitive;
+    void pagesVersion;
 
     if (searchDebounceTimer) {
       clearTimeout(searchDebounceTimer);
@@ -1903,6 +1923,7 @@
       searchRequestSeq += 1;
       searchMatches = [];
       activeMatchIndex = 0;
+      lastShownSearch = "";
       return;
     }
 
@@ -1914,6 +1935,10 @@
         .then((results) => {
           if (seq !== searchRequestSeq || docId !== currentId) return;
           searchMatches = results;
+          // After an edit the user stays where they are.
+          const search = JSON.stringify([currentId, query, cs]);
+          if (search === lastShownSearch) return;
+          lastShownSearch = search;
           activeMatchIndex = 0;
           if (results.length > 0) {
             scrollToMatch(results[0]);

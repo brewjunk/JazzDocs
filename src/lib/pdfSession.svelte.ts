@@ -280,7 +280,13 @@ export class PdfDocumentSession {
     this.annotationStripOpen = false;
     this.deferredRecoveryOverlay = null;
     if (deferredOverlay) {
-      await this.applyRecoveredOverlay(deferredOverlay);
+      // The recovered changes replace everything, so the user must not edit before that.
+      this.locked = true;
+      try {
+        await this.applyRecoveredOverlay(deferredOverlay);
+      } finally {
+        this.locked = false;
+      }
     }
   }
 
@@ -329,8 +335,9 @@ export class PdfDocumentSession {
 
   /**
    * Runs changes to the pages and text of the open document, and replacing it, one after the
-   * other, so that each one builds on the one before. Other edits do not wait. A change therefore has to take its
-   * undo snapshot when it is done, or undoing it would also undo what the user did meanwhile.
+   * other, so that each one builds on the one before. Other edits do not wait. A change therefore
+   * has to take its undo snapshot when it is done, or undoing it would also undo what the user did
+   * meanwhile.
    */
   private inOrder<T>(change: () => Promise<T>): Promise<T> {
     const result = this.lastDocumentChange.then(change);
@@ -367,23 +374,21 @@ export class PdfDocumentSession {
       }
       return pages;
     } catch (err) {
-      await this.putBackDocument(docId, hasNewPages);
+      // The user is told about the first failure.
+      await this.putBackDocument(docId, hasNewPages).catch(() => undefined);
       throw err;
     }
   }
 
   private async putBackDocument(docId: string, hasNewPages: boolean): Promise<void> {
-    try {
-      if (hasNewPages) await this.ipc.applyPdfPagePlan(docId, this.pageSpecs);
-      await this.ipc.applyPdfTextEdits(docId, this.textEdits);
-    } catch {
-      // The user is told about the failure that led here.
-    }
+    if (hasNewPages) await this.ipc.applyPdfPagePlan(docId, this.pageSpecs);
+    await this.ipc.applyPdfTextEdits(docId, this.textEdits);
   }
 
-  async editText(edit: PdfTextEdit): Promise<void> {
+  /** Returns whether the open document has the edit now. */
+  async editText(edit: PdfTextEdit): Promise<boolean> {
     const docId = this.docId;
-    if (this.locked || !docId) return;
+    if (this.locked || !docId) return false;
     try {
       await this.inOrder(async () => {
         const next = upsertTextEdit(this.textEdits, edit);
@@ -396,8 +401,10 @@ export class PdfDocumentSession {
         this.contentEditsVersion += 1;
         this.pagesVersion += 1;
       });
+      return true;
     } catch (err) {
       this.reportError(err);
+      return false;
     }
   }
 
@@ -416,17 +423,16 @@ export class PdfDocumentSession {
   }
 
   private async applyPageMutation(
-    mutation: PagePlanMutationResult | null,
+    plan: () => PagePlanMutationResult | null | Promise<PagePlanMutationResult | null>,
   ): Promise<number[] | null> {
     const docId = this.docId;
-    if (!mutation || this.locked || !docId || this.pageOperationBusy) {
-      return null;
-    }
+    if (this.locked || !docId || this.pageOperationBusy) return null;
     this.pageOperationBusy = true;
     try {
       return await this.inOrder(async () => {
-        if (this.disposed) return null;
         this.clearError();
+        const mutation = await plan();
+        if (!mutation || this.disposed) return null;
         const turns = pageTurns(this.pageSpecs, mutation);
         const remappedTextEdits = remapTextEditsForPageChange(
           this.textEdits,
@@ -498,7 +504,7 @@ export class PdfDocumentSession {
     selectedIndices: number[],
     deltaDegrees: number,
   ): Promise<number[] | null> {
-    return this.applyPageMutation(
+    return this.applyPageMutation(() =>
       rotatePagesInPlan(this.pageSpecs, selectedIndices, deltaDegrees),
     );
   }
@@ -507,25 +513,25 @@ export class PdfDocumentSession {
     selectedIndices: number[],
     direction: "up" | "down",
   ): Promise<number[] | null> {
-    return this.applyPageMutation(
+    return this.applyPageMutation(() =>
       movePagesInPlan(this.pageSpecs, selectedIndices, direction),
     );
   }
 
   reorderPage(fromIndex: number, toIndex: number): Promise<number[] | null> {
-    return this.applyPageMutation(
+    return this.applyPageMutation(() =>
       reorderPageInPlan(this.pageSpecs, fromIndex, toIndex),
     );
   }
 
   deletePages(selectedIndices: number[]): Promise<number[] | null> {
-    return this.applyPageMutation(
+    return this.applyPageMutation(() =>
       deletePagesInPlan(this.pageSpecs, selectedIndices),
     );
   }
 
   insertBlankPage(afterIndex: number | null): Promise<number[] | null> {
-    return this.applyPageMutation(
+    return this.applyPageMutation(() =>
       insertBlankPageInPlan(this.pageSpecs, this.pages, afterIndex),
     );
   }
@@ -534,22 +540,10 @@ export class PdfDocumentSession {
     if (this.locked || !this.docId || this.pageOperationBusy) return null;
     const mergePath = await this.ipc.pickOpenPdfPath();
     if (!mergePath || this.disposed) return null;
-    try {
-      this.clearError();
+    return this.applyPageMutation(async () => {
       const extPages = await this.ipc.inspectPdfPages(mergePath);
-      if (extPages.length === 0 || this.disposed) return null;
-      return await this.applyPageMutation(
-        mergeExternalPagesInPlan(
-          this.pageSpecs,
-          mergePath,
-          extPages.length,
-          afterIndex,
-        ),
-      );
-    } catch (err) {
-      this.reportError(err);
-      return null;
-    }
+      return mergeExternalPagesInPlan(this.pageSpecs, mergePath, extPages.length, afterIndex);
+    });
   }
 
   async extractPages(selectedIndices: number[]): Promise<void> {
@@ -687,20 +681,22 @@ export class PdfDocumentSession {
     try {
       this.clearError();
       const docId = this.docId;
-      const result = await this.inOrder(() => this.ipc.embedPdfDocument(docId, payload));
-      if (this.disposed) return;
-      if (result.status === "conflict") {
-        this.markExternalChange();
-        this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
-        return;
-      }
-      const idsMoved = storedIdsMoved(
-        this.savedBookmarks,
-        payload,
-        result.document,
-      );
-      this.applyOpenedDocument(result.document, shouldClearHistory || idsMoved);
-      this.recovered = false;
+      await this.inOrder(async () => {
+        const result = await this.ipc.embedPdfDocument(docId, payload);
+        if (this.disposed) return;
+        if (result.status === "conflict") {
+          this.markExternalChange();
+          this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
+          return;
+        }
+        const idsMoved = storedIdsMoved(
+          this.savedBookmarks,
+          payload,
+          result.document,
+        );
+        this.applyOpenedDocument(result.document, shouldClearHistory || idsMoved);
+        this.recovered = false;
+      });
     } catch (err) {
       this.reportError(err);
     } finally {
@@ -756,17 +752,19 @@ export class PdfDocumentSession {
     try {
       this.clearError();
       const sent = this.buildOverlayData();
-      const keptDoc = await this.inOrder(() => this.ipc.keepPdfOverlay(docId, sent));
-      if (this.disposed) return;
-      this.resetFromDocumentInfo(keptDoc);
-      const kept = keptDoc.overlay;
-      if (
-        kept &&
-        ((sent.pageSpecs && !kept.pageSpecs) ||
-          kept.textEdits.length < sent.textEdits.length)
-      ) {
-        this.onError?.(PDF_EDITS_NOT_KEPT_MESSAGE);
-      }
+      await this.inOrder(async () => {
+        const keptDoc = await this.ipc.keepPdfOverlay(docId, sent);
+        if (this.disposed) return;
+        this.resetFromDocumentInfo(keptDoc);
+        const kept = keptDoc.overlay;
+        if (
+          kept &&
+          ((sent.pageSpecs && !kept.pageSpecs) ||
+            kept.textEdits.length < sent.textEdits.length)
+        ) {
+          this.onError?.(PDF_EDITS_NOT_KEPT_MESSAGE);
+        }
+      });
     } catch (err) {
       this.reportError(err);
     } finally {
@@ -780,9 +778,10 @@ export class PdfDocumentSession {
     this.pageOperationBusy = true;
     try {
       this.clearError();
-      const cleanDoc = await this.inOrder(() => this.ipc.clearPdfOverlay(docId));
-      if (this.disposed) return;
-      this.resetFromDocumentInfo(cleanDoc);
+      await this.inOrder(async () => {
+        const cleanDoc = await this.ipc.clearPdfOverlay(docId);
+        if (!this.disposed) this.resetFromDocumentInfo(cleanDoc);
+      });
     } catch (err) {
       this.reportError(err);
     } finally {
@@ -790,7 +789,16 @@ export class PdfDocumentSession {
     }
   }
 
-  async applyRecoveredOverlay(
+  applyRecoveredOverlay(
+    pending: PdfOverlayData,
+    isDisposed?: () => boolean,
+    editedVersion?: PdfEditedVersion | null,
+  ): Promise<void> {
+    return this.inOrder(() => this.recover(pending, isDisposed, editedVersion));
+  }
+
+  /** Unlike other changes, keeps whatever can be recovered when a part of it fails. */
+  private async recover(
     pending: PdfOverlayData,
     isDisposed?: () => boolean,
     editedVersion?: PdfEditedVersion | null,
@@ -841,22 +849,31 @@ export class PdfDocumentSession {
   }
 
   async discardRecovered(): Promise<void> {
-    if (!this.locked && this.docId) {
-      try {
+    const docId = this.docId;
+    if (this.locked || !docId) {
+      this.dropUnsavedEdits();
+      return;
+    }
+    try {
+      await this.inOrder(async () => {
         this.clearError();
-        const docId = this.docId;
-        const restoredPages = await this.inOrder(() =>
-          this.showInDocument(docId, this.savedPageSpecs, this.savedTextEdits),
+        const restoredPages = await this.showInDocument(
+          docId,
+          this.savedPageSpecs,
+          this.savedTextEdits,
         );
         if (this.disposed) return;
         this.pages = restoredPages;
         this.pageSpecs = clonePageSpecs(this.savedPageSpecs);
         this.pagesVersion += 1;
-      } catch (err) {
-        this.reportError(err);
-        return;
-      }
+        this.dropUnsavedEdits();
+      });
+    } catch (err) {
+      this.reportError(err);
     }
+  }
+
+  private dropUnsavedEdits(): void {
     this.bookmarks = cloneBookmarkTree(this.savedBookmarks);
     this.bookmarksVersion += 1;
     this.annotations = cloneAnnotations(this.savedAnnotations);

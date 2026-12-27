@@ -354,4 +354,36 @@ describe("PdfDocumentSession (direct seam tests)", () => {
     await session.applyHistoryStep("undo");
     expect(session.textEdits).toEqual([revisedTitle]);
   });
+
+  it("stays locked until recovered changes are applied, so that no edit is made too early", async () => {
+    const { fake, session: earlier } = await openSampleSession();
+    await earlier.editText(revisedTitle);
+    const reopened = await fake.ipc.openPdfDocument("C:/Docs/spec.pdf");
+    if (reopened.status !== "opened") throw new Error("Expected PDF Document to open");
+    const session = PdfDocumentSession.fromLocked("C:/Docs/spec.pdf", "spec.pdf", false, {
+      ipc: fake.ipc,
+    });
+    session.deferredRecoveryOverlay = earlier.buildRecoveryOverlay();
+
+    let wasLocked = false;
+    whileApplyingTextEdits(fake, () => (wasLocked = session.locked));
+    await session.unlockWithDocument(reopened.document);
+    expect(wasLocked).toBe(true);
+    expect(session.locked).toBe(false);
+    expect(session.textEdits).toEqual([revisedTitle]);
+  });
+
+  it("does not let other changes in while it reads a PDF Document to merge", async () => {
+    const { fake, session } = await openSampleSession();
+    fake.setNextOpenPdfPath("C:/Docs/spec.pdf");
+    const inspect = fake.ipc.inspectPdfPages.bind(fake.ipc);
+    let isBusy = false;
+    fake.ipc.inspectPdfPages = async (path) => {
+      isBusy = session.pageOperationBusy;
+      return inspect(path);
+    };
+    await session.mergePdf(0);
+    expect(isBusy).toBe(true);
+    expect(session.pages).toHaveLength(6);
+  });
 });

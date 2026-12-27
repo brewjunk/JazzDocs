@@ -8,7 +8,7 @@ const REPORT = "C:/Docs/report.pdf";
 const OTHER = "C:/Docs/other.pdf";
 const NOTES = "C:/Docs/notes.md";
 
-function openFormField() {
+function cityField() {
   return {
     id: "form-p0-0",
     name: "city",
@@ -31,16 +31,23 @@ async function openReport() {
     pdfs: {
       [REPORT]: {
         pages: [{ text: "Quarterly report" }, { text: "Second page" }],
-        formFields: [openFormField()],
+        formFields: [cityField()],
       },
-      [OTHER]: { pages: [{ text: "Another document" }], formFields: [openFormField()] },
+      [OTHER]: { pages: [{ text: "Another document" }], formFields: [cityField()] },
     },
     nextOpenPath: REPORT,
   });
+  // The app copies the commands when it starts, so this has to be in place before that.
+  const backend = { beforeTextEdits: async () => {} };
+  const apply = fake.ipc.applyPdfTextEdits.bind(fake.ipc);
+  fake.ipc.applyPdfTextEdits = async (docId, textEdits) => {
+    await backend.beforeTextEdits();
+    await apply(docId, textEdits);
+  };
   render(App, { props: { ipc: fake.ipc } });
   await user.click(screen.getByRole("button", { name: "Open Document" }));
   await screen.findByRole("img", { name: /Page 1 of 2/i });
-  return { user, fake };
+  return { user, fake, backend };
 }
 
 type Opened = Awaited<ReturnType<typeof openReport>>;
@@ -66,7 +73,32 @@ async function dropDocument({ fake }: Opened, path: string) {
   });
 }
 
-describe("PDF Document Viewer — unique Bookmarks", () => {
+/** Makes the next text edits take until the returned function is called. */
+function holdTextEdits({ backend }: Opened): () => void {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  backend.beforeTextEdits = () => released;
+  return release;
+}
+
+describe("PDF Document Viewer — Bookmarks", () => {
+  it("undoes one Bookmark change at a time", async () => {
+    const { user } = await openReport();
+    await user.keyboard("{Control>}b{/Control}");
+    const drawer = within(screen.getByTestId("pdf-bookmarks-drawer"));
+    await user.click(drawer.getAllByRole("button", { name: "Add Bookmark" })[0]);
+    await user.click(await drawer.findByRole("button", { name: "Rename Page 1" }));
+    const input = await drawer.findByRole("textbox", { name: "Rename bookmark" });
+    await user.clear(input);
+    await user.type(input, "Summary{Enter}");
+    expect(await drawer.findByRole("button", { name: /^Summary/ })).toBeInTheDocument();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(await drawer.findByRole("button", { name: /^Page 1/ })).toBeInTheDocument();
+    await user.keyboard("{Control>}z{/Control}");
+    expect(await drawer.findByText("No bookmarks yet.")).toBeInTheDocument();
+  });
+
   it("keeps Bookmarks independent after switching tabs and after reopening a PDF Overlay", async () => {
     const opened = await openReport();
     const { user, fake } = opened;
@@ -175,18 +207,77 @@ describe("PDF Document Viewer — text being edited is kept", () => {
     await screen.findByRole("img", { name: /Page 1 of 2/i });
     await typeIntoTextBlock(opened, "Annual report");
 
-    let finishApplying!: () => void;
-    const applying = new Promise<void>((resolve) => (finishApplying = resolve));
-    const apply = fake.ipc.applyPdfTextEdits.bind(fake.ipc);
-    fake.ipc.applyPdfTextEdits = async (docId, textEdits) => {
-      await applying;
-      await apply(docId, textEdits);
-    };
+    const finishApplying = holdTextEdits(opened);
     await opened.user.click(screen.getByRole("tab", { name: /other\.pdf/ }));
     void fake.triggerWindowCloseRequest();
     finishApplying();
 
     expect(await screen.findByTestId("unsaved-changes-modal")).toHaveTextContent("report.pdf");
     expect(fake.windowActions).not.toContain("close");
+  });
+
+  it("in the same Document when the user shows another one before a save has started", async () => {
+    const opened = await openReport();
+    const { user, fake } = opened;
+    await dropDocument(opened, OTHER);
+    await user.click(screen.getByRole("tab", { name: /report\.pdf/ }));
+    await screen.findByRole("img", { name: /Page 1 of 2/i });
+    await typeIntoTextBlock(opened, "Annual report");
+
+    const finishApplying = holdTextEdits(opened);
+    await user.keyboard("{Control>}s{/Control}");
+    await user.click(screen.getByRole("tab", { name: /other\.pdf/ }));
+    finishApplying();
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    expect(fake.embeddedPdfDocuments[0].path).toBe(REPORT);
+  });
+
+  it("in a form field when an undo finishes in the meantime", async () => {
+    const opened = await openReport();
+    const { user, fake } = opened;
+    await typeIntoTextBlock(opened, "Annual report{Enter}");
+    await waitFor(() => expect(fake.appliedPdfTextEdits).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Select" }));
+
+    const finishApplying = holdTextEdits(opened);
+    await user.keyboard("{Control>}z{/Control}");
+    await user.type(screen.getByRole("textbox", { name: "city" }), "Wellington");
+    finishApplying();
+    await waitFor(() => expect(fake.appliedPdfTextEdits).toHaveLength(2));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("pdf-text-layer")[0]).toHaveTextContent("Quarterly report");
+    });
+    expect(screen.getByRole("textbox", { name: "city" })).toHaveValue("Wellington");
+  });
+
+  it("when a text edit cannot be applied, so that the user can try again", async () => {
+    const opened = await openReport();
+    const { user, fake, backend } = opened;
+    await typeIntoTextBlock(opened, "Annual report");
+    backend.beforeTextEdits = async () => {
+      throw new Error("The PDF Document cannot be read");
+    };
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("cannot be read");
+    expect(await screen.findByTestId("pdf-text-block-editor")).toHaveValue("Annual report");
+
+    backend.beforeTextEdits = async () => {};
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(fake.appliedPdfTextEdits.at(-1)?.textEdits).toHaveLength(1));
+  });
+
+  it("in open search results, which follow a text edit and its undo", async () => {
+    const opened = await openReport();
+    const { user } = opened;
+    await user.keyboard("{Control>}f{/Control}");
+    await user.type(await screen.findByRole("textbox", { name: "Find" }), "Annual");
+    (document.activeElement as HTMLElement).blur();
+    await typeIntoTextBlock(opened, "Annual report{Enter}");
+    await waitFor(() => expect(screen.getAllByTestId("pdf-search-match")).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(screen.queryByTestId("pdf-search-match")).not.toBeInTheDocument();
+    });
   });
 });

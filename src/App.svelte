@@ -806,32 +806,35 @@
     }
   }
 
+  /**
+   * The PDF Document that is shown now, once it has everything the user is typing. The user may
+   * show another tab in the meantime, so actions must go on with the result.
+   */
+  async function committedPdfSession(): Promise<PdfDocumentSession | null> {
+    const tab = activePdfTab;
+    if (!tab || tab.session.locked || !tab.session.docId) return null;
+    await pdfViewerRef?.commitPendingEdits();
+    return openTabs.some((t) => t.id === tab.id) ? tab.session : null;
+  }
+
   async function handleSaveToPdfOverlay() {
     openMenu = null;
-    if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
-    await pdfViewerRef?.commitPendingEdits();
-    await activePdfSession.saveToOverlay();
+    await (await committedPdfSession())?.saveToOverlay();
   }
 
   async function handleTogglePdfOverlayMode() {
     openMenu = null;
-    if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
-    await pdfViewerRef?.commitPendingEdits();
-    await activePdfSession.toggleOverlayMode();
+    await (await committedPdfSession())?.toggleOverlayMode();
   }
 
   async function handleEmbedPdfOverlay() {
     openMenu = null;
-    if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
-    await pdfViewerRef?.commitPendingEdits();
-    await activePdfSession.embed();
+    await (await committedPdfSession())?.embed();
   }
 
   async function handleSavePdfCopy() {
     openMenu = null;
-    if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
-    await pdfViewerRef?.commitPendingEdits();
-    await activePdfSession.saveCopy();
+    await (await committedPdfSession())?.saveCopy();
   }
 
   async function handleSaveAndEditPdfCopy() {
@@ -871,9 +874,7 @@
   }
 
   async function handleKeepPdfOverlay() {
-    if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
-    await pdfViewerRef?.commitPendingEdits();
-    await activePdfSession.keepOverlay();
+    await (await committedPdfSession())?.keepOverlay();
   }
 
   async function handleClearPdfOverlay() {
@@ -891,10 +892,7 @@
       await saveMarkdownTab(activeMarkdownTab);
       return;
     }
-    if (activePdfSession && !activePdfSession.locked && activePdfSession.docId) {
-      await pdfViewerRef?.commitPendingEdits();
-      await activePdfSession.save();
-    }
+    await (await committedPdfSession())?.save();
   }
 
   async function handleSaveAs() {
@@ -1695,9 +1693,7 @@
   }
 
   async function applyPdfHistoryStep(direction: "undo" | "redo") {
-    if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
-    await pdfViewerRef?.commitPendingEdits();
-    await activePdfSession.applyHistoryStep(direction);
+    await (await committedPdfSession())?.applyHistoryStep(direction);
   }
 
   function handleUndo() {
@@ -2054,7 +2050,7 @@
           }
         }
         if (openTabs.length > 0) {
-          activeTabId = activeRestoredId ?? openTabs[0].id;
+          activateTab(activeRestoredId ?? openTabs[0].id);
           await refreshRecent();
         }
       } else if (prefs.reopenLastSession && !ipc.isSecondaryWindow()) {
@@ -2080,7 +2076,7 @@
           }
         }
         if (openTabs.length > 0) {
-          activeTabId = activeRestoredId ?? openTabs[0].id;
+          activateTab(activeRestoredId ?? openTabs[0].id);
           await refreshRecent();
         }
       }
