@@ -17,17 +17,27 @@
   import UnsavedChangesModal from "./components/UnsavedChangesModal.svelte";
   import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
+  import { type AppHost, formatError } from "./lib/appHost";
   import {
     acceptDiskVersion,
     applyDiskChange,
     applySave,
     keepOwnVersion,
-    type MarkdownTabState,
     restoreMarkdownTab,
   } from "./lib/markdownTabState";
   import { unsupportedCharactersMessage } from "./lib/markdownPdfReport";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
   import { floatingPop, modalBackdrop, modalPop } from "./lib/motion";
+  import {
+    isPdfPath,
+    isTabDirty,
+    type MarkdownTab,
+    type OpenDocumentTab,
+    OpenDocuments,
+    type PdfTab,
+    tabPath,
+    tabTitle,
+  } from "./lib/openDocuments.svelte";
   import { withOrderedWrites } from "./lib/orderedWrites";
   import { pathsEqual } from "./lib/paths";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
@@ -40,35 +50,16 @@
   } from "./lib/unsavedCloseGuard";
   import type {
     AppPreferences,
-    ExternalMarkdownChange,
-    ExternalPdfChange,
     JazzDocsIpc,
-    MarkdownDocument,
     MarkdownTemplateInfo,
-    PdfDocumentInfo,
-    RecentDocument,
     RecoverySnapshot,
     RecoveryTab,
     ShareBlockedReason,
     ShareChannel,
     Theme,
   } from "./lib/ipc";
-  import { PdfDocumentSession } from "./lib/pdfSession.svelte";
-
-  interface MarkdownTab extends MarkdownTabState {
-    kind: "markdown";
-    id: string;
-    path: string | null;
-    title: string;
-  }
-
-  interface PdfTab {
-    kind: "pdf";
-    id: string;
-    session: PdfDocumentSession;
-  }
-
-  type OpenDocumentTab = MarkdownTab | PdfTab;
+  import type { PdfDocumentSession } from "./lib/pdfSession.svelte";
+  import { RecentDocuments } from "./lib/recentDocuments.svelte";
 
   interface DocumentViewportHandle {
     zoomIn: () => void;
@@ -89,7 +80,6 @@
   const APP_VERSION = "0.1.3";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
-  let nextTabSeq = 1;
   let theme = $state<Theme>("light");
   let reopenLastSession = $state(false);
   let autoSave = $state(false);
@@ -101,9 +91,6 @@
   const autoSaveInFlight = new Map<string, Promise<void>>();
   let unsavedCloseTarget = $state<CloseTarget | null>(null);
   let unsavedCloseBusy = $state(false);
-  let recentDocuments = $state<RecentDocument[]>([]);
-  let openTabs = $state<OpenDocumentTab[]>([]);
-  let activeTabId = $state<string | null>(null);
   let openMenu = $state<MenuId>(null);
   let helpModalOpen = $state(false);
   let aboutModalOpen = $state(false);
@@ -157,13 +144,31 @@
   let markdownEditorRef = $state<MarkdownEditor | null>(null);
   let pdfViewerRef = $state<PdfViewer | null>(null);
 
-  function tabPath(tab: OpenDocumentTab): string | null {
-    return tab.kind === "markdown" ? tab.path : tab.session.path;
-  }
-
-  function tabTitle(tab: OpenDocumentTab): string {
-    return tab.kind === "markdown" ? tab.title : tab.session.title;
-  }
+  const host: AppHost = {
+    ipc,
+    showError: (message) => {
+      errorMessage = message;
+    },
+    closeMenu: () => {
+      openMenu = null;
+    },
+    commitPendingEdits: async () => {
+      await pdfViewerRef?.commitPendingEdits();
+    },
+  };
+  const recent = new RecentDocuments(ipc);
+  const documents = new OpenDocuments(host);
+  documents.onClosed((id) => {
+    delete pdfEditChoiceByTab[id];
+    markdownSaves.delete(id);
+    if (unsavedCloseTarget?.kind === "tab" && unsavedCloseTarget.tabId === id) {
+      unsavedCloseTarget = null;
+    }
+    if (documents.all.length === 0) {
+      errorMessage = null;
+      findBarMode = "closed";
+    }
+  });
 
   function isTabRecoveredUnsaved(tab: OpenDocumentTab): boolean {
     if (tab.kind === "markdown") {
@@ -175,27 +180,18 @@
     );
   }
 
-  const activeTab = $derived(
-    openTabs.find((t) => t.id === activeTabId) ?? null,
-  );
+  const activeTab = $derived(documents.active);
+  const activeMarkdownTab = $derived(documents.activeMarkdown);
+  const activePdfTab = $derived(documents.activePdf);
+  const activePdfSession = $derived(activePdfTab?.session ?? null);
 
   const recoveredUnsavedTabs = $derived(
-    openTabs.filter((t) => isTabRecoveredUnsaved(t)),
+    documents.all.filter((t) => isTabRecoveredUnsaved(t)),
   );
 
   const activeRecoveredTab = $derived(
     activeTab && isTabRecoveredUnsaved(activeTab) ? activeTab : null,
   );
-
-  const activeMarkdownTab = $derived(
-    activeTab?.kind === "markdown" ? activeTab : null,
-  );
-
-  const activePdfTab = $derived(
-    activeTab?.kind === "pdf" ? activeTab : null,
-  );
-
-  const activePdfSession = $derived(activePdfTab?.session ?? null);
 
   const canViewActive = $derived(
     activeMarkdownTab !== null ||
@@ -306,18 +302,8 @@
     return tab;
   });
 
-  function isTabDirty(tab: OpenDocumentTab): boolean {
-    if (tab.kind === "markdown") {
-      return tab.content !== tab.diskContent;
-    }
-    return (
-      tab.session.isDirty ||
-      (tab.session.locked && tab.session.deferredRecoveryOverlay !== null)
-    );
-  }
-
   const titlebarTabs = $derived<TitlebarTab[]>(
-    openTabs.map((t) => ({
+    documents.all.map((t) => ({
       id: t.id,
       title: tabTitle(t),
       kind: t.kind,
@@ -325,151 +311,15 @@
     })),
   );
 
-  function isPdfPath(path: string): boolean {
-    return path.toLowerCase().endsWith(".pdf");
-  }
-
   function defaultPdfFileName(title: string): string {
     const stripped = title.replace(/\.(md|markdown)$/i, "");
     return `${stripped || "Document"}.pdf`;
-  }
-
-  function createPdfSessionOptions() {
-    return {
-      ipc,
-      onError: (msg: string | null) => {
-        errorMessage = msg;
-      },
-    };
-  }
-
-  function appendMarkdownTab(
-    doc: MarkdownDocument,
-    restored?: MarkdownTabState,
-  ): string {
-    const id = `tab-${nextTabSeq++}`;
-    openTabs.push({
-      kind: "markdown",
-      id,
-      path: doc.path,
-      title: doc.title,
-      content: doc.content,
-      diskContent: doc.content,
-      externalChangeContent: null,
-      recovered: false,
-      ...restored,
-    });
-    return id;
-  }
-
-  function appendOpenedPdfTab(doc: PdfDocumentInfo): string {
-    const id = `tab-${nextTabSeq++}`;
-    openTabs.push({
-      kind: "pdf",
-      id,
-      session: PdfDocumentSession.fromOpened(doc, createPdfSessionOptions()),
-    });
-    return id;
-  }
-
-  function appendLockedPdfTab(
-    path: string,
-    title: string,
-    incorrectPassword: boolean,
-  ): string {
-    const id = `tab-${nextTabSeq++}`;
-    openTabs.push({
-      kind: "pdf",
-      id,
-      session: PdfDocumentSession.fromLocked(
-        path,
-        title,
-        incorrectPassword,
-        createPdfSessionOptions(),
-      ),
-    });
-    return id;
-  }
-
-  async function loadDocumentTab(
-    path: string,
-    isDisposed?: () => boolean,
-  ): Promise<{ id: string; path: string | null; opened: boolean } | null> {
-    if (isPdfPath(path)) {
-      const result = await ipc.openPdfDocument(path);
-      if (isDisposed?.()) {
-        if (result.status === "opened") {
-          void ipc.closePdfDocument(result.document.docId);
-        }
-        return null;
-      }
-      if (result.status === "opened") {
-        return {
-          id: appendOpenedPdfTab(result.document),
-          path: result.document.path,
-          opened: true,
-        };
-      }
-      return {
-        id: appendLockedPdfTab(result.path, result.title, result.incorrectPassword),
-        path: result.path,
-        opened: false,
-      };
-    }
-
-    const doc = await ipc.openMarkdownDocument(path);
-    if (isDisposed?.()) {
-      if (doc.path) {
-        void ipc.unwatchMarkdownDocument(doc.path);
-      }
-      return null;
-    }
-    return {
-      id: appendMarkdownTab(doc),
-      path: doc.path,
-      opened: true,
-    };
-  }
-
-  function unwatchIfUnused(path: string | null) {
-    if (
-      path &&
-      !openTabs.some(
-        (t) => t.kind === "markdown" && t.path !== null && pathsEqual(t.path, path),
-      )
-    ) {
-      void ipc.unwatchMarkdownDocument(path);
-    }
-  }
-
-  function formatError(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
   }
 
   function applyTheme(next: Theme) {
     theme = next;
     document.documentElement.classList.toggle("dark", next === "dark");
     document.documentElement.style.colorScheme = next;
-  }
-
-  async function refreshRecent() {
-    try {
-      recentDocuments = await ipc.listRecentDocuments();
-    } catch {
-      // The recent list must not make opening, saving or starting fail.
-    }
-  }
-
-  function persistSession() {
-    const openPaths = openTabs
-      .map((t) => tabPath(t))
-      .filter((p): p is string => p !== null);
-    if (ipc.isSecondaryWindow() && openPaths.length === 0) return;
-    const current = openTabs.find((t) => t.id === activeTabId) ?? null;
-    const activePath = current ? tabPath(current) : null;
-    ipc.saveSession({ openPaths, activePath }).catch(() => {
-      // Saved again with the next change.
-    });
   }
 
   async function handleToggleTheme() {
@@ -516,12 +366,7 @@
     openMenu = null;
     errorMessage = null;
     const doc = await ipc.createMarkdownDocument();
-    activateTab(appendMarkdownTab(doc));
-  }
-
-  function activeDocumentPath(): string | null {
-    if (!activeTab) return null;
-    return activeTab.kind === "markdown" ? activeTab.path : activeTab.session.path;
+    documents.activate(documents.addMarkdown(doc));
   }
 
   async function loadMarkdownTemplates() {
@@ -553,29 +398,6 @@
     templateError = null;
   }
 
-  async function openCreatedMarkdownDocument(doc: MarkdownDocument) {
-    const existing = doc.path
-      ? openTabs.find(
-          (t): t is MarkdownTab =>
-            t.kind === "markdown" &&
-            t.path !== null &&
-            pathsEqual(t.path, doc.path!),
-        )
-      : undefined;
-    if (existing) {
-      existing.title = doc.title;
-      existing.content = doc.content;
-      existing.diskContent = doc.content;
-      existing.externalChangeContent = null;
-      existing.recovered = false;
-      activateTab(existing.id);
-    } else {
-      activateTab(appendMarkdownTab(doc));
-    }
-    persistSession();
-    await refreshRecent();
-  }
-
   async function executeCreateFromTemplate(
     template: MarkdownTemplateInfo,
     targetPath: string,
@@ -605,7 +427,8 @@
       }
       templateCollision = null;
       templatePickerOpen = false;
-      await openCreatedMarkdownDocument(result.document);
+      documents.showCreated(result.document);
+      await recent.refresh();
     } catch (err) {
       templateError = formatError(err);
     } finally {
@@ -621,7 +444,7 @@
     templateCollision = null;
     templateError = null;
     const defaultPath = buildDefaultTemplateSavePath(
-      activeDocumentPath(),
+      activeTab ? tabPath(activeTab) : null,
       template.defaultFilename,
     );
     const targetPath = await ipc.pickSaveMarkdownPath(defaultPath);
@@ -661,15 +484,12 @@
   }
 
   async function openDocumentByPath(path: string) {
-    const existing = openTabs.find((t) => {
-      const p = tabPath(t);
-      return p !== null && pathsEqual(p, path);
-    });
+    const existing = documents.findByPath(path);
     if (existing) {
       openMenu = null;
       errorMessage = null;
-      activateTab(existing.id);
-      persistSession();
+      documents.activate(existing.id);
+      documents.persistSession();
       return;
     }
 
@@ -706,12 +526,12 @@
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       }
 
-      const loaded = await loadDocumentTab(path);
+      const loaded = await documents.load(path);
       if (!loaded) return;
-      activateTab(loaded.id);
-      persistSession();
+      documents.activate(loaded.id);
+      documents.persistSession();
       if (loaded.opened) {
-        await refreshRecent();
+        await recent.refresh();
       }
       if (requestSeq === openingRequestSeq && openingDocument) {
         stopOpeningProgressTimer();
@@ -735,7 +555,7 @@
     try {
       errorMessage = null;
       const result = await ipc.openPdfDocument(tab.session.path, password);
-      const stillOpen = openTabs.some((t) => t.id === tab.id);
+      const stillOpen = documents.find(tab.id) !== undefined;
       if (!stillOpen) {
         if (result.status === "opened") {
           void ipc.closePdfDocument(result.document.docId);
@@ -744,7 +564,7 @@
       }
       if (result.status === "opened") {
         await tab.session.unlockWithDocument(result.document);
-        await refreshRecent();
+        await recent.refresh();
       } else {
         tab.session.markIncorrectPassword();
       }
@@ -795,13 +615,13 @@
       tab.title = saved.title;
       applySave(tab, before, isNewPath);
       if (saved.path) {
-        handleExternalChange({ path: saved.path, content: saved.content }, tab);
+        documents.takeInMarkdownChange({ path: saved.path, content: saved.content }, tab);
       }
       if (previousPath && isNewPath) {
-        unwatchIfUnused(previousPath);
+        documents.unwatchIfUnused(previousPath);
       }
-      persistSession();
-      await refreshRecent();
+      documents.persistSession();
+      await recent.refresh();
     } catch (err) {
       errorMessage = formatError(err);
     }
@@ -815,7 +635,7 @@
     const tab = activePdfTab;
     if (!tab || tab.session.locked || !tab.session.docId) return null;
     await pdfViewerRef?.commitPendingEdits();
-    return openTabs.some((t) => t.id === tab.id) ? tab.session : null;
+    return documents.find(tab.id) ? tab.session : null;
   }
 
   async function handleSaveToPdfOverlay() {
@@ -846,14 +666,14 @@
     if (!copyPath) return;
     const originalTabId = tab.id;
     await openDocumentByPath(copyPath);
-    const openedCopyTab = openTabs.find(
+    const openedCopyTab = documents.all.find(
       (t) => t.kind === "pdf" && pathsEqual(t.session.path, copyPath),
     );
     if (openedCopyTab) {
       pdfEditChoiceByTab[openedCopyTab.id] = "copy";
     }
     if (openedCopyTab && openedCopyTab.id !== originalTabId) {
-      closeTabImmediately(originalTabId);
+      documents.close(originalTabId);
     } else {
       pdfEditChoiceByTab[originalTabId] = "copy";
     }
@@ -983,7 +803,7 @@
     try {
       errorMessage = null;
       const result = await ipc.shareDocument(request);
-      if (!openTabs.some((t) => t.id === tab.id)) return;
+      if (!documents.find(tab.id)) return;
       if (result.status === "blocked") {
         if (tab.kind === "pdf" && result.reason === "unembeddedPdfOverlay") {
           tab.session.hasOverlay = true;
@@ -1015,7 +835,7 @@
     const dialog = shareDialog;
     if (!dialog || dialog.mode !== "confirmGmail") return;
     shareDialog = null;
-    const tab = openTabs.find((t) => t.id === dialog.tabId);
+    const tab = documents.find(dialog.tabId);
     if (!tab) return;
     await executeShareRequest(tab, "gmail");
   }
@@ -1028,7 +848,7 @@
 
     if (tab.kind === "pdf") {
       await pdfViewerRef?.commitPendingEdits();
-      if (!openTabs.some((t) => t.id === tab.id)) return;
+      if (!documents.find(tab.id)) return;
     }
 
     if (channel === "gmail") {
@@ -1064,71 +884,24 @@
     }
   }
 
-  /** Shows a tab. Text the user is typing belongs to the tab they leave, so it is kept first. */
-  function activateTab(id: string) {
-    if (id !== activeTabId) void pdfViewerRef?.commitPendingEdits();
-    activeTabId = id;
-  }
-
   function handleSelectTab(id: string) {
     openMenu = null;
-    activateTab(id);
+    documents.activate(id);
     if (findBarMode === "replace") {
-      const next = openTabs.find((t) => t.id === id);
+      const next = documents.find(id);
       if (next?.kind === "pdf") {
         findBarMode = "find";
       }
     }
-    persistSession();
-  }
-
-  function closeTabImmediately(id: string) {
-    openMenu = null;
-    const idx = openTabs.findIndex((t) => t.id === id);
-    if (idx < 0) return;
-    const [closed] = openTabs.splice(idx, 1);
-    delete pdfEditChoiceByTab[id];
-    markdownSaves.delete(id);
-    if (
-      unsavedCloseTarget?.kind === "tab" &&
-      unsavedCloseTarget.tabId === id
-    ) {
-      unsavedCloseTarget = null;
-    }
-    if (closed.kind === "markdown") {
-      unwatchIfUnused(closed.path);
-    } else {
-      closed.session.dispose();
-      if (closed.session.docId) {
-        void ipc.closePdfDocument(closed.session.docId);
-      }
-    }
-    if (activeTabId === id) {
-      const next = openTabs[Math.min(idx, openTabs.length - 1)] ?? null;
-      activeTabId = next ? next.id : null;
-    }
-    if (openTabs.length === 0) {
-      errorMessage = null;
-      findBarMode = "closed";
-    }
-    persistSession();
+    documents.persistSession();
   }
 
   async function performWindowClose() {
     if (closingCleanly) return;
     closingCleanly = true;
     unsavedCloseTarget = null;
-    persistSession();
-    for (const tab of openTabs) {
-      if (tab.kind === "markdown" && tab.path) {
-        void ipc.unwatchMarkdownDocument(tab.path);
-      } else if (tab.kind === "pdf") {
-        tab.session.dispose();
-        if (tab.session.docId) {
-          void ipc.closePdfDocument(tab.session.docId);
-        }
-      }
-    }
+    documents.persistSession();
+    documents.releaseAll();
     await workInProgress({ kind: "window" });
     await ipc.writesFinished();
     try {
@@ -1142,14 +915,14 @@
 
   function executeImmediateClose(target: CloseTarget) {
     if (target.kind === "tab") {
-      closeTabImmediately(target.tabId);
+      documents.close(target.tabId);
     } else {
       void performWindowClose();
     }
   }
 
   function buildCloseCandidates(): CloseCandidateTab[] {
-    return openTabs.map((tab) => ({
+    return documents.all.map((tab) => ({
       id: tab.id,
       kind: tab.kind,
       title: tabTitle(tab),
@@ -1171,10 +944,10 @@
 
   function getDirtyTargetTabs(target: CloseTarget): OpenDocumentTab[] {
     if (target.kind === "tab") {
-      const found = openTabs.find((t) => t.id === target.tabId);
+      const found = documents.find(target.tabId);
       return found && isTabDirty(found) ? [found] : [];
     }
-    return openTabs.filter((t) => isTabDirty(t));
+    return documents.all.filter((t) => isTabDirty(t));
   }
 
   async function flushAutoSaveForTab(tabId: string): Promise<void> {
@@ -1182,7 +955,7 @@
     if (inFlight) {
       await inFlight;
     }
-    const tab = openTabs.find((t) => t.id === tabId);
+    const tab = documents.find(tabId);
     if (!tab) return;
     if (tab.kind === "markdown" && canAutoSaveMarkdown(tab) && tab.path) {
       await saveMarkdownTab(tab);
@@ -1193,7 +966,7 @@
 
   /** Waits for saves and for PDF edits that are not in their Document yet. */
   async function workInProgress(target: CloseTarget): Promise<void> {
-    const tabs = openTabs.filter((t) => target.kind === "window" || t.id === target.tabId);
+    const tabs = documents.all.filter((t) => target.kind === "window" || t.id === target.tabId);
     await Promise.all(
       tabs.map((t) => (t.kind === "pdf" ? t.session.changesApplied() : markdownSaves.get(t.id))),
     );
@@ -1261,7 +1034,7 @@
     unsavedCloseBusy = true;
     try {
       for (const tab of tabsToSave) {
-        if (!openTabs.some((t) => t.id === tab.id)) continue;
+        if (!documents.find(tab.id)) continue;
         if (tab.kind === "markdown") {
           let newPath: string | undefined;
           if (!tab.path) {
@@ -1306,7 +1079,7 @@
     unsavedCloseBusy = true;
     try {
       for (const tab of tabsToCopy) {
-        if (!openTabs.some((t) => t.id === tab.id)) continue;
+        if (!documents.find(tab.id)) continue;
         if (tab.kind === "markdown") {
           const defaultName = defaultCopyMarkdownFileName(
             tab.title,
@@ -1332,10 +1105,10 @@
             );
             if (savedCopy.status === "saved" && savedCopy.document.path) {
               const { path, content } = savedCopy.document;
-              handleExternalChange({ path, content });
-              unwatchIfUnused(path);
+              documents.takeInMarkdownChange({ path, content });
+              documents.unwatchIfUnused(path);
             }
-            await refreshRecent();
+            await recent.refresh();
           } catch (err) {
             errorMessage = formatError(err);
             unsavedCloseTarget = null;
@@ -1355,29 +1128,13 @@
             unsavedCloseTarget = null;
             return;
           }
-          await refreshRecent();
+          await recent.refresh();
         }
       }
       unsavedCloseTarget = null;
       executeImmediateClose(target);
     } finally {
       unsavedCloseBusy = false;
-    }
-  }
-
-  function handleExternalChange(change: ExternalMarkdownChange, savedTab?: MarkdownTab) {
-    for (const tab of openTabs) {
-      if (tab.kind !== "markdown" || tab.id === savedTab?.id) continue;
-      if (tab.path === null || !pathsEqual(tab.path, change.path)) continue;
-      applyDiskChange(tab, change.content);
-    }
-  }
-
-  function handleExternalPdfChange(change: ExternalPdfChange) {
-    for (const tab of openTabs) {
-      if (tab.kind === "pdf" && tab.session.docId === change.docId) {
-        tab.session.markExternalChange();
-      }
     }
   }
 
@@ -1398,7 +1155,7 @@
   }
 
   function buildRecoverySnapshot(): RecoverySnapshot {
-    const tabs: RecoveryTab[] = openTabs.map((tab) => {
+    const tabs: RecoveryTab[] = documents.all.map((tab) => {
       if (tab.kind === "markdown") {
         return {
           kind: "markdown",
@@ -1433,7 +1190,7 @@
     });
     return {
       version: 1,
-      activeTabId,
+      activeTabId: documents.activeId,
       tabs,
     };
   }
@@ -1481,7 +1238,7 @@
   async function discardRecoveredTab(tab: OpenDocumentTab) {
     if (tab.kind === "markdown") {
       if (tab.path === null) {
-        closeTabImmediately(tab.id);
+        documents.close(tab.id);
       } else {
         acceptDiskVersion(tab, tab.externalChangeContent ?? tab.diskContent);
         errorMessage = null;
@@ -1501,7 +1258,7 @@
     for (const tab of [...recoveredUnsavedTabs]) {
       await discardRecoveredTab(tab);
     }
-    if (recoveredUnsavedTabs.length === 0 && openTabs.length === 0) {
+    if (recoveredUnsavedTabs.length === 0 && documents.all.length === 0) {
       void ipc.clearRecoveryCache();
     }
   }
@@ -1523,11 +1280,11 @@
   $effect(() => {
     if (!startupReady || !autoSave || closingCleanly) return;
     void autoSaveRevision;
-    const dirtyMarkdownTabs = openTabs.filter(
+    const dirtyMarkdownTabs = documents.all.filter(
       (tab): tab is MarkdownTab =>
         tab.kind === "markdown" && canAutoSaveMarkdown(tab),
     );
-    const dirtyPdfTabs = openTabs.filter(
+    const dirtyPdfTabs = documents.all.filter(
       (tab): tab is PdfTab => tab.kind === "pdf" && canAutoSavePdf(tab),
     );
     // Read reactive versions/contents so Svelte tracks subsequent edits on already-dirty tabs.
@@ -1568,8 +1325,8 @@
   });
 
   function handleCloseDocument() {
-    if (activeTabId) {
-      handleCloseTab(activeTabId);
+    if (documents.activeId) {
+      handleCloseTab(documents.activeId);
     }
   }
 
@@ -1816,9 +1573,9 @@
     } else if (key === "t" && event.shiftKey) {
       event.preventDefault();
       void handleOpenTemplatePicker();
-    } else if (key === "w" && activeTabId) {
+    } else if (key === "w" && documents.activeId) {
       event.preventDefault();
-      handleCloseTab(activeTabId);
+      handleCloseTab(documents.activeId);
     } else if (key === "\\" && activeMarkdownTab) {
       event.preventDefault();
       handleToggleSplitPane();
@@ -1939,7 +1696,7 @@
 
     void ipc
       .onExternalMarkdownChange((change) => {
-        handleExternalChange(change);
+        documents.takeInMarkdownChange(change);
       })
       .then((unlisten) => {
         if (disposed) {
@@ -1951,7 +1708,7 @@
 
     void ipc
       .onExternalPdfChange((change) => {
-        handleExternalPdfChange(change);
+        documents.takeInPdfChange(change);
       })
       .then((unlisten) => {
         if (disposed) {
@@ -1966,7 +1723,7 @@
         await openDocumentsReady;
         if (disposed) return;
 
-        const [prefs, recent, recoverySnapshot, launchPaths] = await Promise.all([
+        const [prefs, recentDocuments, recoverySnapshot, launchPaths] = await Promise.all([
           orDefault(ipc.getPreferences(), DEFAULT_PREFERENCES),
           orDefault(ipc.listRecentDocuments(), []),
           ipc.isSecondaryWindow()
@@ -1980,7 +1737,7 @@
       applyTheme(prefs.theme);
       reopenLastSession = prefs.reopenLastSession;
       autoSave = prefs.autoSave;
-      recentDocuments = recent;
+      recent.list = recentDocuments;
 
       if (
         recoverySnapshot &&
@@ -2006,7 +1763,7 @@
                 // Source file may have been moved/deleted; preserve recovered buffer anyway.
               }
             }
-            const id = appendMarkdownTab(
+            const id = documents.addMarkdown(
               {
                 path: rTab.path,
                 title,
@@ -2019,13 +1776,13 @@
             }
           } else {
             try {
-              const loaded = await loadDocumentTab(rTab.path, () => disposed);
+              const loaded = await documents.load(rTab.path, () => disposed);
               if (!loaded) return;
               if (recoverySnapshot.activeTabId === rTab.tabId) {
                 activeRestoredId = loaded.id;
               }
               if (rTab.hasUnsavedChanges) {
-                const pdfTab = openTabs.find(
+                const pdfTab = documents.all.find(
                   (t): t is PdfTab => t.kind === "pdf" && t.id === loaded.id,
                 );
                 if (pdfTab) {
@@ -2046,9 +1803,9 @@
             }
           }
         }
-        if (openTabs.length > 0) {
-          activateTab(activeRestoredId ?? openTabs[0].id);
-          await refreshRecent();
+        if (documents.all.length > 0) {
+          documents.activate(activeRestoredId ?? documents.all[0].id);
+          await recent.refresh();
         }
       } else if (prefs.reopenLastSession && !ipc.isSecondaryWindow()) {
         const session = await orDefault(ipc.getSession(), {
@@ -2059,7 +1816,7 @@
         let activeRestoredId: string | null = null;
         for (const path of session.openPaths) {
           try {
-            const loaded = await loadDocumentTab(path, () => disposed);
+            const loaded = await documents.load(path, () => disposed);
             if (!loaded) return;
             if (
               session.activePath &&
@@ -2072,9 +1829,9 @@
             // Skip Documents that were moved or deleted since last session
           }
         }
-        if (openTabs.length > 0) {
-          activateTab(activeRestoredId ?? openTabs[0].id);
-          await refreshRecent();
+        if (documents.all.length > 0) {
+          documents.activate(activeRestoredId ?? documents.all[0].id);
+          await recent.refresh();
         }
       }
 
@@ -2178,7 +1935,7 @@
         canPrint={canPrintActive}
         canShare={canShareActive}
         tabs={titlebarTabs}
-        {activeTabId}
+        activeTabId={documents.activeId}
         {openMenu}
         onToggleMenu={handleToggleMenu}
         onNewMarkdown={() => void handleNewMarkdown()}
@@ -2492,7 +2249,7 @@
       />
     {:else}
       <StartView
-        {recentDocuments}
+        recentDocuments={recent.list}
         openingPath={openingDocument?.path ?? null}
         onNewMarkdown={() => void handleNewMarkdown()}
         onNewFromTemplate={() => void handleOpenTemplatePicker()}
