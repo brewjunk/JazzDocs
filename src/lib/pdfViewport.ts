@@ -1,4 +1,4 @@
-import type { PdfPageDimension, RenderedPdfPage } from "./ipc";
+import type { PdfNormalizedRect, PdfPageDimension, RenderedPdfPage } from "./ipc";
 
 const POINTS_TO_CSS_PX = 96 / 72;
 export const PDF_MIN_ZOOM = 25;
@@ -441,5 +441,55 @@ export class BoundedPageCache {
     this.entries.clear();
     this.latestByPage.clear();
     this.decodedBytesTotal = 0;
+  }
+}
+
+/** How much one turn of the wheel changes the zoom, at least one percent. */
+export function wheelZoomDelta(deltaY: number): number {
+  return Math.round(-deltaY * 0.12) || (deltaY < 0 ? 1 : -1);
+}
+
+/**
+ * Where to scroll so that a part of a page can be seen. The horizontal position only changes when
+ * the part is outside the visible width.
+ */
+export function computeRevealScroll(params: {
+  layout: PdfDocumentLayout;
+  pageIndex: number;
+  rect: PdfNormalizedRect | undefined;
+  viewportWidth: number;
+  scrollLeft: number;
+}): { scrollTop: number; scrollLeft: number } | null {
+  const { layout, pageIndex, rect, viewportWidth, scrollLeft } = params;
+  const page = layout.layouts[pageIndex];
+  if (!page) return null;
+  const scrollTop = Math.max(0, Math.round(page.top + (rect?.top ?? 0) * page.height - 120));
+  if (!rect || viewportWidth <= 0) return { scrollTop, scrollLeft };
+
+  const pageLeft = (computeStageWidth(layout.maxPageWidth, viewportWidth) - page.width) / 2;
+  const left = pageLeft + rect.left * page.width;
+  const right = left + rect.width * page.width;
+  const isVisible = left >= scrollLeft && right <= scrollLeft + viewportWidth;
+  return {
+    scrollTop,
+    scrollLeft: isVisible ? scrollLeft : Math.max(0, Math.round(left - viewportWidth / 3)),
+  };
+}
+
+const MAX_CACHED_CONTENT_PAGES = 32;
+
+/** Keeps the content of one page, and forgets the page stored longest ago when there are many. */
+export function setBoundedPageEntry<T>(
+  entries: Map<number, T>,
+  pageIndex: number,
+  value: T,
+  maxPages = MAX_CACHED_CONTENT_PAGES,
+): void {
+  entries.delete(pageIndex);
+  entries.set(pageIndex, value);
+  while (entries.size > maxPages) {
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) break;
+    entries.delete(oldest);
   }
 }

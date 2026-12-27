@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync, onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type {
     JazzDocsIpc,
     PdfAnnotation,
@@ -11,7 +11,6 @@
     PdfSearchMatch,
     PdfTextBlock,
     PdfTextEdit,
-    PdfTextSpan,
   } from "../lib/ipc";
   import {
     clampImageRect,
@@ -42,7 +41,6 @@
     DEFAULT_TEXT_BOX_HEIGHT_NORM,
     DEFAULT_TEXT_BOX_WIDTH_NORM,
     DEFAULT_UNDERLINE_COLOR,
-    extractSelectionFromPdfPages,
     HIGHLIGHT_BRUSH_OPACITY,
     HIGHLIGHT_BRUSH_THICKNESS_OPTIONS,
     HIGHLIGHT_PALETTE,
@@ -66,20 +64,10 @@
     renameBookmarkInTree,
     reorderBookmarkInTree,
   } from "../lib/pdfBookmarks";
+  import { PdfPageView } from "../lib/pdfPageView.svelte";
   import {
     bookmarkDestinationToScrollTop,
-    BoundedPageCache,
-    clampPdfZoom,
-    computeCursorCenteredScroll,
-    computeFitWidthZoom,
-    computeHiDpiPixelWidth,
-    computePageLayout,
-    computeStageWidth,
-    computeVisiblePageRange,
-    isSupersededError,
-    orderLayoutsFromViewportCenter,
-    releaseRenderedPage,
-    scrollTopToBookmarkLocation,
+    setBoundedPageEntry,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
   import { keepTyping } from "../lib/keepTyping";
@@ -94,10 +82,7 @@
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
   import PdfTextLayer from "./PdfTextLayer.svelte";
 
-  const ZOOM_RENDER_DEBOUNCE_MS = 90;
-  const SCROLL_RENDER_SETTLE_MS = 85;
   const SEARCH_DEBOUNCE_MS = 120;
-  const MAX_CACHED_TEXT_PAGES = 32;
 
   interface Props {
     ipc: JazzDocsIpc;
@@ -188,21 +173,13 @@
     return session.extractPages(selectedIndices);
   }
 
-  let scrollContainer = $state<HTMLDivElement | null>(null);
   let findBarRef = $state<FindReplaceBar | null>(null);
   let bookmarksDrawerRef = $state<BookmarksDrawer | null>(null);
   let passwordInputEl = $state<HTMLInputElement | null>(null);
   let passwordValue = $state("");
   let unlocking = $state(false);
 
-  let zoom = $state(100);
-  let renderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-  let scrollTop = $state(0);
-  let viewportHeight = $state(0);
-  let viewportWidth = $state(0);
-  let renderRevision = $state(0);
 
   let searchQuery = $state("");
   let caseSensitive = $state(false);
@@ -230,7 +207,6 @@
   let suppressNextPageClick = false;
   let noteTextareaEl = $state<HTMLTextAreaElement | null>(null);
   let textBoxTextareaEl = $state<HTMLTextAreaElement | null>(null);
-  let textRevision = $state(0);
 
   let textBoxDrag = $state<{
     id: string;
@@ -271,59 +247,17 @@
 
   let activeWindowDragCleanup: (() => void) | null = null;
 
-  const pageCache = new BoundedPageCache();
-  const inFlightRenders = new Set<string>();
-  const pageTextCache = new Map<number, PdfTextSpan[]>();
-  const inFlightText = new Set<string>();
   const pageTextBlockCache = new Map<number, PdfTextBlock[]>();
   const inFlightTextBlocks = new Set<string>();
-  let initialViewportDispatched = false;
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
   let lastLockedPath: string | null = null;
-
-  function setBoundedPageMap<T>(map: Map<number, T>, pageIndex: number, value: T) {
-    map.delete(pageIndex);
-    map.set(pageIndex, value);
-    while (map.size > MAX_CACHED_TEXT_PAGES) {
-      const oldest = map.keys().next().value;
-      if (oldest === undefined) break;
-      map.delete(oldest);
-    }
-  }
 
   function detachImageOnUnmount(img: HTMLImageElement) {
     return () => {
       img.removeAttribute("src");
     };
   }
-
-  const docLayout = $derived(computePageLayout(pages, zoom));
-  const currentPageNumber = $derived(
-    pages.length === 0
-      ? 0
-      : (scrollTopToBookmarkLocation(docLayout.layouts, pages, scrollTop)
-          ?.pageIndex ?? 0) + 1,
-  );
-  const stageWidth = $derived(
-    computeStageWidth(docLayout.maxPageWidth, viewportWidth),
-  );
-  const viewportOverscan = $derived(zoom >= 175 ? 1 : 2);
-
-  const visibleRange = $derived(
-    computeVisiblePageRange(
-      docLayout.layouts,
-      scrollTop,
-      viewportHeight,
-      viewportOverscan,
-    ),
-  );
-
-  const visibleLayouts = $derived<PdfPageLayout[]>(
-    visibleRange.endIndex >= visibleRange.startIndex
-      ? docLayout.layouts.slice(visibleRange.startIndex, visibleRange.endIndex + 1)
-      : [],
-  );
 
   const clampedMatchIndex = $derived(
     searchMatches.length === 0 ? 0 : activeMatchIndex % searchMatches.length,
@@ -384,12 +318,12 @@
   );
   const editTextNoBlocks = $derived.by(() => {
     void textBlockRevision;
-    if (activeTool !== "editText" || visibleLayouts.length === 0) return false;
-    const allLoaded = visibleLayouts.every((l) =>
+    if (activeTool !== "editText" || view.visibleLayouts.length === 0) return false;
+    const allLoaded = view.visibleLayouts.every((l) =>
       pageTextBlockCache.has(l.pageIndex),
     );
     if (!allLoaded) return false;
-    return visibleLayouts.every(
+    return view.visibleLayouts.every(
       (l) => (pageTextBlockCache.get(l.pageIndex)?.length ?? 0) === 0,
     );
   });
@@ -421,93 +355,38 @@
   });
 
   const renderedVisiblePages = $derived.by(() => {
-    void renderRevision;
-    void textRevision;
     void textBlockRevision;
-    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    return visibleLayouts.map((layout) => {
-      const targetPixelWidth = computeHiDpiPixelWidth(layout.width, dpr);
+    return view.visiblePages.map((page) => {
+      const { pageIndex } = page.layout;
       return {
-        layout,
-        rendered: pageCache.getBestForPage(layout.pageIndex, targetPixelWidth),
-        matches: matchesByPage.get(layout.pageIndex) ?? [],
-        textSpans: pageTextCache.get(layout.pageIndex) ?? [],
-        textBlocks: pageTextBlockCache.get(layout.pageIndex) ?? [],
-        pageAnnotations: annotationsByPage.get(layout.pageIndex) ?? [],
-        pageImages: imagesByPage.get(layout.pageIndex) ?? [],
-        pageFormFields: formFieldsByPage.get(layout.pageIndex) ?? [],
+        ...page,
+        matches: matchesByPage.get(pageIndex) ?? [],
+        textBlocks: pageTextBlockCache.get(pageIndex) ?? [],
+        pageAnnotations: annotationsByPage.get(pageIndex) ?? [],
+        pageImages: imagesByPage.get(pageIndex) ?? [],
+        pageFormFields: formFieldsByPage.get(pageIndex) ?? [],
       };
     });
   });
 
-  function applyZoom(
-    nextZoomRaw: number,
-    anchor?: { cursorX: number; cursorY: number },
-  ) {
-    const prevZoom = zoom;
-    const nextZoom = clampPdfZoom(nextZoomRaw);
-    const prevLayout = docLayout;
-    const container = scrollContainer;
-    const currentViewportWidth = container?.clientWidth ?? viewportWidth;
-    const currentScrollLeft = container?.scrollLeft ?? 0;
-    const currentScrollTop = container?.scrollTop ?? scrollTop;
-
-    const effectiveAnchor =
-      anchor ??
-      (container
-        ? {
-            cursorX: currentViewportWidth / 2,
-            cursorY: (container.clientHeight || viewportHeight) / 2,
-          }
-        : undefined);
-
-    // Flush the resized inner stage DOM synchronously before updating scroll offsets
-    // so WebView2 does not clamp scrollLeft/scrollTop against pre-zoom dimensions.
-    flushSync(() => {
-      zoom = nextZoom;
-    });
-
-    if (effectiveAnchor && container && nextZoom !== prevZoom) {
-      const nextLayout = computePageLayout(pages, nextZoom);
-      const nextScroll = computeCursorCenteredScroll({
-        prevLayout,
-        nextLayout,
-        viewportWidth: currentViewportWidth,
-        scrollLeft: currentScrollLeft,
-        scrollTop: currentScrollTop,
-        cursorX: effectiveAnchor.cursorX,
-        cursorY: effectiveAnchor.cursorY,
-      });
-      container.scrollLeft = nextScroll.scrollLeft;
-      container.scrollTop = nextScroll.scrollTop;
-      scrollTop = nextScroll.scrollTop;
-    }
-  }
-
   export function zoomIn() {
-    if (locked) return;
-    applyZoom(zoom + 15);
+    view.zoomBy(15);
   }
 
   export function zoomOut() {
-    if (locked) return;
-    applyZoom(zoom - 15);
+    view.zoomBy(-15);
   }
 
   export function resetZoom() {
-    if (locked) return;
-    const width = scrollContainer?.clientWidth ?? viewportWidth;
-    const fitZoom = computeFitWidthZoom(pages, width);
-    applyZoom(fitZoom);
+    view.fitWidth();
   }
 
   export function setZoom(percent: number) {
-    if (locked) return;
-    applyZoom(percent);
+    view.setZoom(percent);
   }
 
   $effect(() => {
-    onZoomChange?.(zoom);
+    onZoomChange?.(view.zoom);
   });
 
   export function focusFind() {
@@ -528,63 +407,14 @@
     await editedSession.changesApplied();
   }
 
-  function handleWheel(event: WheelEvent) {
-    if (locked || (!event.ctrlKey && !event.metaKey)) return;
-    event.preventDefault();
-    if (event.deltaY === 0) return;
-    let delta = Math.round(-event.deltaY * 0.12);
-    if (delta === 0) {
-      delta = event.deltaY < 0 ? 1 : -1;
-    }
-    const container = scrollContainer;
-    if (container) {
-      const rect = container.getBoundingClientRect();
-      applyZoom(zoom + delta, {
-        cursorX: event.clientX - rect.left,
-        cursorY: event.clientY - rect.top,
-      });
-    } else {
-      applyZoom(zoom + delta);
-    }
-  }
-
-  function handleScroll() {
-    if (!scrollContainer) return;
-    scrollTop = scrollContainer.scrollTop;
-    viewportHeight = scrollContainer.clientHeight;
-    viewportWidth = scrollContainer.clientWidth;
-  }
-
   function handleNavigateBookmark(bookmark: PdfBookmarkItem) {
-    if (!scrollContainer) return;
-    const targetTop = bookmarkDestinationToScrollTop(
-      docLayout.layouts,
-      pages,
-      bookmark.pageIndex,
-      bookmark.yPt,
+    view.scrollTo(
+      bookmarkDestinationToScrollTop(view.layout.layouts, pages, bookmark.pageIndex, bookmark.yPt),
     );
-    if (targetTop === null) return;
-    scrollContainer.scrollTop = targetTop;
-    scrollTop = targetTop;
-  }
-
-  function handleGoToPage(pageNumber: number) {
-    if (!scrollContainer || pages.length === 0) return;
-    const targetIndex = Math.max(0, Math.min(pages.length - 1, pageNumber - 1));
-    const layout = docLayout.layouts[targetIndex];
-    if (!layout) return;
-    const targetTop = Math.max(0, Math.round(layout.top - 16));
-    scrollContainer.scrollTop = targetTop;
-    scrollTop = targetTop;
   }
 
   function handleAddBookmark() {
-    const currentTop = scrollContainer?.scrollTop ?? scrollTop;
-    const location = scrollTopToBookmarkLocation(
-      docLayout.layouts,
-      pages,
-      currentTop,
-    );
+    const location = view.location();
     if (!location) return;
 
     const newBookmark: PdfBookmarkItem = {
@@ -627,13 +457,7 @@
 
   function resolveCurrentSelection(): PdfTextSelectionResult | null {
     if (pendingSelection) return pendingSelection;
-    const selection =
-      typeof window !== "undefined" ? window.getSelection() : null;
-    return extractSelectionFromPdfPages(
-      selection,
-      scrollContainer,
-      pageTextCache,
-    );
+    return view.selectedText();
   }
 
   function prepareForToolSwitch() {
@@ -840,14 +664,8 @@
       if (!imagePath || docId !== targetDocId) return;
       const dataUrl = await ipc.readImageAsDataUrl(imagePath);
       if (docId !== targetDocId) return;
-      const currentTop = scrollContainer?.scrollTop ?? scrollTop;
-      const viewportLoc = scrollTopToBookmarkLocation(
-        docLayout.layouts,
-        pages,
-        currentTop,
-      );
       const targetPageIndex =
-        viewportLoc?.pageIndex ?? visibleLayouts[0]?.pageIndex ?? 0;
+        view.location()?.pageIndex ?? view.visibleLayouts[0]?.pageIndex ?? 0;
       const rect = clampImageRect({
         left: 0.36,
         top: 0.38,
@@ -1082,13 +900,9 @@
     window.addEventListener("mouseup", handleUp);
   }
 
-  function pageScale(layout: PdfPageLayout): number {
-    return layout.width / (pages[layout.pageIndex]?.widthPt || 612);
-  }
-
   function textBoxFontSizePx(annot: PdfAnnotation, layout: PdfPageLayout): number {
     const pt = annot.fontSize ?? DEFAULT_TEXT_BOX_FONT_SIZE;
-    return Math.max(10, Math.round(pt * pageScale(layout)));
+    return Math.max(10, Math.round(pt * view.scale(layout)));
   }
 
   function handlePageMouseUp() {
@@ -1104,13 +918,7 @@
     ) {
       return;
     }
-    const selection =
-      typeof window !== "undefined" ? window.getSelection() : null;
-    const extracted = extractSelectionFromPdfPages(
-      selection,
-      scrollContainer,
-      pageTextCache,
-    );
+    const extracted = view.selectedText();
     if (!extracted) {
       pendingSelection = null;
       return;
@@ -1170,7 +978,7 @@
         const onWindowMouseUp = (upEvent: MouseEvent) => {
           window.removeEventListener("mouseup", onWindowMouseUp);
           const upTarget = upEvent.target as Node | null;
-          if (!upTarget || !scrollContainer?.contains(upTarget)) {
+          if (!upTarget || !view.scrollContainer?.contains(upTarget)) {
             handlePageMouseUp();
           }
         };
@@ -1546,57 +1354,25 @@
   }
 
   function handleNavigateAnnotation(annot: PdfAnnotation) {
-    if (scrollContainer) {
-      const targetTop = annotationScrollTop(docLayout.layouts, annot);
-      if (targetTop !== null) {
-        scrollContainer.scrollTop = targetTop;
-        scrollTop = targetTop;
-      }
-    }
+    view.scrollTo(annotationScrollTop(view.layout.layouts, annot));
     selectAnnotation(annot, false);
   }
 
-  function scrollToMatch(match: PdfSearchMatch | undefined) {
-    if (!match || !scrollContainer) return;
-    const pageLayout = docLayout.layouts[match.pageIndex];
-    if (!pageLayout) return;
-    const firstRect = match.rects[0];
-    const rectTopOffset = firstRect ? firstRect.top * pageLayout.height : 0;
-    const targetTop = Math.max(0, Math.round(pageLayout.top + rectTopOffset - 120));
-    scrollContainer.scrollTop = targetTop;
-    scrollTop = targetTop;
-
-    if (firstRect) {
-      const currentWidth = scrollContainer.clientWidth || viewportWidth;
-      const currentStageWidth = computeStageWidth(docLayout.maxPageWidth, currentWidth);
-      const pageLeft = (currentStageWidth - pageLayout.width) / 2;
-      const matchLeft = pageLeft + firstRect.left * pageLayout.width;
-      const matchRight = matchLeft + firstRect.width * pageLayout.width;
-      if (currentWidth > 0) {
-        if (
-          matchLeft < scrollContainer.scrollLeft ||
-          matchRight > scrollContainer.scrollLeft + currentWidth
-        ) {
-          scrollContainer.scrollLeft = Math.max(
-            0,
-            Math.round(matchLeft - currentWidth / 3),
-          );
-        }
-      }
-    }
+  function revealMatch(match: PdfSearchMatch | undefined) {
+    if (match) view.reveal(match.pageIndex, match.rects[0]);
   }
 
   function handleNextMatch() {
     if (searchMatches.length === 0) return;
     activeMatchIndex = (clampedMatchIndex + 1) % searchMatches.length;
-    scrollToMatch(searchMatches[activeMatchIndex]);
+    revealMatch(searchMatches[activeMatchIndex]);
   }
 
   function handlePreviousMatch() {
     if (searchMatches.length === 0) return;
     activeMatchIndex =
       (clampedMatchIndex - 1 + searchMatches.length) % searchMatches.length;
-    scrollToMatch(searchMatches[activeMatchIndex]);
+    revealMatch(searchMatches[activeMatchIndex]);
   }
 
   async function handleUnlockSubmit(event: SubmitEvent) {
@@ -1607,80 +1383,6 @@
       await onUnlock(passwordValue);
     } finally {
       unlocking = false;
-    }
-  }
-
-  /** Asks again for a page that was skipped, unless the user has scrolled past it by now. */
-  function retryIfSuperseded(
-    err: unknown,
-    currentDocId: string,
-    pageIndex: number,
-    request: (docId: string, layouts: PdfPageLayout[]) => void,
-  ) {
-    if (!isSupersededError(err) || docId !== currentDocId || locked || pageManagerOpen) return;
-    const layout = visibleLayouts.find((l) => l.pageIndex === pageIndex);
-    if (layout) request(currentDocId, [layout]);
-  }
-
-  function requestVisibleRenders(
-    currentDocId: string,
-    layouts: PdfPageLayout[],
-  ) {
-    pageCache.reserve(visibleLayouts.length);
-    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    for (const pageLayout of layouts) {
-      const targetPixelWidth = computeHiDpiPixelWidth(pageLayout.width, dpr);
-      if (pageCache.getExact(pageLayout.pageIndex, targetPixelWidth)) {
-        continue;
-      }
-      const flightKey = `${currentDocId}:${pageLayout.pageIndex}@${targetPixelWidth}`;
-      if (inFlightRenders.has(flightKey)) {
-        continue;
-      }
-      inFlightRenders.add(flightKey);
-      void ipc
-        .renderPdfPage(currentDocId, pageLayout.pageIndex, targetPixelWidth)
-        .then((rendered) => {
-          if (docId !== currentDocId) {
-            releaseRenderedPage(rendered);
-            return;
-          }
-          pageCache.set(pageLayout.pageIndex, targetPixelWidth, rendered);
-          renderRevision += 1;
-        })
-        .finally(() => {
-          inFlightRenders.delete(flightKey);
-        })
-        .catch((err) => {
-          // Document may have been closed while render was in flight
-          retryIfSuperseded(err, currentDocId, pageLayout.pageIndex, requestVisibleRenders);
-        });
-    }
-  }
-
-  function requestVisibleTextSpans(
-    currentDocId: string,
-    layouts: PdfPageLayout[],
-  ) {
-    for (const pageLayout of layouts) {
-      if (pageTextCache.has(pageLayout.pageIndex)) continue;
-      const flightKey = `${currentDocId}:${pageLayout.pageIndex}`;
-      if (inFlightText.has(flightKey)) continue;
-      inFlightText.add(flightKey);
-      void ipc
-        .getPdfPageText(currentDocId, pageLayout.pageIndex)
-        .then((spans) => {
-          if (docId !== currentDocId) return;
-          setBoundedPageMap(pageTextCache, pageLayout.pageIndex, spans);
-          textRevision += 1;
-        })
-        .finally(() => {
-          inFlightText.delete(flightKey);
-        })
-        .catch((err) => {
-          // Document may have been closed while text extraction was in flight
-          retryIfSuperseded(err, currentDocId, pageLayout.pageIndex, requestVisibleTextSpans);
-        });
     }
   }
 
@@ -1697,7 +1399,7 @@
         .getPdfPageTextBlocks(currentDocId, pageLayout.pageIndex)
         .then((blocks) => {
           if (docId !== currentDocId) return;
-          setBoundedPageMap(pageTextBlockCache, pageLayout.pageIndex, blocks);
+          setBoundedPageEntry(pageTextBlockCache, pageLayout.pageIndex, blocks);
           textBlockRevision += 1;
         })
         .catch(() => {
@@ -1729,7 +1431,7 @@
     keepTypingTextBox(textBoxTextareaEl);
     if (formFieldId !== null) {
       keepTypingInForm(
-        scrollContainer?.querySelector<HTMLInputElement>(`[data-field-id="${formFieldId}"]`),
+        view.scrollContainer?.querySelector<HTMLInputElement>(`[data-field-id="${formFieldId}"]`),
       );
     }
   }
@@ -1743,17 +1445,10 @@
     if (currentId !== lastDocId) {
       lastDocId = currentId;
       lastPagesVersion = pagesVersion;
-      pageCache.clear();
-      inFlightRenders.clear();
-      pageTextCache.clear();
-      inFlightText.clear();
+      view.reset();
       pageTextBlockCache.clear();
       inFlightTextBlocks.clear();
-      initialViewportDispatched = false;
-      renderRevision = 0;
-      textRevision = 0;
       textBlockRevision = 0;
-      scrollTop = 0;
       searchMatches = [];
       activeMatchIndex = 0;
       activeTool = "select";
@@ -1770,13 +1465,6 @@
       textBoxDrag = null;
       imageDrag = null;
       drawingInk = null;
-      if (scrollContainer) {
-        scrollContainer.scrollTop = 0;
-        scrollContainer.scrollLeft = 0;
-        viewportHeight = scrollContainer.clientHeight;
-        viewportWidth = scrollContainer.clientWidth;
-      }
-      zoom = computeFitWidthZoom(pages, scrollContainer?.clientWidth ?? 0);
     }
   });
 
@@ -1785,20 +1473,27 @@
     const currentVersion = pagesVersion;
     if (currentVersion !== lastPagesVersion) {
       lastPagesVersion = currentVersion;
-      pageCache.clear();
-      inFlightRenders.clear();
-      pageTextCache.clear();
-      inFlightText.clear();
+      view.invalidate();
       pageTextBlockCache.clear();
       inFlightTextBlocks.clear();
-      initialViewportDispatched = false;
-      renderRevision += 1;
-      textRevision += 1;
       textBlockRevision += 1;
       pendingSelection = null;
       editingTextBlock = null;
     }
   });
+
+  // Created after the effects above, so that its own ones find the state already reset.
+  const view = new PdfPageView(
+    {
+      get ipc() {
+        return ipc;
+      },
+      get session() {
+        return session;
+      },
+    },
+    () => (activeTool === "editText" ? requestVisibleTextBlocks : null),
+  );
 
   // Sync form text drafts whenever formFields change (including Undo/Redo and save), except where
   // the user is typing
@@ -1868,72 +1563,6 @@
     });
   });
 
-  // Observe container resize so viewport metrics stay accurate
-  $effect(() => {
-    const el = scrollContainer;
-    if (!el) return;
-    viewportHeight = el.clientHeight;
-    viewportWidth = el.clientWidth;
-
-    const observer = new ResizeObserver(() => {
-      viewportHeight = el.clientHeight;
-      viewportWidth = el.clientWidth;
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
-
-  // Lazily render visible pages at HiDPI resolution (center-first, coalescing rapid scroll/zoom bursts)
-  $effect(() => {
-    const currentId = docId;
-    const isLocked = locked;
-    const isManagingPages = pageManagerOpen;
-    const layoutsToRender = visibleLayouts;
-    const currentZoom = zoom;
-    const currentPagesVersion = pagesVersion;
-    const currentTool = activeTool;
-    void currentZoom;
-    void currentPagesVersion;
-
-    if (isLocked || isManagingPages || !currentId || layoutsToRender.length === 0) return;
-
-    const prioritizedLayouts = orderLayoutsFromViewportCenter(
-      layoutsToRender,
-      scrollTop,
-      viewportHeight,
-    );
-
-    if (renderDebounceTimer) {
-      clearTimeout(renderDebounceTimer);
-      renderDebounceTimer = null;
-    }
-
-    const dispatchViewportWork = () => {
-      requestVisibleRenders(currentId, prioritizedLayouts);
-      requestVisibleTextSpans(currentId, prioritizedLayouts);
-      if (currentTool === "editText") {
-        requestVisibleTextBlocks(currentId, prioritizedLayouts);
-      }
-    };
-
-    if (!initialViewportDispatched) {
-      initialViewportDispatched = true;
-      dispatchViewportWork();
-      return;
-    }
-
-    const hasUnrenderedPage = prioritizedLayouts.some(
-      (p) => !pageCache.hasAny(p.pageIndex),
-    );
-    const settleMs = hasUnrenderedPage
-      ? SCROLL_RENDER_SETTLE_MS
-      : ZOOM_RENDER_DEBOUNCE_MS;
-    renderDebounceTimer = setTimeout(() => {
-      renderDebounceTimer = null;
-      dispatchViewportWork();
-    }, settleMs);
-  });
-
   // Debounced cross-page PDF text search when Find bar is open and the query, case or text changes
   $effect(() => {
     const currentId = docId;
@@ -1970,7 +1599,7 @@
           lastShownSearch = search;
           activeMatchIndex = 0;
           if (results.length > 0) {
-            scrollToMatch(results[0]);
+            revealMatch(results[0]);
           }
         })
         .catch(() => {
@@ -1981,11 +1610,9 @@
   });
 
   onDestroy(() => {
-    if (renderDebounceTimer) clearTimeout(renderDebounceTimer);
     if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     activeWindowDragCleanup?.();
     activeWindowDragCleanup = null;
-    pageCache.clear();
   });
 </script>
 
@@ -1993,8 +1620,8 @@
 
 <div
   data-testid="pdf-viewer-viewport"
-  data-zoom={zoom}
-  onwheel={handleWheel}
+  data-zoom={view.zoom}
+  onwheel={view.handleWheel}
   class="relative flex flex-1 flex-col overflow-hidden bg-zinc-100 dark:bg-zinc-900"
 >
   {#if locked}
@@ -2094,9 +1721,9 @@
 
     {#if !pageManagerOpen && pages.length > 0}
       <PdfPageNavigator
-        currentPage={currentPageNumber}
+        currentPage={view.currentPageNumber}
         pageCount={pages.length}
-        onGoToPage={handleGoToPage}
+        onGoToPage={(pageNumber) => view.goToPage(pageNumber)}
       />
     {/if}
 
@@ -2163,9 +1790,9 @@
       {/if}
 
       <div
-        bind:this={scrollContainer}
+        bind:this={view.scrollContainer}
         data-testid="pdf-scroll-container"
-        onscroll={handleScroll}
+        onscroll={view.handleScroll}
         onmouseup={handlePageMouseUp}
         onclick={handleBackdropClick}
         role="presentation"
@@ -2173,7 +1800,7 @@
       >
       <div
         class="relative mx-auto"
-        style={`height: ${docLayout.totalHeight}px; width: ${stageWidth}px;`}
+        style={`height: ${view.layout.totalHeight}px; width: ${view.stageWidth}px;`}
       >
         {#each renderedVisiblePages as item (item.layout.pageIndex)}
           <div
@@ -2258,7 +1885,7 @@
                           d={buildSmoothSvgPath(stroke, item.layout.width, item.layout.height)}
                           fill="none"
                           stroke="transparent"
-                          stroke-width={Math.max(14, (annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * pageScale(item.layout) + 10)}
+                          stroke-width={Math.max(14, (annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * view.scale(item.layout) + 10)}
                           stroke-linecap="round"
                           stroke-linejoin="round"
                           pointer-events={suppressAnnotationClicks ? "none" : "stroke"}
@@ -2269,7 +1896,7 @@
                           fill="none"
                           stroke={annot.color}
                           stroke-opacity={annot.opacity ?? 1}
-                          stroke-width={(annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * pageScale(item.layout)}
+                          stroke-width={(annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * view.scale(item.layout)}
                           stroke-linecap="round"
                           stroke-linejoin="round"
                           pointer-events="none"
@@ -2298,7 +1925,7 @@
                     fill="none"
                     stroke={activeTool === "highlightBrush" ? activeBrushColor : activeInkColor}
                     stroke-opacity={activeTool === "highlightBrush" ? activeBrushOpacity : 1}
-                    stroke-width={(activeTool === "highlightBrush" ? activeBrushWidth : activeInkWidth) * pageScale(item.layout)}
+                    stroke-width={(activeTool === "highlightBrush" ? activeBrushWidth : activeInkWidth) * view.scale(item.layout)}
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     style={activeTool === "highlightBrush" ? "mix-blend-mode: multiply;" : undefined}

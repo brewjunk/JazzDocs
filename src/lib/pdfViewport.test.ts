@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   BoundedPageCache,
   computeHiDpiPixelWidth,
+  computeRevealScroll,
   estimateDecodedBitmapBytes,
   isSupersededError,
   orderLayoutsFromViewportCenter,
+  setBoundedPageEntry,
+  wheelZoomDelta,
 } from "./pdfViewport";
 
 describe("pdfViewport memory and render prioritization", () => {
@@ -98,5 +101,59 @@ describe("pdfViewport memory and render prioritization", () => {
     expect(isSupersededError(new Error("PDF error: PDF page render superseded"))).toBe(true);
     expect(isSupersededError("PDF error: PDF page text extraction superseded")).toBe(true);
     expect(isSupersededError(new Error("Failed to render page 0"))).toBe(false);
+  });
+});
+
+describe("Zooming and scrolling", () => {
+  it("zooms in when the wheel turns up, by at least one percent", () => {
+    expect(wheelZoomDelta(-100)).toBe(12);
+    expect(wheelZoomDelta(100)).toBe(-12);
+    expect(wheelZoomDelta(-1)).toBe(1);
+    expect(wheelZoomDelta(1)).toBe(-1);
+  });
+
+  const layout = {
+    totalHeight: 2000,
+    maxPageWidth: 1000,
+    layouts: [
+      { pageIndex: 0, top: 0, width: 1000, height: 1000 },
+      { pageIndex: 1, top: 1000, width: 1000, height: 1000 },
+    ],
+  };
+  const reveal = (pageIndex: number, left: number, top: number, scrollLeft: number) =>
+    computeRevealScroll({
+      layout,
+      pageIndex,
+      rect: { left, top, width: 0.1, height: 0.02 },
+      viewportWidth: 600,
+      scrollLeft,
+    });
+
+  it("scrolls down to a part of a page and not sideways when it is visible", () => {
+    expect(reveal(1, 0.1, 0.5, 30)).toEqual({ scrollTop: 1380, scrollLeft: 30 });
+  });
+
+  it("scrolls sideways when the part is outside the visible width", () => {
+    // The part starts at 800px plus the space beside the page, and is shown 200px from the edge.
+    const target = reveal(0, 0.8, 0, 0);
+    expect(target?.scrollTop).toBe(0);
+    expect(target?.scrollLeft).toBeGreaterThanOrEqual(600);
+    expect(target?.scrollLeft).toBeLessThanOrEqual(650);
+  });
+
+  it("goes nowhere for a page that does not exist", () => {
+    expect(reveal(5, 0.1, 0.5, 0)).toBeNull();
+  });
+
+  it("forgets the page content stored longest ago", () => {
+    const entries = new Map<number, string>();
+    setBoundedPageEntry(entries, 1, "a", 2);
+    setBoundedPageEntry(entries, 2, "b", 2);
+    setBoundedPageEntry(entries, 1, "a again", 2);
+    setBoundedPageEntry(entries, 3, "c", 2);
+    expect([...entries]).toEqual([
+      [1, "a again"],
+      [3, "c"],
+    ]);
   });
 });
