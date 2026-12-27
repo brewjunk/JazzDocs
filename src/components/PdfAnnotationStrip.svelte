@@ -45,7 +45,6 @@
     onSelectInkWidth: (widthPt: number) => void;
     onToggleEditText: () => void;
     onInsertImage: () => void;
-    onClose: () => void;
     /** How much of the page area the ribbon lies over. */
     height?: number;
   }
@@ -80,7 +79,6 @@
     onSelectInkWidth,
     onToggleEditText,
     onInsertImage,
-    onClose,
     height = $bindable(0),
   }: Props = $props();
 
@@ -311,7 +309,7 @@
       e.preventDefault();
     }
   }}
-  class="pointer-events-none absolute left-0 right-4 top-0 z-10 flex items-center justify-between gap-1.5 px-2.5 py-2 text-xs"
+  class="pointer-events-none absolute left-0 right-4 top-0 z-10 flex items-center px-2.5 py-2 text-xs"
 >
   <div class="flex flex-1 flex-wrap items-center justify-center gap-1.5">
     {#snippet pointerTools()}
@@ -353,19 +351,6 @@
       {@render tool("Edit Text", "Click a text block on the page to edit it in-place", activeTool === "editText", onToggleEditText, editTextIcon)}
     {/snippet}
     {@render ribbonGroup("edit", "Edit", "Content editing", editTools)}
-  </div>
-
-  <!-- Done button -->
-  <div class="pointer-events-auto flex shrink-0 items-center">
-    <button
-      type="button"
-      aria-label="Close annotation strip"
-      title="Done annotating"
-      onclick={onClose}
-      class="rounded-lg border border-zinc-200/90 bg-white px-2 py-1 text-[11px] font-medium text-zinc-600 shadow-md transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-700/80 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
-    >
-      Done
-    </button>
   </div>
 
   <!-- Options of the active tool. They lie over the page, so showing them moves nothing. -->

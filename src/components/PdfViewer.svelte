@@ -451,7 +451,6 @@
           onSelectInkWidth={(widthPt) => (ink.penWidth = widthPt)}
           onToggleEditText={() => toggleTool("editText")}
           onInsertImage={() => void images.insert()}
-          onClose={leaveEditMode}
         />
       {/if}
       <div

@@ -535,10 +535,10 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     ).toBeDisabled();
     await user.keyboard("{Escape}");
 
-    // Returning to the PDF tab restores the strip, and clicking Done returns to pure reading
+    // Returning to the PDF tab restores the strip, and turning Edit Mode off returns to pure reading
     await user.click(screen.getByRole("tab", { name: /article\.pdf/i }));
     expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Close annotation strip/i }));
+    await user.click(screen.getByRole("switch", { name: "Edit Mode" }));
     expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
 
     // The Edit Mode switch does the same, and is only there for a PDF Document
