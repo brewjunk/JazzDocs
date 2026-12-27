@@ -18,31 +18,27 @@
   import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
+  import { AppStartup } from "./lib/appStartup.svelte";
   import { DocumentClosing } from "./lib/documentClosing.svelte";
+  import { DocumentOpening } from "./lib/documentOpening.svelte";
   import { DocumentRecovery } from "./lib/documentRecovery.svelte";
   import { DocumentSaving } from "./lib/documentSaving.svelte";
-  import {
-    acceptDiskVersion,
-    keepOwnVersion,
-  } from "./lib/markdownTabState";
+  import { acceptDiskVersion, keepOwnVersion } from "./lib/markdownTabState";
   import { unsupportedCharactersMessage } from "./lib/markdownPdfReport";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
   import { floatingPop, modalBackdrop, modalPop } from "./lib/motion";
   import {
-    isPdfPath,
     isTabDirty,
     type OpenDocumentTab,
     OpenDocuments,
-    type PdfTab,
     tabPath,
     tabTitle,
   } from "./lib/openDocuments.svelte";
-  import { Preferences } from "./lib/preferences.svelte";
   import { withOrderedWrites } from "./lib/orderedWrites";
   import { pathsEqual } from "./lib/paths";
   import { PDF_MAX_ZOOM, PDF_MIN_ZOOM } from "./lib/pdfViewport";
+  import { Preferences } from "./lib/preferences.svelte";
   import type {
-    AppPreferences,
     JazzDocsIpc,
     MarkdownTemplateInfo,
     ShareBlockedReason,
@@ -69,7 +65,6 @@
   const APP_VERSION = "0.1.3";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
-  let startupReady = $state(false);
   let openMenu = $state<MenuId>(null);
   let helpModalOpen = $state(false);
   let aboutModalOpen = $state(false);
@@ -87,13 +82,6 @@
   let fullscreenTopHover = $state(false);
   let pdfFirstTimeTipOpen = $state(false);
   let pdfFirstTimeTipTimer: ReturnType<typeof setTimeout> | null = null;
-  let openingDocument = $state<{
-    title: string;
-    path: string;
-    progress: number;
-  } | null>(null);
-  let openingProgressTimer: ReturnType<typeof setInterval> | null = null;
-  let openingRequestSeq = 0;
   let pdfEditChoiceByTab = $state<Record<string, "original" | "copy">>({});
   let errorMessage = $state<string | null>(null);
   let shareBlockedPrompt = $state<{
@@ -138,7 +126,7 @@
   const recent = new RecentDocuments(ipc);
   const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
-  const isRunning = () => startupReady && !closing.isClosing;
+  const isRunning = () => startup.isReady && !closing.isClosing;
   const saving = new DocumentSaving(host, {
     documents,
     preferences,
@@ -152,6 +140,15 @@
     saving,
   });
   const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
+  const opening = new DocumentOpening(host, { documents, recent });
+  const startup: AppStartup = new AppStartup(host, {
+    documents,
+    preferences,
+    recent,
+    opening,
+    recovery,
+    closing,
+  });
   documents.onClosed((id) => {
     delete pdfEditChoiceByTab[id];
     if (documents.all.length === 0) {
@@ -399,120 +396,11 @@
     }
   }
 
-  function stopOpeningProgressTimer() {
-    if (openingProgressTimer !== null) {
-      clearInterval(openingProgressTimer);
-      openingProgressTimer = null;
-    }
-  }
-
-  function fileNameFromPath(path: string): string {
-    const normalized = path.replaceAll("\\", "/");
-    return normalized.split("/").pop() || path;
-  }
-
-  function isJsdomEnvironment(): boolean {
-    return (
-      typeof navigator !== "undefined" &&
-      navigator.userAgent.toLowerCase().includes("jsdom")
-    );
-  }
-
-  async function openDocumentByPath(path: string) {
-    const existing = documents.findByPath(path);
-    if (existing) {
-      openMenu = null;
-      errorMessage = null;
-      documents.activate(existing.id);
-      documents.persistSession();
-      return;
-    }
-
-    const requestSeq = ++openingRequestSeq;
-    const openStartedAt = Date.now();
-    stopOpeningProgressTimer();
-    openMenu = null;
-    errorMessage = null;
-    openingDocument = {
-      title: fileNameFromPath(path),
-      path,
-      progress: 14,
-    };
-
-    // Ease smoothly toward 92% while the backend opens PDFium / parses the Document.
-    openingProgressTimer = setInterval(() => {
-      if (!openingDocument || requestSeq !== openingRequestSeq) {
-        stopOpeningProgressTimer();
-        return;
-      }
-      const remaining = 92 - openingDocument.progress;
-      if (remaining > 0.5) {
-        openingDocument = {
-          ...openingDocument,
-          progress: Math.min(92, openingDocument.progress + Math.max(1.5, remaining * 0.22)),
-        };
-      }
-    }, 80);
-
-    try {
-      // Yield one frame in the real browser so the loading overlay paints immediately
-      // before IPC work saturates the UI thread.
-      if (!isJsdomEnvironment() && typeof requestAnimationFrame !== "undefined") {
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      }
-
-      const loaded = await documents.load(path);
-      if (!loaded) return;
-      documents.activate(loaded.id);
-      documents.persistSession();
-      if (loaded.opened) {
-        await recent.refresh();
-      }
-      if (requestSeq === openingRequestSeq && openingDocument) {
-        stopOpeningProgressTimer();
-        openingDocument = { ...openingDocument, progress: 100 };
-        const elapsedMs = Date.now() - openStartedAt;
-        if (!isJsdomEnvironment() && (isPdfPath(path) || elapsedMs >= 80)) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 140));
-        }
-      }
-    } catch (err) {
-      errorMessage = formatError(err);
-    } finally {
-      if (requestSeq === openingRequestSeq) {
-        stopOpeningProgressTimer();
-        openingDocument = null;
-      }
-    }
-  }
-
-  async function handleUnlockPdf(tab: PdfTab, password: string) {
-    try {
-      errorMessage = null;
-      const result = await ipc.openPdfDocument(tab.session.path, password);
-      const stillOpen = documents.find(tab.id) !== undefined;
-      if (!stillOpen) {
-        if (result.status === "opened") {
-          void ipc.closePdfDocument(result.document.docId);
-        }
-        return;
-      }
-      if (result.status === "opened") {
-        await tab.session.unlockWithDocument(result.document);
-        await recent.refresh();
-      } else {
-        tab.session.markIncorrectPassword();
-      }
-    } catch (err) {
-      errorMessage = formatError(err);
-    }
-  }
-
   async function handleOpenDocument() {
     openMenu = null;
     const selected = await ipc.pickOpenDocumentPath();
     if (selected) {
-      await openDocumentByPath(selected);
+      await opening.open(selected);
     }
   }
 
@@ -543,7 +431,7 @@
     const copyPath = await tab.session.saveCopy();
     if (!copyPath) return;
     const originalTabId = tab.id;
-    await openDocumentByPath(copyPath);
+    await opening.open(copyPath);
     const openedCopyTab = documents.all.find(
       (t) => t.kind === "pdf" && pathsEqual(t.session.path, copyPath),
     );
@@ -1070,186 +958,14 @@
     }
   }
 
-  const DEFAULT_PREFERENCES: AppPreferences = {
-    theme: "light",
-    reopenLastSession: false,
-    autoSave: false,
-  };
-
-  /** Lets each startup read fail on its own, so that one bad file never stops the others. */
-  async function orDefault<T>(read: Promise<T>, fallback: T): Promise<T> {
-    try {
-      return await read;
-    } catch {
-      return fallback;
-    }
-  }
-
   onMount(() => {
-    let unlistenDrop: (() => void) | null = null;
-    let unlistenOpenDocuments: (() => void) | null = null;
-    let unlistenExternal: (() => void) | null = null;
-    let unlistenExternalPdf: (() => void) | null = null;
-    let unlistenWindowClose: (() => void) | null = null;
-    let disposed = false;
-
-    let openQueue: Promise<void> = Promise.resolve();
-    let releaseOpenQueue!: () => void;
-    const startupGate = new Promise<void>((resolve) => {
-      releaseOpenQueue = resolve;
-    });
-    openQueue = startupGate;
-
-    function enqueueOpenDocuments(paths: string[]) {
-      openQueue = openQueue.then(async () => {
-        for (const path of paths) {
-          if (disposed) return;
-          await openDocumentByPath(path);
-        }
-      });
-    }
-
-    void ipc
-      .onWindowCloseRequested(closing.onWindowCloseRequested)
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenWindowClose = unlisten;
-        }
-      });
-
-    void ipc
-      .onFileDrop((paths) => {
-        enqueueOpenDocuments(paths);
-      })
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenDrop = unlisten;
-        }
-      });
-
-    const openDocumentsReady = ipc
-      .onOpenDocuments((paths) => {
-        enqueueOpenDocuments(paths);
-      })
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenOpenDocuments = unlisten;
-        }
-      });
-
-    void ipc
-      .onExternalMarkdownChange((change) => {
-        documents.takeInMarkdownChange(change);
-      })
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenExternal = unlisten;
-        }
-      });
-
-    void ipc
-      .onExternalPdfChange((change) => {
-        documents.takeInPdfChange(change);
-      })
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenExternalPdf = unlisten;
-        }
-      });
-
-    void (async () => {
-      try {
-        await openDocumentsReady;
-        if (disposed) return;
-
-        const [prefs, recentDocuments, recoverySnapshot, launchPaths] = await Promise.all([
-          orDefault(ipc.getPreferences(), DEFAULT_PREFERENCES),
-          orDefault(ipc.listRecentDocuments(), []),
-          ipc.isSecondaryWindow()
-            ? Promise.resolve(null)
-            : orDefault(ipc.beginRecoverySession(), null),
-          ipc.isSecondaryWindow()
-            ? Promise.resolve([])
-            : orDefault(ipc.takeLaunchPaths(), []),
-        ]);
-      if (disposed) return;
-      preferences.use(prefs);
-      recent.list = recentDocuments;
-
-      if (
-        recoverySnapshot &&
-        recoverySnapshot.tabs.length > 0 &&
-        !ipc.isSecondaryWindow()
-      ) {
-        const activeRestoredId = await recovery.restore(recoverySnapshot, () => disposed);
-        if (disposed) return;
-        if (documents.all.length > 0) {
-          documents.activate(activeRestoredId ?? documents.all[0].id);
-          await recent.refresh();
-        }
-      } else if (prefs.reopenLastSession && !ipc.isSecondaryWindow()) {
-        const session = await orDefault(ipc.getSession(), {
-          openPaths: [],
-          activePath: null,
-        });
-        if (disposed) return;
-        let activeRestoredId: string | null = null;
-        for (const path of session.openPaths) {
-          try {
-            const loaded = await documents.load(path, () => disposed);
-            if (!loaded) return;
-            if (
-              session.activePath &&
-              loaded.path &&
-              pathsEqual(loaded.path, session.activePath)
-            ) {
-              activeRestoredId = loaded.id;
-            }
-          } catch {
-            // Skip Documents that were moved or deleted since last session
-          }
-        }
-        if (documents.all.length > 0) {
-          documents.activate(activeRestoredId ?? documents.all[0].id);
-          await recent.refresh();
-        }
-      }
-
-        for (const path of launchPaths) {
-          if (disposed) return;
-          await openDocumentByPath(path);
-        }
-
-        if (!disposed) {
-          startupReady = true;
-        }
-      } finally {
-        releaseOpenQueue();
-      }
-    })();
-
+    const stop = startup.start();
     return () => {
-      disposed = true;
-      stopOpeningProgressTimer();
+      stop();
       if (pdfFirstTimeTipTimer !== null) {
         clearTimeout(pdfFirstTimeTipTimer);
         pdfFirstTimeTipTimer = null;
       }
-      unlistenDrop?.();
-      unlistenOpenDocuments?.();
-      unlistenExternal?.();
-      unlistenExternalPdf?.();
-      unlistenWindowClose?.();
     };
   });
 </script>
@@ -1622,7 +1338,7 @@
         session={activePdfTab.session}
         findBarOpen={findBarMode !== "closed"}
         {bookmarksDrawerOpen}
-        onUnlock={(password) => handleUnlockPdf(activePdfTab, password)}
+        onUnlock={(password) => opening.unlock(activePdfTab, password)}
         onCancelUnlock={() => handleCloseTab(activePdfTab.id)}
         onCloseFindBar={() => (findBarMode = "closed")}
         onCloseBookmarksDrawer={() => (bookmarksDrawerOpen = false)}
@@ -1634,22 +1350,22 @@
     {:else}
       <StartView
         recentDocuments={recent.list}
-        openingPath={openingDocument?.path ?? null}
+        openingPath={opening.current?.path ?? null}
         onNewMarkdown={() => void handleNewMarkdown()}
         onNewFromTemplate={() => void handleOpenTemplatePicker()}
         onOpenDocument={() => void handleOpenDocument()}
-        onOpenRecent={(path) => void openDocumentByPath(path)}
+        onOpenRecent={(path) => void opening.open(path)}
       />
     {/if}
 
-    {#if openingDocument}
+    {#if opening.current}
       <div
         data-testid="document-loading-screen"
         role="status"
         aria-live="polite"
-        aria-label={`Opening ${openingDocument.title}`}
+        aria-label={`Opening ${opening.current.title}`}
         class={`absolute inset-0 z-30 flex flex-col items-center justify-center bg-white/92 backdrop-blur-md transition-opacity dark:bg-zinc-950/92 ${
-          openingDocument.progress >= 100 ? "pointer-events-none" : ""
+          opening.current.progress >= 100 ? "pointer-events-none" : ""
         }`}
       >
         <div class="flex w-full max-w-sm flex-col items-center px-6 text-center">
@@ -1664,21 +1380,21 @@
             Opening Document
           </p>
           <p
-            title={openingDocument.title}
+            title={opening.current.title}
             class="mt-1 max-w-full truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100"
           >
-            {openingDocument.title}
+            {opening.current.title}
           </p>
           <div
             role="progressbar"
             aria-label="Opening Document progress"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round(openingDocument.progress)}
+            aria-valuenow={Math.round(opening.current.progress)}
             class="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/90 dark:bg-zinc-800"
           >
             <div
-              style={`width: ${Math.round(openingDocument.progress)}%;`}
+              style={`width: ${Math.round(opening.current.progress)}%;`}
               class="h-full rounded-full bg-zinc-900 transition-[width] duration-150 ease-out dark:bg-zinc-100"
             ></div>
           </div>
@@ -1686,7 +1402,7 @@
             data-testid="document-loading-percent"
             class="mt-2 text-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400"
           >
-            {Math.round(openingDocument.progress)}%
+            {Math.round(opening.current.progress)}%
           </span>
         </div>
       </div>
