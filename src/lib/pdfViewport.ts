@@ -493,3 +493,14 @@ export function setBoundedPageEntry<T>(
     entries.delete(oldest);
   }
 }
+
+/** The items of each page that has any, in their original order. */
+export function groupByPage<T extends { pageIndex: number }>(items: T[]): Map<number, T[]> {
+  const byPage = new Map<number, T[]>();
+  for (const item of items) {
+    const onPage = byPage.get(item.pageIndex);
+    if (onPage) onPage.push(item);
+    else byPage.set(item.pageIndex, [item]);
+  }
+  return byPage;
+}

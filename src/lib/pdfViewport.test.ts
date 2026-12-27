@@ -4,6 +4,7 @@ import {
   computeHiDpiPixelWidth,
   computeRevealScroll,
   estimateDecodedBitmapBytes,
+  groupByPage,
   isSupersededError,
   orderLayoutsFromViewportCenter,
   setBoundedPageEntry,
@@ -154,6 +155,20 @@ describe("Zooming and scrolling", () => {
     expect([...entries]).toEqual([
       [1, "a again"],
       [3, "c"],
+    ]);
+  });
+});
+
+describe("Items on pages", () => {
+  it("groups items by page in their original order", () => {
+    const items = [
+      { id: "a", pageIndex: 2 },
+      { id: "b", pageIndex: 0 },
+      { id: "c", pageIndex: 2 },
+    ];
+    expect([...groupByPage(items)]).toEqual([
+      [2, [items[0], items[2]]],
+      [0, [items[1]]],
     ]);
   });
 });

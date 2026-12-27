@@ -8,7 +8,6 @@
     PdfImagePlacement,
     PdfNormalizedPoint,
     PdfNormalizedRect,
-    PdfSearchMatch,
     PdfTextBlock,
     PdfTextEdit,
   } from "../lib/ipc";
@@ -65,8 +64,11 @@
     reorderBookmarkInTree,
   } from "../lib/pdfBookmarks";
   import { PdfPageView } from "../lib/pdfPageView.svelte";
+  import { PdfSearch } from "../lib/pdfSearch.svelte";
+  import type { PdfViewerHost } from "../lib/pdfViewerHost";
   import {
     bookmarkDestinationToScrollTop,
+    groupByPage,
     setBoundedPageEntry,
     type PdfPageLayout,
   } from "../lib/pdfViewport";
@@ -80,9 +82,8 @@
   } from "./PdfAnnotationStrip.svelte";
   import PdfPageManager from "./PdfPageManager.svelte";
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
+  import PdfSearchLayer from "./PdfSearchLayer.svelte";
   import PdfTextLayer from "./PdfTextLayer.svelte";
-
-  const SEARCH_DEBOUNCE_MS = 120;
 
   interface Props {
     ipc: JazzDocsIpc;
@@ -179,15 +180,6 @@
   let passwordValue = $state("");
   let unlocking = $state(false);
 
-  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-  let searchQuery = $state("");
-  let caseSensitive = $state(false);
-  let searchMatches = $state<PdfSearchMatch[]>([]);
-  let activeMatchIndex = $state(0);
-  let searchRequestSeq = 0;
-  let lastShownSearch = "";
-
   let activeTool = $state<PdfAnnotationTool>("select");
   let activeHighlightColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
   let activeBrushColor = $state<string>(DEFAULT_HIGHLIGHT_COLOR);
@@ -259,37 +251,6 @@
     };
   }
 
-  const clampedMatchIndex = $derived(
-    searchMatches.length === 0 ? 0 : activeMatchIndex % searchMatches.length,
-  );
-
-  const matchesByPage = $derived.by(() => {
-    const map = new Map<number, PdfSearchMatch[]>();
-    if (!findBarOpen) return map;
-    for (const match of searchMatches) {
-      let bucket = map.get(match.pageIndex);
-      if (!bucket) {
-        bucket = [];
-        map.set(match.pageIndex, bucket);
-      }
-      bucket.push(match);
-    }
-    return map;
-  });
-
-  const annotationsByPage = $derived.by(() => {
-    const map = new Map<number, PdfAnnotation[]>();
-    for (const annot of annotations) {
-      let bucket = map.get(annot.pageIndex);
-      if (!bucket) {
-        bucket = [];
-        map.set(annot.pageIndex, bucket);
-      }
-      bucket.push(annot);
-    }
-    return map;
-  });
-
   const selectedAnnotation = $derived(
     selectedAnnotationId
       ? (annotations.find((a) => a.id === selectedAnnotationId) ?? null)
@@ -328,31 +289,9 @@
     );
   });
 
-  const imagesByPage = $derived.by(() => {
-    const map = new Map<number, PdfImagePlacement[]>();
-    for (const img of images) {
-      let bucket = map.get(img.pageIndex);
-      if (!bucket) {
-        bucket = [];
-        map.set(img.pageIndex, bucket);
-      }
-      bucket.push(img);
-    }
-    return map;
-  });
-
-  const formFieldsByPage = $derived.by(() => {
-    const map = new Map<number, PdfFormFieldInfo[]>();
-    for (const field of formFields) {
-      let bucket = map.get(field.pageIndex);
-      if (!bucket) {
-        bucket = [];
-        map.set(field.pageIndex, bucket);
-      }
-      bucket.push(field);
-    }
-    return map;
-  });
+  const annotationsByPage = $derived(groupByPage(annotations));
+  const imagesByPage = $derived(groupByPage(images));
+  const formFieldsByPage = $derived(groupByPage(formFields));
 
   const renderedVisiblePages = $derived.by(() => {
     void textBlockRevision;
@@ -360,7 +299,6 @@
       const { pageIndex } = page.layout;
       return {
         ...page,
-        matches: matchesByPage.get(pageIndex) ?? [],
         textBlocks: pageTextBlockCache.get(pageIndex) ?? [],
         pageAnnotations: annotationsByPage.get(pageIndex) ?? [],
         pageImages: imagesByPage.get(pageIndex) ?? [],
@@ -1358,23 +1296,6 @@
     selectAnnotation(annot, false);
   }
 
-  function revealMatch(match: PdfSearchMatch | undefined) {
-    if (match) view.reveal(match.pageIndex, match.rects[0]);
-  }
-
-  function handleNextMatch() {
-    if (searchMatches.length === 0) return;
-    activeMatchIndex = (clampedMatchIndex + 1) % searchMatches.length;
-    revealMatch(searchMatches[activeMatchIndex]);
-  }
-
-  function handlePreviousMatch() {
-    if (searchMatches.length === 0) return;
-    activeMatchIndex =
-      (clampedMatchIndex - 1 + searchMatches.length) % searchMatches.length;
-    revealMatch(searchMatches[activeMatchIndex]);
-  }
-
   async function handleUnlockSubmit(event: SubmitEvent) {
     event.preventDefault();
     if (unlocking) return;
@@ -1449,8 +1370,7 @@
       pageTextBlockCache.clear();
       inFlightTextBlocks.clear();
       textBlockRevision = 0;
-      searchMatches = [];
-      activeMatchIndex = 0;
+      search.reset();
       activeTool = "select";
       pendingSelection = null;
       selectedAnnotationId = null;
@@ -1483,17 +1403,18 @@
   });
 
   // Created after the effects above, so that its own ones find the state already reset.
-  const view = new PdfPageView(
-    {
-      get ipc() {
-        return ipc;
-      },
-      get session() {
-        return session;
-      },
+  const host: PdfViewerHost = {
+    get ipc() {
+      return ipc;
     },
-    () => (activeTool === "editText" ? requestVisibleTextBlocks : null),
+    get session() {
+      return session;
+    },
+  };
+  const view = new PdfPageView(host, () =>
+    activeTool === "editText" ? requestVisibleTextBlocks : null,
   );
+  const search = new PdfSearch(host, view, () => findBarOpen);
 
   // Sync form text drafts whenever formFields change (including Undo/Redo and save), except where
   // the user is typing
@@ -1563,54 +1484,7 @@
     });
   });
 
-  // Debounced cross-page PDF text search when Find bar is open and the query, case or text changes
-  $effect(() => {
-    const currentId = docId;
-    const isOpen = findBarOpen;
-    const isLocked = locked;
-    const query = searchQuery;
-    const cs = caseSensitive;
-    void pagesVersion;
-
-    if (searchDebounceTimer) {
-      clearTimeout(searchDebounceTimer);
-      searchDebounceTimer = null;
-    }
-
-    if (!isOpen || isLocked || !currentId || !query) {
-      searchRequestSeq += 1;
-      searchMatches = [];
-      activeMatchIndex = 0;
-      lastShownSearch = "";
-      return;
-    }
-
-    const seq = ++searchRequestSeq;
-    searchDebounceTimer = setTimeout(() => {
-      searchDebounceTimer = null;
-      void ipc
-        .searchPdfDocument(currentId, query, cs)
-        .then((results) => {
-          if (seq !== searchRequestSeq || docId !== currentId) return;
-          searchMatches = results;
-          // After an edit the user stays where they are.
-          const search = JSON.stringify([currentId, query, cs]);
-          if (search === lastShownSearch) return;
-          lastShownSearch = search;
-          activeMatchIndex = 0;
-          if (results.length > 0) {
-            revealMatch(results[0]);
-          }
-        })
-        .catch(() => {
-          if (seq !== searchRequestSeq) return;
-          searchMatches = [];
-        });
-    }, SEARCH_DEBOUNCE_MS);
-  });
-
   onDestroy(() => {
-    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     activeWindowDragCleanup?.();
     activeWindowDragCleanup = null;
   });
@@ -1701,20 +1575,14 @@
       <FindReplaceBar
         bind:this={findBarRef}
         mode="find"
-        query={searchQuery}
-        {caseSensitive}
-        matchCount={searchMatches.length}
-        activeMatchIndex={clampedMatchIndex}
-        onQueryChange={(v) => {
-          searchQuery = v;
-          activeMatchIndex = 0;
-        }}
-        onToggleCaseSensitive={() => {
-          caseSensitive = !caseSensitive;
-          activeMatchIndex = 0;
-        }}
-        onPrevious={handlePreviousMatch}
-        onNext={handleNextMatch}
+        query={search.query}
+        caseSensitive={search.caseSensitive}
+        matchCount={search.matchCount}
+        activeMatchIndex={search.activeIndex}
+        onQueryChange={search.setQuery}
+        onToggleCaseSensitive={search.toggleCaseSensitive}
+        onPrevious={search.previous}
+        onNext={search.next}
         onClose={onCloseFindBar}
       />
     {/if}
@@ -2263,24 +2131,7 @@
               </div>
             {/if}
 
-            {#if item.matches.length > 0}
-              <div class="pointer-events-none absolute inset-0">
-                {#each item.matches as match (match.matchIndex)}
-                  {#each match.rects as rect, rectIdx (rectIdx)}
-                    <span
-                      data-testid="pdf-search-match"
-                      data-active={match.matchIndex === clampedMatchIndex ? "true" : "false"}
-                      style={`left: ${rect.left * 100}%; top: ${rect.top * 100}%; width: ${rect.width * 100}%; height: ${rect.height * 100}%;`}
-                      class={`absolute rounded-[2px] ${
-                        match.matchIndex === clampedMatchIndex
-                          ? "jazz-pdf-search-match-active"
-                          : "jazz-pdf-search-match"
-                      }`}
-                    ></span>
-                  {/each}
-                {/each}
-              </div>
-            {/if}
+            <PdfSearchLayer {search} pageIndex={item.layout.pageIndex} />
 
             {#if activeTool === "editText" && item.textBlocks.length > 0}
               <div
