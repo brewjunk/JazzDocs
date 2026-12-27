@@ -26,8 +26,8 @@ impl RecordingDesktopAdapter {
 }
 
 impl DesktopAdapter for RecordingDesktopAdapter {
-    fn print_document(&self, _job: &PrintJob) -> Result<(), CoreError> {
-        Ok(())
+    fn print_document(&self, _job: &PrintJob) -> Result<jazzdocs_lib::desktop::PrintOutcome, CoreError> {
+        Ok(jazzdocs_lib::desktop::PrintOutcome::Printed)
     }
 
     fn share_via_default_mail(

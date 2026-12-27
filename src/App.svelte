@@ -918,7 +918,7 @@
         activeMarkdownTab.path,
         targetPath,
       );
-      errorMessage = unsupportedCharactersMessage(report, "shown in the PDF");
+      errorMessage = unsupportedCharactersMessage(report, "shown in the PDF") ?? errorMessage;
     } catch (err) {
       errorMessage = formatError(err);
     }
@@ -934,7 +934,7 @@
           activeMarkdownTab.path,
           activeMarkdownTab.title,
         );
-        errorMessage = unsupportedCharactersMessage(report, "printed");
+        errorMessage = unsupportedCharactersMessage(report, "printed") ?? errorMessage;
       } catch (err) {
         errorMessage = formatError(err);
       }

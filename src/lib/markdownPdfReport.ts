@@ -4,7 +4,7 @@ const MAX_LISTED_CHARACTERS = 10;
 
 /** The warning about characters that were replaced, or `null` if there are none. */
 export function unsupportedCharactersMessage(
-  report: MarkdownPdfReport,
+  report: Pick<MarkdownPdfReport, "unsupportedCharacters">,
   action: "printed" | "shown in the PDF",
 ): string | null {
   const characters = report.unsupportedCharacters;

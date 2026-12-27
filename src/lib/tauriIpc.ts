@@ -12,6 +12,7 @@ import type {
   JazzDocsIpc,
   MarkdownDocument,
   MarkdownPdfReport,
+  PrintPdfResult,
   MarkdownTemplateCatalog,
   OpenPdfResponse,
   PdfDocumentInfo,
@@ -247,7 +248,7 @@ export function createTauriIpc(): JazzDocsIpc {
       return invoke<void>("close_pdf_document", { docId });
     },
     printPdfDocument(docId: string, data: PdfOverlayData) {
-      return invoke<void>("print_pdf_document", { docId, data });
+      return invoke<PrintPdfResult>("print_pdf_document", { docId, data });
     },
     exportMarkdownToPdf(
       content: string,

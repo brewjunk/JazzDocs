@@ -67,7 +67,7 @@ enum PdfRequest {
     OpenPrintJob {
         job_id: String,
         source: PrintSource,
-        reply: mpsc::SyncSender<Result<usize, CoreError>>,
+        reply: mpsc::SyncSender<Result<(usize, Vec<String>), CoreError>>,
     },
     RenderPrintPage {
         job_id: String,
@@ -542,24 +542,22 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
                             PrintSource::OpenDocument {
                                 doc_id,
                                 data,
-                                merge,
                             } => match open_docs.get(&doc_id) {
                                 Some(entry) => load_edited_pdf_to_print(
                                     &pdfium,
                                     &entry.path,
                                     entry.password.as_deref(),
                                     &data,
-                                    merge.as_ref(),
                                 ),
                                 None => Err(CoreError::Pdf(format!(
                                     "PDF Document '{doc_id}' is not open"
                                 ))),
                             },
                         };
-                        let _ = reply.send(res.map(|doc| {
-                            let page_count = doc.pages().len() as usize;
-                            print_jobs.insert(job_id, doc);
-                            page_count
+                        let _ = reply.send(res.map(|prepared| {
+                            let page_count = prepared.doc.pages().len() as usize;
+                            print_jobs.insert(job_id, prepared.doc);
+                            (page_count, prepared.unsupported_characters)
                         }));
                     }
                     PdfRequest::RenderPrintPage {
@@ -1082,7 +1080,11 @@ pub(super) fn reload_pdf_from_disk(
     })?
 }
 
-pub(super) fn open_print_job(job_id: &str, source: PrintSource) -> Result<usize, CoreError> {
+/// Returns the number of pages and the characters that cannot be printed.
+pub(super) fn open_print_job(
+    job_id: &str,
+    source: PrintSource,
+) -> Result<(usize, Vec<String>), CoreError> {
     let job_id = job_id.to_string();
     request_worker(|reply| PdfRequest::OpenPrintJob {
         job_id,

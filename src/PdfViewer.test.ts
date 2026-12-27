@@ -1651,7 +1651,7 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     expect(fake.savedPdfOverlays).toHaveLength(1);
     expect(fake.embeddedPdfDocuments).toHaveLength(0);
     expect(
-      screen.getByText(/Choose what to do in the banner before saving/i),
+      screen.getByText(/Choose what to do in the banner first/i),
     ).toBeInTheDocument();
   });
 });

@@ -4,6 +4,8 @@ use super::objects::{
     has_subtype, lopdf_object_to_f64, page_annotations, resolve_lopdf_array, resolve_lopdf_dict,
     resolve_lopdf_page_box, AnnotationObject, SourceObjects,
 };
+use super::save::EditPurpose;
+use super::text_box::{draw_text_boxes, objects_below, TextBoxToDraw};
 use super::types::*;
 use crate::core::CoreError;
 use lopdf::dictionary;
@@ -574,7 +576,7 @@ fn update_annotation_dict(
         write_note(dict, &edited.note);
     }
     if has_new_shape || has_new_style || (is_text_box && has_new_note) {
-        // Viewers draw it again from the entries above.
+        // Text boxes get a new one. Viewers draw the others again from the entries above.
         dict.remove(b"AP");
     }
     if is_text_box && has_new_style {
@@ -586,14 +588,24 @@ fn update_annotation_dict(
     dict.set("M", encode_pdf_string(&format!("D:{today}")));
 }
 
+pub(super) struct WrittenAnnotations {
+    pub(super) has_changes: bool,
+    /// The characters in text boxes that were replaced with a question mark.
+    pub(super) unsupported_characters: Vec<String>,
+}
+
 /// Updates the **Annotations** of `doc` from what is `stored` to what the user `edited`.
-/// Those the user did not touch are not written at all. Returns whether anything changed.
+/// Those the user did not touch are not written at all, except that printing needs a drawing of
+/// every text box.
 pub(super) fn write_annotations(
     doc: &mut lopdf::Document,
     stored: &[StoredAnnotation],
     edited: &[PdfAnnotation],
-) -> bool {
+    purpose: EditPurpose,
+) -> Result<WrittenAnnotations, CoreError> {
     let mut has_changes = false;
+    let mut text_boxes = Vec::new();
+    let mut old_drawings: HashSet<lopdf::ObjectId> = HashSet::new();
     let pages: Vec<lopdf::ObjectId> = doc.page_iter().collect();
     for (page_index, page_id) in pages.into_iter().enumerate() {
         let page_box = resolve_lopdf_page_box(doc, page_id);
@@ -610,8 +622,19 @@ pub(super) fn write_annotations(
             let Some(entry) = entries.get_mut(*annot_index) else {
                 continue;
             };
-            match edited.iter().find(|edited| is_same_entry(annotation, edited)) {
-                Some(edited) if same_annotation(annotation, edited) => {}
+            let edited = edited.iter().find(|edited| is_same_entry(annotation, edited));
+            let is_unchanged = edited.is_some_and(|edited| same_annotation(annotation, edited));
+            let drawing = entry
+                .as_ref()
+                .and_then(|entry| resolve_lopdf_dict(doc, entry))
+                .and_then(|dict| dict.get(b"AP").ok());
+            let needs_drawing = annotation.kind == PdfAnnotationKind::TextBox
+                && (!is_unchanged || (purpose == EditPurpose::Print && drawing.is_none()));
+            if !is_unchanged {
+                old_drawings.extend(drawing.into_iter().flat_map(|d| objects_below(doc, d)));
+            }
+            match edited {
+                Some(_) if is_unchanged => {}
                 Some(edited) => {
                     has_changes = true;
                     let object = match entry {
@@ -632,6 +655,23 @@ pub(super) fn write_annotations(
                     }
                 }
             }
+            let entry = entries.get_mut(*annot_index).and_then(Option::as_mut);
+            if let (Some(edited), Some(entry), true) = (edited, entry, needs_drawing) {
+                let id = match entry {
+                    lopdf::Object::Reference(id) => *id,
+                    direct => {
+                        has_new_entries = true;
+                        let id = doc.add_object(direct.clone());
+                        *direct = id.into();
+                        id
+                    }
+                };
+                text_boxes.push(TextBoxToDraw {
+                    id,
+                    annotation: edited,
+                    page_rotation: page_box.rotation,
+                });
+            }
         }
 
         let added = edited
@@ -640,7 +680,15 @@ pub(super) fn write_annotations(
             .filter(|edited| !stored_here().any(|s| is_same_entry(&s.annotation, edited)));
         for annot in added {
             if let Some(dict) = new_annotation_dict(annot, page_box) {
-                entries.push(Some(doc.add_object(dict).into()));
+                let id = doc.add_object(dict);
+                entries.push(Some(id.into()));
+                if annot.kind == PdfAnnotationKind::TextBox {
+                    text_boxes.push(TextBoxToDraw {
+                        id,
+                        annotation: annot,
+                        page_rotation: page_box.rotation,
+                    });
+                }
                 has_new_entries = true;
             }
         }
@@ -655,7 +703,20 @@ pub(super) fn write_annotations(
         }
         write_annotation_list(doc, page_id, entries.into_iter().flatten().collect());
     }
-    has_changes
+
+    let has_drawings = !text_boxes.is_empty();
+    let unsupported_characters = draw_text_boxes(doc, &text_boxes, purpose)?;
+    if !old_drawings.is_empty() {
+        // Old text must not stay in the file, where others could still read it.
+        let used: HashSet<lopdf::ObjectId> = doc.traverse_objects(|_| {}).into_iter().collect();
+        for id in old_drawings.difference(&used) {
+            doc.objects.remove(id);
+        }
+    }
+    Ok(WrittenAnnotations {
+        has_changes: has_changes || has_drawings,
+        unsupported_characters,
+    })
 }
 
 /// Removes the pop-up windows of deleted **Annotations**, and lets replies to them stand alone.

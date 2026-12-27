@@ -1,9 +1,10 @@
 //! Printing. A print job lives in memory only: a copy on disk could stay behind after a crash,
 //! and would be unprotected even if the **PDF Document** has a password.
 
-use super::guardrails::{validate_pdf_page_count, validate_pdf_page_dimensions};
-use super::merge::MergeBase;
-use super::save::edited_document;
+use super::guardrails::{
+    validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
+};
+use super::save::{edited_document, EditPurpose};
 use super::types::MIN_RENDER_WIDTH_PX;
 use super::worker;
 use crate::core::CoreError;
@@ -17,6 +18,13 @@ pub struct PrintJob {
     id: String,
     title: String,
     page_count: usize,
+    unsupported_characters: Vec<String>,
+}
+
+/// A **Document** that is ready to be printed.
+pub(super) struct PreparedPrint<'a> {
+    pub(super) doc: PdfDocument<'a>,
+    pub(super) unsupported_characters: Vec<String>,
 }
 
 pub struct PrintedPdfPage {
@@ -30,7 +38,6 @@ pub(super) enum PrintSource {
     OpenDocument {
         doc_id: String,
         data: PdfOverlayData,
-        merge: Option<MergeBase>,
     },
 }
 
@@ -41,11 +48,12 @@ impl PrintJob {
 
     pub(super) fn start(title: &str, source: PrintSource) -> Result<Self, CoreError> {
         let id = worker::next_doc_id();
-        let page_count = worker::open_print_job(&id, source)?;
+        let (page_count, unsupported_characters) = worker::open_print_job(&id, source)?;
         Ok(Self {
             id,
             title: title.to_string(),
             page_count,
+            unsupported_characters,
         })
     }
 
@@ -55,6 +63,11 @@ impl PrintJob {
 
     pub fn page_count(&self) -> usize {
         self.page_count
+    }
+
+    /// The characters in text boxes that are printed as a question mark.
+    pub fn unsupported_characters(&self) -> &[String] {
+        &self.unsupported_characters
     }
 
     /// Renders one page as large as fits into the given size in pixels.
@@ -82,10 +95,10 @@ pub(super) fn load_pdf_to_print<'a>(
     pdfium: &'a Pdfium,
     bytes: Vec<u8>,
     password: Option<&str>,
-) -> Result<PdfDocument<'a>, CoreError> {
+) -> Result<PreparedPrint<'a>, CoreError> {
     let doc = pdfium.load_pdf_from_byte_vec(bytes, password).map_err(open_error)?;
     validate_pdf_page_count(doc.pages().len() as usize)?;
-    Ok(doc)
+    Ok(PreparedPrint { doc, unsupported_characters: Vec::new() })
 }
 
 /// The **PDF Document** at `source_path` with the user's edits. Reads it into memory, so it can be
@@ -95,13 +108,17 @@ pub(super) fn load_edited_pdf_to_print<'a>(
     source_path: &Path,
     password: Option<&str>,
     data: &PdfOverlayData,
-    merge: Option<&MergeBase>,
-) -> Result<PdfDocument<'a>, CoreError> {
-    match edited_document(source_path, password, pdfium, data, merge)? {
+) -> Result<PreparedPrint<'a>, CoreError> {
+    validate_pdf_file_on_disk(source_path)?;
+    match edited_document(source_path, password, pdfium, data, None, EditPurpose::Print)? {
         Some(mut edited) => {
             let mut bytes = Vec::new();
-            edited.save_to(&mut bytes)?;
-            load_pdf_to_print(pdfium, bytes, None)
+            edited.doc.save_to(&mut bytes)?;
+            let prepared = load_pdf_to_print(pdfium, bytes, None)?;
+            Ok(PreparedPrint {
+                unsupported_characters: edited.unsupported_characters,
+                ..prepared
+            })
         }
         None => load_pdf_to_print(pdfium, std::fs::read(source_path)?, password),
     }

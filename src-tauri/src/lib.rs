@@ -4,7 +4,7 @@ pub mod fs_util;
 pub mod ipc_validation;
 pub mod launch;
 pub mod local_image;
-mod markdown_fonts;
+mod pdf_fonts;
 pub mod markdown_pdf;
 mod overlay;
 pub mod pdf;
@@ -13,7 +13,7 @@ pub mod templates;
 
 use core::{
     AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownPdfReport, MarkdownTemplateCatalog,
-    ExternalMarkdownChange, EmbedPdfResult, OpenPdfResponse, PdfDocumentInfo, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
+    ExternalMarkdownChange, EmbedPdfResult, OpenPdfResponse, PrintPdfResult, PdfDocumentInfo, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
     PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument,
     RecoverySnapshot, SaveMarkdownResult, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
@@ -448,7 +448,7 @@ async fn print_pdf_document(
     core: State<'_, Arc<AppCore>>,
     doc_id: String,
     data: PdfOverlayData,
-) -> Result<(), String> {
+) -> Result<PrintPdfResult, String> {
     run_blocking_core(core, "PDF print", move |core| {
         core.print_pdf_document(&doc_id, data).map_err(|e| e.to_string())
     })

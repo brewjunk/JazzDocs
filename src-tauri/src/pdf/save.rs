@@ -21,6 +21,16 @@ const ENCRYPTED_MESSAGE: &str = "Saving edits into encrypted PDF Documents is no
 
 const NOT_MERGEABLE_MESSAGE: &str = "The PDF Document changed outside JazzDocs, and some of your page or text changes no longer fit it. Keep your edits in a PDF Overlay first, then try again.";
 
+const UNREADABLE_FORM_MESSAGE: &str = "JazzDocs can't print your form changes, because it can't read how this PDF Document is protected. Undo them to print the rest.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditPurpose {
+    /// The result is a file for this and other programs.
+    Save,
+    /// The result stays in memory and only has to look right.
+    Print,
+}
+
 /// What JazzDocs can edit in a **PDF Document**, as it is on disk.
 struct StoredContent {
     annotations: Vec<StoredAnnotation>,
@@ -93,15 +103,21 @@ pub(super) fn write_embedded_document_to_temp_file(
     if password.is_some() {
         return Err(CoreError::Pdf(ENCRYPTED_MESSAGE.to_string()));
     }
-    match edited_document(source_path, None, pdfium, data, merge)? {
+    match edited_document(source_path, None, pdfium, data, merge, EditPurpose::Save)? {
         Some(mut edited) => {
-            edited.save(tmp_path)?;
+            edited.doc.save(tmp_path)?;
         }
         None => {
             std::fs::copy(source_path, tmp_path)?;
         }
     }
     Ok(())
+}
+
+pub(super) struct EditedDocument {
+    pub(super) doc: lopdf::Document,
+    /// The characters in text boxes that were replaced with a question mark.
+    pub(super) unsupported_characters: Vec<String>,
 }
 
 /// The **PDF Document** at `source_path` with the user's edits, or `None` if they change nothing.
@@ -112,7 +128,8 @@ pub(super) fn edited_document(
     pdfium: &Pdfium,
     data: &PdfOverlayData,
     merge: Option<&MergeBase>,
-) -> Result<Option<lopdf::Document>, CoreError> {
+    purpose: EditPurpose,
+) -> Result<Option<EditedDocument>, CoreError> {
     let base_doc = pdfium.load_pdf_from_file(source_path, password).map_err(|e| {
         CoreError::Pdf(format!(
             "Failed to load PDF Document '{}' with your edits: {e}",
@@ -132,7 +149,16 @@ pub(super) fn edited_document(
         None => None,
     };
     let data = merged.as_ref().unwrap_or(data);
-    let mut doc = load_objects(source_path, password, &base_doc)?;
+    let mut has_form = true;
+    let mut doc = match load_objects(source_path, password, &base_doc)? {
+        Some(doc) => doc,
+        None if purpose == EditPurpose::Print => {
+            // PDFium can read the document. Copies of its pages have no protection, and no form.
+            has_form = false;
+            reload_objects(&copy_all_pages(pdfium, &base_doc)?)?
+        }
+        None => return Err(CoreError::Pdf(ENCRYPTED_MESSAGE.to_string())),
+    };
     let mut has_changes = false;
 
     let page_plan = data
@@ -148,7 +174,7 @@ pub(super) fn edited_document(
     if !data.text_edits.is_empty() || !data.images.is_empty() {
         // What PDFium saves of a protected document is protected again, so that has to start from
         // the decrypted objects.
-        let mut working = if page_plan.is_some() || password.is_some() {
+        let mut working = if page_plan.is_some() || password.is_some() || !has_form {
             let mut bytes = Vec::new();
             doc.save_to(&mut bytes)?;
             pdfium.load_pdf_from_byte_vec(bytes, None).map_err(save_error)?
@@ -172,11 +198,19 @@ pub(super) fn edited_document(
     }
 
     // Annotations go last: adding and deleting them moves the form fields in a page's list.
-    has_changes |= write_form_fields(&mut doc, &stored.form_fields, &data.form_fields);
+    let has_form_edits = write_form_fields(&mut doc, &stored.form_fields, &data.form_fields);
+    if has_form_edits && !has_form {
+        return Err(CoreError::Pdf(UNREADABLE_FORM_MESSAGE.to_string()));
+    }
+    has_changes |= has_form_edits;
     has_changes |= write_bookmarks(&mut doc, &stored.bookmarks, &data.bookmarks)?;
-    has_changes |= write_annotations(&mut doc, &stored.annotations, &data.annotations);
+    let written = write_annotations(&mut doc, &stored.annotations, &data.annotations, purpose)?;
+    has_changes |= written.has_changes;
 
-    Ok(has_changes.then_some(doc))
+    Ok(has_changes.then_some(EditedDocument {
+        doc,
+        unsupported_characters: written.unsupported_characters,
+    }))
 }
 
 fn save_error(err: impl std::fmt::Display) -> CoreError {
@@ -184,12 +218,12 @@ fn save_error(err: impl std::fmt::Display) -> CoreError {
 }
 
 /// Loads the objects behind `base_doc` for editing. PDFium repairs damage that lopdf does not,
-/// so what PDFium writes is the fallback.
+/// so what PDFium writes is the fallback. Returns `None` if the protection cannot be removed.
 fn load_objects(
     path: &Path,
     password: Option<&str>,
     base_doc: &PdfDocument<'_>,
-) -> Result<lopdf::Document, CoreError> {
+) -> Result<Option<lopdf::Document>, CoreError> {
     let page_count = base_doc.pages().len() as usize;
     let options = lopdf::LoadOptions {
         password: password.map(str::to_string),
@@ -197,12 +231,30 @@ fn load_objects(
     };
     let doc = match lopdf::Document::load_with_options(path, options) {
         Ok(doc) if doc.is_encrypted() || doc.page_iter().count() == page_count => doc,
+        _ if is_protected(base_doc) => return Ok(None),
         _ => reload_objects(base_doc)?,
     };
-    if doc.is_encrypted() {
-        return Err(CoreError::Pdf(ENCRYPTED_MESSAGE.to_string()));
-    }
-    Ok(doc)
+    Ok((!doc.is_encrypted()).then_some(doc))
+}
+
+fn is_protected(doc: &PdfDocument<'_>) -> bool {
+    !matches!(
+        doc.permissions().security_handler_revision(),
+        Ok(PdfSecurityHandlerRevision::Unprotected)
+    )
+}
+
+fn copy_all_pages<'a>(
+    pdfium: &'a Pdfium,
+    doc: &PdfDocument<'a>,
+) -> Result<PdfDocument<'a>, CoreError> {
+    let specs: Vec<PdfPageSpec> = (0..doc.pages().len() as usize)
+        .map(|page_index| PdfPageSpec {
+            source: PdfPageSource::Original { page_index },
+            rotation_delta: 0,
+        })
+        .collect();
+    build_pdf_from_page_specs(pdfium, doc, &specs)
 }
 
 fn reload_objects(doc: &PdfDocument<'_>) -> Result<lopdf::Document, CoreError> {

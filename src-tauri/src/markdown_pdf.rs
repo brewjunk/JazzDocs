@@ -1,5 +1,5 @@
 use crate::core::CoreError;
-use crate::markdown_fonts::{FontKey, TextFonts, STANDARD_FONTS};
+use crate::pdf_fonts::{may_break_between, FontKey, TextFonts};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -787,15 +787,12 @@ impl PdfLayout {
         // Object layout:
         // 1: Catalog
         // 2: Pages
-        // 3..=8: 6 Standard Type1 Fonts (/F1..=/F6) with /WinAnsiEncoding
-        // Then: the Windows fonts that the text needs
+        // 3: Font dictionary, followed by the fonts in it
         // Next images.len(): Image XObjects
         // Next 2 * pages.len(): Page + Content Stream pairs
         let font_base = 3usize;
-        let embedded_base = font_base + STANDARD_FONTS.len();
-        let embedded_fonts = self.fonts.embedded_fonts(embedded_base).map_err(CoreError::Pdf)?;
-        let embedded_count: usize = embedded_fonts.iter().map(|font| font.objects.len()).sum();
-        let image_base = embedded_base + embedded_count;
+        let font_objects = self.fonts.font_objects(font_base as u32).map_err(CoreError::Pdf)?;
+        let image_base = font_base + font_objects.len();
         let page_base = image_base + self.images.len();
         let total_objects = page_base + 2 * self.pages.len() - 1;
 
@@ -823,31 +820,13 @@ impl PdfLayout {
             .as_bytes(),
         );
 
-        // 3..=8: Fonts
-        for (i, base_font) in STANDARD_FONTS.iter().enumerate() {
-            let obj_num = font_base + i;
+        // Fonts
+        for object in &font_objects {
+            let obj_num = offsets.len();
             offsets.push(pdf.len());
-            pdf.extend_from_slice(
-                format!(
-                    "{obj_num} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /Encoding /WinAnsiEncoding >>\nendobj\n"
-                )
-                .as_bytes(),
-            );
-        }
-
-        let mut font_entries = String::new();
-        for i in 0..STANDARD_FONTS.len() {
-            let _ = write!(&mut font_entries, "/F{} {} 0 R ", i + 1, font_base + i);
-        }
-        for font in &embedded_fonts {
-            let _ = write!(&mut font_entries, "{} {} 0 R ", font.resource_name, offsets.len());
-            for object in &font.objects {
-                let obj_num = offsets.len();
-                offsets.push(pdf.len());
-                pdf.extend_from_slice(format!("{obj_num} 0 obj\n").as_bytes());
-                pdf.extend_from_slice(object);
-                pdf.extend_from_slice(b"\nendobj\n");
-            }
+            pdf.extend_from_slice(format!("{obj_num} 0 obj\n").as_bytes());
+            lopdf::Writer::write_object(&mut pdf, object)?;
+            pdf.extend_from_slice(b"\nendobj\n");
         }
 
         // Image XObjects
@@ -892,7 +871,7 @@ impl PdfLayout {
             offsets.push(pdf.len());
             pdf.extend_from_slice(
                 format!(
-                    "{page_obj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_WIDTH_PT:.2} {PAGE_HEIGHT_PT:.2}] /Resources << /Font << {font_entries}>>{xobj_entry} >> /Contents {content_obj} 0 R >>\nendobj\n"
+                    "{page_obj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_WIDTH_PT:.2} {PAGE_HEIGHT_PT:.2}] /Resources << /Font {font_base} 0 R{xobj_entry} >> /Contents {content_obj} 0 R >>\nendobj\n"
                 )
                 .as_bytes(),
             );
@@ -1085,13 +1064,6 @@ fn push_wrapped_line(lines: &mut Vec<Vec<StyledSpan>>, mut current_line: Vec<Sty
     }
 }
 
-/// Whether a line may start with `ch` although no space comes before it, as in Chinese text.
-fn may_start_line(ch: char) -> bool {
-    let is_cjk = matches!(ch, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}' | '\u{20000}'..='\u{3FFFF}');
-    // Closing punctuation stays with the text before it.
-    is_cjk && !"、。〉》」』】〕〗！），．：；？］｝～ー々".contains(ch)
-}
-
 fn wrap_styled_spans(
     fonts: &TextFonts,
     spans: &[StyledSpan],
@@ -1106,10 +1078,11 @@ fn wrap_styled_spans(
         for ch in span.text.chars() {
             let is_ws = ch.is_whitespace();
             let may_break = previous.is_some_and(|previous| {
-                previous.is_whitespace() != is_ws
-                    || (!span.code
-                        && (may_start_line(ch)
-                            || (may_start_line(previous) && ch.is_alphanumeric())))
+                if span.code {
+                    previous.is_whitespace() != is_ws
+                } else {
+                    may_break_between(previous, ch)
+                }
             });
             if may_break {
                 tokens.push(StyledSpan {

@@ -8,6 +8,7 @@ import type {
   JazzDocsIpc,
   MarkdownDocument,
   MarkdownPdfReport,
+  PrintPdfResult,
   MarkdownTemplateCatalog,
   MarkdownTemplateInfo,
   OpenPdfResponse,
@@ -104,8 +105,10 @@ export interface FakeIpcOptions {
   nextOpenImagePath?: string | null;
   nextSavePath?: string | null;
   nextSavePdfPath?: string | null;
-  /** What exporting and printing a Markdown Document reports. */
+  /** What exporting and printing a Document reports. */
   unsupportedCharacters?: string[];
+  /** Another program has just changed the PDF Document that is printed. */
+  printPdfConflict?: boolean;
   isSecondaryWindow?: boolean;
   markdownTemplates?: MarkdownTemplateInfo[];
   customTemplatesDir?: string;
@@ -1170,11 +1173,16 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       openPdfMap.delete(docId);
       closedPdfDocIds.push(docId);
     },
-    async printPdfDocument(docId: string, data: PdfOverlayData): Promise<void> {
+    async printPdfDocument(docId: string, data: PdfOverlayData): Promise<PrintPdfResult> {
       if (!openPdfMap.has(docId)) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
+      if (options.printPdfConflict) return { status: "conflict" };
       printedPdfDocuments.push({ docId, data });
+      return {
+        status: "printed",
+        unsupportedCharacters: options.unsupportedCharacters ?? [],
+      };
     },
     async exportMarkdownToPdf(
       content: string,

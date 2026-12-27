@@ -43,12 +43,13 @@ import {
   type PdfEditSnapshot,
 } from "./pdfPages";
 import { storedIdsMoved } from "./pdfStoredIds";
+import { unsupportedCharactersMessage } from "./markdownPdfReport";
 
 export const PDF_EDITS_NOT_KEPT_MESSAGE =
   "Some page or text changes no longer fit the new version of the PDF Document and were not kept.";
 
 export const PDF_CHANGED_ON_DISK_MESSAGE =
-  "The PDF Document changed outside JazzDocs. Choose what to do in the banner before saving.";
+  "The PDF Document changed outside JazzDocs. Choose what to do in the banner first.";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -748,13 +749,25 @@ export class PdfDocumentSession {
   /** Prints what the user sees, with edits that are not saved yet. */
   async print(): Promise<void> {
     if (this.locked || !this.docId) return;
+    if (this.changedOnDisk) {
+      this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
+      return;
+    }
     const docId = this.docId;
     // Edits that are being saved right now would otherwise be printed twice.
     await this.changesApplied();
     if (this.disposed) return;
     try {
       this.clearError();
-      await this.ipc.printPdfDocument(docId, this.buildOverlayData());
+      const result = await this.ipc.printPdfDocument(docId, this.buildOverlayData());
+      if (this.disposed) return;
+      if (result.status === "conflict") {
+        this.markExternalChange();
+        this.onError?.(PDF_CHANGED_ON_DISK_MESSAGE);
+      } else if (result.status === "printed") {
+        const warning = unsupportedCharactersMessage(result, "printed");
+        if (warning) this.onError?.(warning);
+      }
     } catch (err) {
       this.reportError(err);
     }

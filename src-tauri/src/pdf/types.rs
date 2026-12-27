@@ -224,6 +224,18 @@ pub enum EmbedPdfResult {
     Conflict,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PrintPdfResult {
+    Printed {
+        /// The characters in text boxes that were replaced with a question mark.
+        unsupported_characters: Vec<String>,
+    },
+    Cancelled,
+    /// The **PDF Document** on disk is not the one the user sees. Nothing was printed.
+    Conflict,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedPdfPage {
     pub page_index: usize,

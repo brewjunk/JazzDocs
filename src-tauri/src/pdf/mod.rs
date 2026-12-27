@@ -11,6 +11,7 @@ mod page_tree;
 mod pages;
 mod print;
 mod save;
+mod text_box;
 mod types;
 mod worker;
 
@@ -344,22 +345,25 @@ impl PdfStore {
     }
 
     /// Prepares the **PDF Document** with the user's edits for printing. Nothing is written.
+    /// Returns `None` if the document on disk is not the one that the user sees.
     pub fn start_print_job(
         &self,
         doc_id: &str,
         mut data: PdfOverlayData,
-    ) -> Result<PrintJob, CoreError> {
+    ) -> Result<Option<PrintJob>, CoreError> {
         let path = self.open_pdf_path(doc_id)?;
         validate_overlay_data(&mut data)?;
-        let merge = self.merge_base_if_changed(doc_id)?;
+        if self.is_changed_on_disk(doc_id)? {
+            return Ok(None);
+        }
         PrintJob::start(
             &document_title(&path),
             PrintSource::OpenDocument {
                 doc_id: doc_id.to_string(),
                 data,
-                merge,
             },
         )
+        .map(Some)
     }
 
     /// Loads the **PDF Document** on disk without the user's edits. The **PDF Overlay** is only

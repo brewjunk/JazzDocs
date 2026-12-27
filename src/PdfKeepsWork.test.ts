@@ -24,7 +24,7 @@ function cityField() {
   };
 }
 
-async function openReport() {
+async function openReport(options: Parameters<typeof createFakeIpc>[0] = {}) {
   const user = userEvent.setup();
   const fake = createFakeIpc({
     files: { [NOTES]: "# Notes" },
@@ -36,6 +36,7 @@ async function openReport() {
       [OTHER]: { pages: [{ text: "Another document" }], formFields: [cityField()] },
     },
     nextOpenPath: REPORT,
+    ...options,
   });
   // The app copies the commands when it starts, so this has to be in place before that.
   const backend = { beforeTextEdits: async () => {} };
@@ -162,6 +163,19 @@ describe("PDF Document Viewer — printing", () => {
 
     release();
     await waitFor(() => expect(fake.printedPdfDocuments).toHaveLength(1));
+  });
+
+  it("names the characters of text boxes that could not be printed", async () => {
+    const { user } = await openReport({ unsupportedCharacters: ["ש"] });
+    await user.keyboard("{Control>}p{/Control}");
+    expect(await screen.findByText(/Some characters can't be printed.*ש/)).toBeInTheDocument();
+  });
+
+  it("asks what to do when another program has just changed the PDF Document", async () => {
+    const { user, fake } = await openReport({ printPdfConflict: true });
+    await user.keyboard("{Control>}p{/Control}");
+    expect(await screen.findByText(/Choose what to do in the banner first/)).toBeInTheDocument();
+    expect(fake.printedPdfDocuments).toHaveLength(0);
   });
 });
 

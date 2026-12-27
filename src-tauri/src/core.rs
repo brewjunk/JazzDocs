@@ -1,4 +1,4 @@
-use crate::desktop::{DesktopAdapter, WindowsDesktopAdapter};
+use crate::desktop::{DesktopAdapter, PrintOutcome, WindowsDesktopAdapter};
 use crate::fs_util;
 use crate::ipc_validation::{
     self, DOCUMENT_EXTENSIONS, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS,
@@ -23,7 +23,7 @@ pub use crate::templates::{
     MarkdownTemplateCatalog, MarkdownTemplateInfo, MarkdownTemplateSource,
 };
 pub use crate::pdf::{
-    EmbedPdfResult, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
+    EmbedPdfResult, OpenPdfResponse, PrintPdfResult, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
     PdfFormFieldInfo, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
     PdfPageDimension, PdfPageSource, PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit,
     PdfTextSpan, RenderedPdfPage,
@@ -507,9 +507,16 @@ impl AppCore {
     }
 
     /// Prints the **PDF Document** with the edits in `data`, saved or not.
-    pub fn print_pdf_document(&self, doc_id: &str, data: PdfOverlayData) -> Result<(), CoreError> {
-        let job = self.pdf_store.start_print_job(doc_id, data)?;
-        self.desktop_adapter.print_document(&job)
+    pub fn print_pdf_document(&self, doc_id: &str, data: PdfOverlayData) -> Result<PrintPdfResult, CoreError> {
+        let Some(job) = self.pdf_store.start_print_job(doc_id, data)? else {
+            return Ok(PrintPdfResult::Conflict);
+        };
+        Ok(match self.desktop_adapter.print_document(&job)? {
+            PrintOutcome::Printed => PrintPdfResult::Printed {
+                unsupported_characters: job.unsupported_characters().to_vec(),
+            },
+            PrintOutcome::Cancelled => PrintPdfResult::Cancelled,
+        })
     }
 
     pub fn share_document(
@@ -621,9 +628,12 @@ impl AppCore {
         let validated_source = validate_optional_markdown_source(source_path)?;
         let pdf = markdown_pdf::render_markdown_to_pdf_bytes(content, validated_source.as_deref())?;
         let job = PrintJob::from_pdf_bytes(title, pdf.bytes)?;
-        self.desktop_adapter.print_document(&job)?;
+        let outcome = self.desktop_adapter.print_document(&job)?;
         Ok(MarkdownPdfReport {
-            unsupported_characters: pdf.unsupported_characters,
+            unsupported_characters: match outcome {
+                PrintOutcome::Printed => pdf.unsupported_characters,
+                PrintOutcome::Cancelled => Vec::new(),
+            },
         })
     }
 

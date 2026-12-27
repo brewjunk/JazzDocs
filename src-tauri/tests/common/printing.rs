@@ -3,7 +3,7 @@
 
 use image::RgbaImage;
 use jazzdocs_lib::core::CoreError;
-use jazzdocs_lib::desktop::DesktopAdapter;
+use jazzdocs_lib::desktop::{DesktopAdapter, PrintOutcome};
 use jazzdocs_lib::pdf::PrintJob;
 use std::path::Path;
 use std::sync::Mutex;
@@ -36,7 +36,7 @@ pub fn print_page(job: &PrintJob, page_index: usize) -> RgbaImage {
 }
 
 impl DesktopAdapter for RecordingPrinter {
-    fn print_document(&self, job: &PrintJob) -> Result<(), CoreError> {
+    fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError> {
         if let Some(action) = self.while_printing.lock().unwrap().take() {
             action();
         }
@@ -44,7 +44,7 @@ impl DesktopAdapter for RecordingPrinter {
             title: job.title().to_string(),
             pages: (0..job.page_count()).map(|index| print_page(job, index)).collect(),
         });
-        Ok(())
+        Ok(PrintOutcome::Printed)
     }
 
     fn share_via_default_mail(&self, _: &Path, _: &str) -> Result<Option<String>, CoreError> {

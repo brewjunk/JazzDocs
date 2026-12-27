@@ -2,8 +2,15 @@ use crate::core::CoreError;
 use crate::pdf::PrintJob;
 use std::path::Path;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintOutcome {
+    Printed,
+    /// The user closed the print dialog.
+    Cancelled,
+}
+
 pub trait DesktopAdapter: Send + Sync {
-    fn print_document(&self, job: &PrintJob) -> Result<(), CoreError>;
+    fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError>;
     fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError>;
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
@@ -17,6 +24,7 @@ pub struct WindowsDesktopAdapter;
 
 #[cfg(windows)]
 mod win {
+    use super::PrintOutcome;
     use crate::core::CoreError;
     use crate::pdf::{PrintJob, PrintedPdfPage};
     use std::ffi::{c_void, OsStr, OsString};
@@ -306,7 +314,7 @@ mod win {
         Ok(())
     }
 
-    pub fn print_document(job: &PrintJob) -> Result<(), CoreError> {
+    pub fn print_document(job: &PrintJob) -> Result<PrintOutcome, CoreError> {
         let page_count = job.page_count();
         let max_page_u16 = page_count.min(u16::MAX as usize) as u16;
 
@@ -340,8 +348,7 @@ mod win {
         if dlg_ok == 0 {
             let err_code = unsafe { CommDlgExtendedError() };
             if err_code == 0 {
-                // User cancelled the print dialog.
-                return Ok(());
+                return Ok(PrintOutcome::Cancelled);
             }
             return Err(CoreError::Desktop(format!(
                 "Could not open Windows Print dialog (code 0x{err_code:04X}). Ensure a printer is configured."
@@ -408,7 +415,7 @@ mod win {
                 "Windows printer failed while finalizing the print job.".to_string(),
             ));
         }
-        Ok(())
+        Ok(PrintOutcome::Printed)
     }
 
     fn print_page(
@@ -745,12 +752,12 @@ mod win {
 
 impl DesktopAdapter for WindowsDesktopAdapter {
     #[cfg(windows)]
-    fn print_document(&self, job: &PrintJob) -> Result<(), CoreError> {
+    fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError> {
         win::print_document(job)
     }
 
     #[cfg(not(windows))]
-    fn print_document(&self, job: &PrintJob) -> Result<(), CoreError> {
+    fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError> {
         Err(CoreError::Desktop(format!(
             "Printing '{}' is only supported on Windows",
             job.title()

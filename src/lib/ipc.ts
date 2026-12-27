@@ -302,6 +302,12 @@ export interface PdfSearchMatch {
   rects: PdfNormalizedRect[];
 }
 
+/** `conflict` means that the PDF Document on disk is not the one on screen. Nothing was printed. */
+export type PrintPdfResult =
+  | { status: "printed"; unsupportedCharacters: string[] }
+  | { status: "cancelled" }
+  | { status: "conflict" };
+
 export interface MarkdownPdfReport {
   /** The characters that could not be shown and were replaced with a question mark. */
   unsupportedCharacters: string[];
@@ -403,7 +409,7 @@ export interface JazzDocsIpc {
   readImageAsDataUrl(path: string): Promise<string>;
   closePdfDocument(docId: string): Promise<void>;
   /** Prints the edits in `data`, saved or not. The PDF Document itself does not change. */
-  printPdfDocument(docId: string, data: PdfOverlayData): Promise<void>;
+  printPdfDocument(docId: string, data: PdfOverlayData): Promise<PrintPdfResult>;
   exportMarkdownToPdf(
     content: string,
     sourcePath: string | null,

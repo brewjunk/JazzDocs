@@ -7,8 +7,8 @@ mod printing;
 use common::pdf_fixtures::{write_test_pdf, write_test_pdf_with_acroform, PageSpec};
 use image::RgbaImage;
 use jazzdocs_lib::core::{
-    AppCore, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfDocumentInfo, PdfImagePlacement,
-    PdfNormalizedRect, PdfOverlayData, PdfPageSource, PdfPageSpec, PdfTextEdit,
+    AppCore, EmbedPdfResult, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfDocumentInfo, PdfImagePlacement,
+    PdfNormalizedRect, PdfOverlayData, PdfPageSource, PdfPageSpec, PdfTextEdit, PrintPdfResult,
 };
 use printing::{Printout, RecordingPrinter};
 use std::fs;
@@ -50,10 +50,14 @@ impl Fixture {
     }
 
     fn print(&self, doc: &PdfDocumentInfo, data: PdfOverlayData) -> Printout {
-        self.core.print_pdf_document(&doc.doc_id, data).expect("print");
+        self.print_result(doc, data);
         let mut printouts = self.printer.take();
         assert_eq!(printouts.len(), 1);
         printouts.remove(0)
+    }
+
+    fn print_result(&self, doc: &PdfDocumentInfo, data: PdfOverlayData) -> PrintPdfResult {
+        self.core.print_pdf_document(&doc.doc_id, data).expect("print")
     }
 
     /// Everything below the fixture's folder, to notice copies that printing leaves behind.
@@ -272,4 +276,192 @@ fn a_closed_pdf_document_cannot_be_printed() {
     fx.core.pdf().close_pdf_document(&doc.doc_id);
     assert!(fx.core.print_pdf_document(&doc.doc_id, unedited(&doc)).is_err());
     assert!(fx.printer.take().is_empty());
+}
+
+fn text_box(note: &str, rect: PdfNormalizedRect) -> PdfAnnotation {
+    PdfAnnotation {
+        id: "text-box".to_string(),
+        kind: PdfAnnotationKind::TextBox,
+        color: "#000000".to_string(),
+        note: note.to_string(),
+        font_size: Some(14.0),
+        ..highlight(0, rect)
+    }
+}
+
+fn with_annotations(annotations: Vec<PdfAnnotation>) -> PdfOverlayData {
+    PdfOverlayData { annotations, ..Default::default() }
+}
+
+/// The dark pixels of the text in a text box, without its frame.
+fn text_ink(page: &RgbaImage, rect: &PdfNormalizedRect) -> usize {
+    let inner = area(rect.left + 0.01, rect.top + 0.01, rect.width - 0.02, rect.height - 0.02);
+    count(page, &inner, is_dark)
+}
+
+#[test]
+fn prints_text_boxes_in_every_supported_script() {
+    let fx = Fixture::new();
+    let doc = fx.open(&fx.write(&[""], None), None);
+    let rect = area(0.2, 0.2, 0.4, 0.1);
+    for note in ["Miles Davis", "Caf\u{e9}", "Привет мир", "Łódź jaźń", "Καλημέρα", "你好世界"] {
+        let printout = fx.print(&doc, with_annotations(vec![text_box(note, rect.clone())]));
+        let ink = text_ink(&printout.pages[0], &rect);
+        assert!(ink > 60, "{note}: {ink}");
+    }
+}
+
+#[test]
+fn prints_text_boxes_with_their_line_breaks_and_wrapped_long_text() {
+    let fx = Fixture::new();
+    let doc = fx.open(&fx.write(&[""], None), None);
+    let rect = area(0.2, 0.2, 0.3, 0.2);
+    let long = "A long remark that has to continue on the next line of the text box";
+    for note in ["First line\nSecond line", long] {
+        let printout = fx.print(&doc, with_annotations(vec![text_box(note, rect.clone())]));
+        let page = &printout.pages[0];
+        let rows: Vec<bool> = (0..page.height())
+            .map(|y| {
+                let y = y as f32 / page.height() as f32;
+                y > 0.21
+                    && y < 0.39
+                    && count(page, &area(0.22, y, 0.26, 1.0 / page.height() as f32), is_dark) > 0
+            })
+            .collect();
+        let lines = rows.windows(2).filter(|pair| !pair[0] && pair[1]).count();
+        assert!(lines >= 2, "{note}: {lines} lines");
+    }
+}
+
+#[test]
+fn prints_text_boxes_upright_on_a_rotated_page() {
+    let fx = Fixture::new();
+    let doc = fx.open(&fx.write(&[""], None), None);
+    for rotation_delta in [90, 180, 270] {
+        let rect = area(0.2, 0.2, 0.5, 0.2);
+        let data = PdfOverlayData {
+            page_specs: Some(vec![PdfPageSpec {
+                source: PdfPageSource::Original { page_index: 0 },
+                rotation_delta,
+            }]),
+            ..with_annotations(vec![text_box("lllllllllllllllll", rect.clone())])
+        };
+        let printout = fx.print(&doc, data);
+        let page = &printout.pages[0];
+        // One line of upright text fills the top of the box and leaves the bottom empty.
+        assert!(text_ink(page, &area(0.2, 0.2, 0.5, 0.06)) > 60, "{rotation_delta}");
+        assert_eq!(text_ink(page, &area(0.2, 0.3, 0.5, 0.1)), 0, "{rotation_delta}");
+    }
+}
+
+/// A protected document whose key length differs from what the standard names for its version.
+/// PDFium opens it, and stricter programs do not.
+fn write_unusually_protected(fx: &Fixture, password: &str) -> PathBuf {
+    let path = fx.write(&["First secret", "Second secret"], Some(password));
+    let text: String = fs::read(&path).unwrap().iter().map(|b| *b as char).collect();
+    // The entry moves to the end of the file, where it can grow without shifting any object.
+    let (_, dict) = text.split_once("<< /Filter /Standard").expect("encryption");
+    let (dict, _) = dict.split_once(">>\nendobj").expect("encryption");
+    let (before, after) = text.split_once("/Encrypt ").expect("trailer");
+    let (_, after) = after.split_once(" 0 R").expect("trailer");
+    let changed =
+        format!("{before}/Encrypt << /Filter /Standard /Length 128 {dict}>>{after}");
+    fs::write(&path, changed.chars().map(|c| c as u8).collect::<Vec<u8>>()).unwrap();
+    path
+}
+
+#[test]
+fn prints_protected_pdf_documents_that_only_pdfium_can_read() {
+    for password in [PASSWORD, ""] {
+        let fx = Fixture::new();
+        let path = write_unusually_protected(&fx, password);
+        let doc = fx.open(&path, Some(password).filter(|p| !p.is_empty()));
+
+        let printout = fx.print(&doc, unedited(&doc));
+        assert_eq!(printout.pages.len(), 2);
+        assert!(printout.pages.iter().all(|page| count(page, &WHOLE_PAGE, is_dark) > 50));
+
+        assert_shows_edits(&fx.print(&doc, edits(&fx.core, &doc)));
+    }
+}
+
+#[test]
+fn names_the_characters_of_text_boxes_that_cannot_be_printed() {
+    let fx = Fixture::new();
+    let doc = fx.open(&fx.write(&[""], None), None);
+    let rect = area(0.2, 0.2, 0.4, 0.1);
+    let result = fx.print_result(&doc, with_annotations(vec![text_box("Jazz שלום", rect)]));
+    let PrintPdfResult::Printed { unsupported_characters } = result else {
+        panic!("expected Printed, got {result:?}");
+    };
+    assert_eq!(unsupported_characters, ["ו", "ל", "ם", "ש"]);
+}
+
+#[test]
+fn prints_saved_text_boxes_that_have_no_drawing() {
+    let fx = Fixture::new();
+    let path = fx.write(&[""], None);
+    let doc = fx.open(&path, None);
+    let rect = area(0.2, 0.2, 0.4, 0.1);
+    let data = with_annotations(vec![text_box("Привет", rect.clone())]);
+    fx.core.pdf().embed_pdf_document(&doc.doc_id, data).expect("embed");
+    fx.core.pdf().close_pdf_document(&doc.doc_id);
+    let mut saved = lopdf::Document::load(&path).unwrap();
+    for object in saved.objects.values_mut() {
+        if let Ok(dict) = object.as_dict_mut() {
+            dict.remove(b"AP");
+        }
+    }
+    saved.save(&path).unwrap();
+
+    let doc = fx.open(&path, None);
+    let printout = fx.print(&doc, unedited(&doc));
+    assert!(text_ink(&printout.pages[0], &rect) > 60);
+}
+
+#[test]
+fn refuses_to_print_a_pdf_document_that_changed_outside_the_app() {
+    let fx = Fixture::new();
+    let path = fx.write(&["Shown page"], None);
+    let doc = fx.open(&path, None);
+    fx.write(&["Other page", "One more page"], None);
+
+    assert_eq!(fx.print_result(&doc, unedited(&doc)), PrintPdfResult::Conflict);
+    assert!(fx.printer.take().is_empty());
+}
+
+#[test]
+fn saved_text_boxes_carry_a_drawing_and_leave_no_old_text_behind() {
+    let fx = Fixture::new();
+    let path = fx.write(&[""], None);
+    let doc = fx.open(&path, None);
+    let rect = area(0.2, 0.2, 0.4, 0.1);
+    let embed = |doc_id: &str, annotations: Vec<PdfAnnotation>| {
+        match fx.core.pdf().embed_pdf_document(doc_id, with_annotations(annotations)) {
+            Ok(EmbedPdfResult::Embedded { document }) => document,
+            other => panic!("expected Embedded, got {other:?}"),
+        }
+    };
+    let drawings = || -> Vec<String> {
+        lopdf::Document::load(&path)
+            .unwrap()
+            .objects
+            .values()
+            .filter_map(|object| object.as_stream().ok())
+            .map(|stream| String::from_utf8_lossy(&stream.content).to_string())
+            .filter(|content| content.contains(" re S"))
+            .collect()
+    };
+
+    let mut saved = embed(&doc.doc_id, vec![text_box("Secret", rect.clone())]);
+    assert!(drawings().iter().any(|content| content.contains("(Secret)")));
+
+    saved.annotations[0].note = "Public".to_string();
+    let saved = embed(&saved.doc_id, saved.annotations);
+    assert_eq!(drawings().len(), 1, "{:#?}", drawings());
+    assert!(drawings()[0].contains("(Public)"));
+
+    // Other viewers may know how to show this, so it is not replaced with question marks.
+    embed(&saved.doc_id, vec![text_box("שלום", rect.clone())]);
+    assert_eq!(drawings(), Vec::<String>::new());
 }
