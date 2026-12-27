@@ -4,6 +4,7 @@ pub mod fs_util;
 pub mod ipc_validation;
 pub mod launch;
 pub mod local_image;
+mod markdown_fonts;
 pub mod markdown_pdf;
 mod overlay;
 pub mod pdf;
@@ -11,7 +12,7 @@ pub mod recovery;
 pub mod templates;
 
 use core::{
-    AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownTemplateCatalog,
+    AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownPdfReport, MarkdownTemplateCatalog,
     ExternalMarkdownChange, EmbedPdfResult, OpenPdfResponse, PdfDocumentInfo, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
     PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument,
     RecoverySnapshot, SaveMarkdownResult, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
@@ -443,9 +444,13 @@ async fn close_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) -> Re
 }
 
 #[tauri::command]
-async fn print_pdf_document(core: State<'_, Arc<AppCore>>, doc_id: String) -> Result<(), String> {
+async fn print_pdf_document(
+    core: State<'_, Arc<AppCore>>,
+    doc_id: String,
+    data: PdfOverlayData,
+) -> Result<(), String> {
     run_blocking_core(core, "PDF print", move |core| {
-        core.print_pdf_document(&doc_id).map_err(|e| e.to_string())
+        core.print_pdf_document(&doc_id, data).map_err(|e| e.to_string())
     })
     .await
 }
@@ -456,7 +461,7 @@ async fn export_markdown_to_pdf(
     content: String,
     source_path: Option<String>,
     output_path: String,
-) -> Result<(), String> {
+) -> Result<MarkdownPdfReport, String> {
     run_blocking_core(core, "Markdown PDF export", move |core| {
         let source = source_path.map(PathBuf::from);
         core.export_markdown_to_pdf(&content, source.as_deref(), &PathBuf::from(output_path))
@@ -471,7 +476,7 @@ async fn print_markdown_document(
     content: String,
     source_path: Option<String>,
     title: String,
-) -> Result<(), String> {
+) -> Result<MarkdownPdfReport, String> {
     run_blocking_core(core, "Markdown print", move |core| {
         let source = source_path.map(PathBuf::from);
         core.print_markdown_document(&content, source.as_deref(), &title)

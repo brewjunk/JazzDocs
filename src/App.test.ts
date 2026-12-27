@@ -506,6 +506,28 @@ describe("Markdown Document PDF Export & Printing", () => {
   });
 });
 
+describe("Markdown Document characters that a PDF cannot show", () => {
+  it("are named after exporting and after printing", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/memo.md": "Shalom שלום" },
+      nextOpenPath: "C:/Docs/memo.md",
+      nextSavePdfPath: "C:/Exports/memo.pdf",
+      unsupportedCharacters: ["ש"],
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: /Save as PDF/i }));
+    expect(await screen.findByText(/can't be shown in the PDF.*ש/)).toBeInTheDocument();
+
+    await user.keyboard("{Control>}p{/Control}");
+    expect(await screen.findByText(/can't be printed.*ש/)).toBeInTheDocument();
+  });
+});
+
 describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
   it("snapshots unsaved Markdown Documents, untitled drafts, and pending PDF edits to Recovery Cache, and restores them after an unclean exit with a non-blocking Save / Discard banner", async () => {
     const fake = createFakeIpc({

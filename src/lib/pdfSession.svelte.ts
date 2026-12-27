@@ -745,6 +745,21 @@ export class PdfDocumentSession {
     }
   }
 
+  /** Prints what the user sees, with edits that are not saved yet. */
+  async print(): Promise<void> {
+    if (this.locked || !this.docId) return;
+    const docId = this.docId;
+    // Edits that are being saved right now would otherwise be printed twice.
+    await this.changesApplied();
+    if (this.disposed) return;
+    try {
+      this.clearError();
+      await this.ipc.printPdfDocument(docId, this.buildOverlayData());
+    } catch (err) {
+      this.reportError(err);
+    }
+  }
+
   async keepOverlay(): Promise<void> {
     if (this.locked || !this.docId || this.pageOperationBusy) return;
     const docId = this.docId;

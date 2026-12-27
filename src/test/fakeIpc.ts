@@ -7,6 +7,7 @@ import type {
   ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
+  MarkdownPdfReport,
   MarkdownTemplateCatalog,
   MarkdownTemplateInfo,
   OpenPdfResponse,
@@ -103,6 +104,8 @@ export interface FakeIpcOptions {
   nextOpenImagePath?: string | null;
   nextSavePath?: string | null;
   nextSavePdfPath?: string | null;
+  /** What exporting and printing a Markdown Document reports. */
+  unsupportedCharacters?: string[];
   isSecondaryWindow?: boolean;
   markdownTemplates?: MarkdownTemplateInfo[];
   customTemplatesDir?: string;
@@ -151,7 +154,7 @@ export interface FakeIpcController {
   appliedPdfTextEdits: Array<{ docId: string; textEdits: PdfTextEdit[] }>;
   extractedPdfs: FakePdfExtractCall[];
   closedPdfDocIds: string[];
-  printedPdfDocIds: string[];
+  printedPdfDocuments: Array<{ docId: string; data: PdfOverlayData }>;
   exportedMarkdownPdfs: FakeMarkdownPdfExportCall[];
   printedMarkdownDocuments: FakeMarkdownPrintCall[];
   sharedDocuments: FakeShareCall[];
@@ -330,7 +333,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const appliedPdfTextEdits: Array<{ docId: string; textEdits: PdfTextEdit[] }> = [];
   const extractedPdfs: FakePdfExtractCall[] = [];
   const closedPdfDocIds: string[] = [];
-  const printedPdfDocIds: string[] = [];
+  const printedPdfDocuments: FakeIpcController["printedPdfDocuments"] = [];
   const exportedMarkdownPdfs: FakeMarkdownPdfExportCall[] = [];
   const printedMarkdownDocuments: FakeMarkdownPrintCall[] = [];
   const sharedDocuments: FakeShareCall[] = [];
@@ -471,7 +474,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     appliedPdfTextEdits,
     extractedPdfs,
     closedPdfDocIds,
-    printedPdfDocIds,
+    printedPdfDocuments,
     exportedMarkdownPdfs,
     printedMarkdownDocuments,
     sharedDocuments,
@@ -1167,25 +1170,27 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       openPdfMap.delete(docId);
       closedPdfDocIds.push(docId);
     },
-    async printPdfDocument(docId: string): Promise<void> {
+    async printPdfDocument(docId: string, data: PdfOverlayData): Promise<void> {
       if (!openPdfMap.has(docId)) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
-      printedPdfDocIds.push(docId);
+      printedPdfDocuments.push({ docId, data });
     },
     async exportMarkdownToPdf(
       content: string,
       sourcePath: string | null,
       outputPath: string,
-    ): Promise<void> {
+    ): Promise<MarkdownPdfReport> {
       exportedMarkdownPdfs.push({ content, sourcePath, outputPath });
+      return { unsupportedCharacters: options.unsupportedCharacters ?? [] };
     },
     async printMarkdownDocument(
       content: string,
       sourcePath: string | null,
       title: string,
-    ): Promise<void> {
+    ): Promise<MarkdownPdfReport> {
       printedMarkdownDocuments.push({ content, sourcePath, title });
+      return { unsupportedCharacters: options.unsupportedCharacters ?? [] };
     },
     async shareDocument(
       request: ShareDocumentRequest,

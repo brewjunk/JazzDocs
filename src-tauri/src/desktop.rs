@@ -1,8 +1,9 @@
 use crate::core::CoreError;
+use crate::pdf::PrintJob;
 use std::path::Path;
 
 pub trait DesktopAdapter: Send + Sync {
-    fn print_document(&self, path: &Path) -> Result<(), CoreError>;
+    fn print_document(&self, job: &PrintJob) -> Result<(), CoreError>;
     fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError>;
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
@@ -17,6 +18,7 @@ pub struct WindowsDesktopAdapter;
 #[cfg(windows)]
 mod win {
     use crate::core::CoreError;
+    use crate::pdf::{PrintJob, PrintedPdfPage};
     use std::ffi::{c_void, OsStr, OsString};
     use std::mem::{size_of, transmute};
     use std::os::windows::ffi::OsStrExt;
@@ -304,10 +306,8 @@ mod win {
         Ok(())
     }
 
-    pub fn print_document(path: &Path) -> Result<(), CoreError> {
-        ensure_file_exists(path, "printing")?;
-
-        let page_count = crate::pdf::inspect_pdf_file_page_count(path)?.max(1);
+    pub fn print_document(job: &PrintJob) -> Result<(), CoreError> {
+        let page_count = job.page_count();
         let max_page_u16 = page_count.min(u16::MAX as usize) as u16;
 
         let mut pd = PrintDlgW {
@@ -356,8 +356,9 @@ mod win {
         let _dc_guard = PrinterDcGuard(pd.h_dc);
 
         let (from_page, to_page) = if (pd.flags & PD_PAGENUMS) != 0 {
-            let from = pd.n_from_page.saturating_sub(1) as usize;
-            let to = pd.n_to_page.saturating_sub(1) as usize;
+            let last = page_count - 1;
+            let from = (pd.n_from_page.saturating_sub(1) as usize).min(last);
+            let to = (pd.n_to_page.saturating_sub(1) as usize).min(last);
             (from.min(to), from.max(to))
         } else {
             (0, page_count - 1)
@@ -369,19 +370,7 @@ mod win {
 
         let render_max_w = (printer_w as u32).min(MAX_PRINT_RENDER_WIDTH);
         let render_max_h = (printer_h as u32).min(MAX_PRINT_RENDER_HEIGHT);
-        let rendered_pages = crate::pdf::render_pdf_file_for_print(
-            path,
-            from_page,
-            to_page,
-            render_max_w,
-            render_max_h,
-        )?;
-        if rendered_pages.is_empty() {
-            return Ok(());
-        }
-
-        let doc_name_os = path.file_name().unwrap_or_else(|| OsStr::new("JazzDocs"));
-        let wide_doc_name = to_wide_null(doc_name_os);
+        let wide_doc_name = to_wide_null(OsStr::new(job.title()));
         let doc_info = DocInfoW {
             cb_size: size_of::<DocInfoW>() as i32,
             lpsz_doc_name: wide_doc_name.as_ptr(),
@@ -397,72 +386,92 @@ mod win {
             ));
         }
 
-        let copies = pd.n_copies.max(1);
-        for _ in 0..copies {
-            for page in &rendered_pages {
-                if unsafe { StartPage(pd.h_dc) } <= 0 {
-                    unsafe { AbortDoc(pd.h_dc) };
-                    return Err(CoreError::Desktop(
-                        "Windows printer failed while starting a page.".to_string(),
-                    ));
-                }
-
-                let scale = (printer_w as f64 / page.width as f64)
-                    .min(printer_h as f64 / page.height as f64);
-                let dest_w = ((page.width as f64 * scale).round() as i32).max(1);
-                let dest_h = ((page.height as f64 * scale).round() as i32).max(1);
-                let dest_x = (printer_w - dest_w) / 2;
-                let dest_y = (printer_h - dest_h) / 2;
-
-                let bmi = BitmapInfo {
-                    bmi_header: BitmapInfoHeader {
-                        bi_size: size_of::<BitmapInfoHeader>() as u32,
-                        bi_width: page.width as i32,
-                        bi_height: -(page.height as i32),
-                        bi_planes: 1,
-                        bi_bit_count: 32,
-                        bi_compression: BI_RGB,
-                        bi_size_image: 0,
-                        bi_x_pels_per_meter: 0,
-                        bi_y_pels_per_meter: 0,
-                        bi_clr_used: 0,
-                        bi_clr_important: 0,
-                    },
-                    bmi_colors: [0],
-                };
-
-                // SAFETY: `page.bgra_bytes` has `width * height * 4` bytes matching `bmi`.
-                unsafe {
-                    SetStretchBltMode(pd.h_dc, HALFTONE);
-                    StretchDIBits(
-                        pd.h_dc,
-                        dest_x,
-                        dest_y,
-                        dest_w,
-                        dest_h,
-                        0,
-                        0,
-                        page.width as i32,
-                        page.height as i32,
-                        page.bgra_bytes.as_ptr() as *const c_void,
-                        &bmi,
-                        DIB_RGB_COLORS,
-                        SRCCOPY,
-                    );
-                }
-
-                if unsafe { EndPage(pd.h_dc) } <= 0 {
-                    unsafe { AbortDoc(pd.h_dc) };
-                    return Err(CoreError::Desktop(
-                        "Windows printer failed while finishing a page.".to_string(),
-                    ));
+        // One page at a time, so that a long document does not have to fit into memory.
+        let send_pages = || -> Result<(), CoreError> {
+            for _ in 0..pd.n_copies.max(1) {
+                for page_index in from_page..=to_page {
+                    let page = job.render_page(page_index, render_max_w, render_max_h)?;
+                    print_page(pd.h_dc, &page, printer_w, printer_h)?;
                 }
             }
+            Ok(())
+        };
+        if let Err(err) = send_pages() {
+            // SAFETY: `pd.h_dc` is valid and has a started print job.
+            unsafe { AbortDoc(pd.h_dc) };
+            return Err(err);
         }
 
+        // SAFETY: `pd.h_dc` is valid and has a started print job.
         if unsafe { EndDoc(pd.h_dc) } <= 0 {
             return Err(CoreError::Desktop(
                 "Windows printer failed while finalizing the print job.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn print_page(
+        h_dc: *mut c_void,
+        page: &PrintedPdfPage,
+        printer_w: i32,
+        printer_h: i32,
+    ) -> Result<(), CoreError> {
+        // SAFETY: the caller passes a valid printer DC with a started print job.
+        if unsafe { StartPage(h_dc) } <= 0 {
+            return Err(CoreError::Desktop(
+                "Windows printer failed while starting a page.".to_string(),
+            ));
+        }
+
+        let scale =
+            (printer_w as f64 / page.width as f64).min(printer_h as f64 / page.height as f64);
+        let dest_w = ((page.width as f64 * scale).round() as i32).max(1);
+        let dest_h = ((page.height as f64 * scale).round() as i32).max(1);
+        let dest_x = (printer_w - dest_w) / 2;
+        let dest_y = (printer_h - dest_h) / 2;
+
+        let bmi = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: size_of::<BitmapInfoHeader>() as u32,
+                bi_width: page.width as i32,
+                bi_height: -(page.height as i32),
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            bmi_colors: [0],
+        };
+
+        // SAFETY: `page.bgra_bytes` has `width * height * 4` bytes matching `bmi`.
+        unsafe {
+            SetStretchBltMode(h_dc, HALFTONE);
+            StretchDIBits(
+                h_dc,
+                dest_x,
+                dest_y,
+                dest_w,
+                dest_h,
+                0,
+                0,
+                page.width as i32,
+                page.height as i32,
+                page.bgra_bytes.as_ptr() as *const c_void,
+                &bmi,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+        }
+
+        // SAFETY: the page was started above.
+        if unsafe { EndPage(h_dc) } <= 0 {
+            return Err(CoreError::Desktop(
+                "Windows printer failed while finishing a page.".to_string(),
             ));
         }
         Ok(())
@@ -736,15 +745,15 @@ mod win {
 
 impl DesktopAdapter for WindowsDesktopAdapter {
     #[cfg(windows)]
-    fn print_document(&self, path: &Path) -> Result<(), CoreError> {
-        win::print_document(path)
+    fn print_document(&self, job: &PrintJob) -> Result<(), CoreError> {
+        win::print_document(job)
     }
 
     #[cfg(not(windows))]
-    fn print_document(&self, path: &Path) -> Result<(), CoreError> {
+    fn print_document(&self, job: &PrintJob) -> Result<(), CoreError> {
         Err(CoreError::Desktop(format!(
             "Printing '{}' is only supported on Windows",
-            path.display()
+            job.title()
         )))
     }
 

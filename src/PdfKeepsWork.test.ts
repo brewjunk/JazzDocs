@@ -133,6 +133,38 @@ describe("PDF Document Viewer — Bookmarks", () => {
   });
 });
 
+describe("PDF Document Viewer — printing", () => {
+  it("prints edits that are not saved yet, including text still being typed", async () => {
+    const opened = await openReport();
+    const { user, fake } = opened;
+    await typeIntoTextBlock(opened, "Yearly report");
+    await user.type(await screen.findByRole("textbox", { name: /city/i }), "Lyon");
+
+    await user.keyboard("{Control>}p{/Control}");
+
+    await waitFor(() => expect(fake.printedPdfDocuments).toHaveLength(1));
+    const { data } = fake.printedPdfDocuments[0];
+    expect(data.formFields[0].value).toBe("Lyon");
+    expect(data.textEdits.map((edit) => edit.text)).toEqual(["Yearly report"]);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
+    expect(fake.savedPdfOverlays).toHaveLength(0);
+  });
+
+  it("waits for a change that the open document does not have yet", async () => {
+    const opened = await openReport();
+    const { user, fake } = opened;
+    await typeIntoTextBlock(opened, "Yearly report");
+    const release = holdTextEdits(opened);
+
+    await user.keyboard("{Control>}p{/Control}");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fake.printedPdfDocuments).toHaveLength(0);
+
+    release();
+    await waitFor(() => expect(fake.printedPdfDocuments).toHaveLength(1));
+  });
+});
+
 describe("PDF Document Viewer — text being edited is kept", () => {
   const waysToLeave: Array<[string, (opened: Opened) => Promise<void>]> = [
     [

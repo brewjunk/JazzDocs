@@ -3,10 +3,13 @@ use super::content::{apply_text_edits_to_entry, read_page_text_blocks};
 use super::disk_state::{read_file_stamp, FileStamp};
 use super::geometry::PageBox;
 use super::guardrails::{
-    validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
+    validate_pdf_file_on_disk, validate_pdf_page_dimensions,
 };
 use super::merge::MergeBase;
 use super::pages::{apply_page_plan_to_entry, extract_pages_to_file, read_page_dimensions};
+use super::print::{
+    load_edited_pdf_to_print, load_pdf_to_print, render_page_to_print, PrintSource, PrintedPdfPage,
+};
 use super::save::{read_document_info, save_embedded_copy, write_embedded_document_to_temp_file};
 use super::types::*;
 use crate::core::CoreError;
@@ -59,20 +62,23 @@ impl ViewportRenderState {
             .fetch_add(MAX_IN_FLIGHT_TEXT_WINDOW + 16, Ordering::Relaxed);
     }
 }
-pub struct PrintedPdfPage {
-    pub width: u32,
-    pub height: u32,
-    pub bgra_bytes: Vec<u8>,
-}
 
 enum PdfRequest {
-    RenderFilePagesForPrint {
-        path: PathBuf,
-        from_page: usize,
-        to_page: usize,
+    OpenPrintJob {
+        job_id: String,
+        source: PrintSource,
+        reply: mpsc::SyncSender<Result<usize, CoreError>>,
+    },
+    RenderPrintPage {
+        job_id: String,
+        page_index: usize,
         max_width: u32,
         max_height: u32,
-        reply: mpsc::SyncSender<Result<Vec<PrintedPdfPage>, CoreError>>,
+        reply: mpsc::SyncSender<Result<PrintedPdfPage, CoreError>>,
+    },
+    ClosePrintJob {
+        job_id: String,
+        reply: mpsc::SyncSender<()>,
     },
     Open {
         doc_id: String,
@@ -521,81 +527,59 @@ fn spawn_pdf_worker() -> Result<PdfWorker, String> {
             };
 
             let mut open_docs: HashMap<String, OpenPdfEntry<'_>> = HashMap::new();
+            let mut print_jobs: HashMap<String, PdfDocument<'_>> = HashMap::new();
 
             while let Ok(request) = req_rx.recv() {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 match request {
-                    PdfRequest::RenderFilePagesForPrint {
-                        path,
-                        from_page,
-                        to_page,
+                    PdfRequest::OpenPrintJob {
+                        job_id,
+                        source,
+                        reply,
+                    } => {
+                        let res = match source {
+                            PrintSource::Pdf(bytes) => load_pdf_to_print(&pdfium, bytes, None),
+                            PrintSource::OpenDocument {
+                                doc_id,
+                                data,
+                                merge,
+                            } => match open_docs.get(&doc_id) {
+                                Some(entry) => load_edited_pdf_to_print(
+                                    &pdfium,
+                                    &entry.path,
+                                    entry.password.as_deref(),
+                                    &data,
+                                    merge.as_ref(),
+                                ),
+                                None => Err(CoreError::Pdf(format!(
+                                    "PDF Document '{doc_id}' is not open"
+                                ))),
+                            },
+                        };
+                        let _ = reply.send(res.map(|doc| {
+                            let page_count = doc.pages().len() as usize;
+                            print_jobs.insert(job_id, doc);
+                            page_count
+                        }));
+                    }
+                    PdfRequest::RenderPrintPage {
+                        job_id,
+                        page_index,
                         max_width,
                         max_height,
                         reply,
                     } => {
-                        let res = (|| -> Result<Vec<PrintedPdfPage>, CoreError> {
-                            let doc = pdfium
-                                .load_pdf_from_file(&path, None)
-                                .map_err(|e| {
-                                    CoreError::Pdf(format!(
-                                        "Failed to open PDF Document '{}' for printing: {e}",
-                                        path.display()
-                                    ))
-                                })?;
-                            let page_count = doc.pages().len() as usize;
-                            validate_pdf_page_count(page_count)?;
-                            let start = from_page.min(page_count - 1);
-                            let end = to_page.min(page_count - 1);
-                            let mut rendered = Vec::with_capacity(end.saturating_sub(start) + 1);
-                            for idx in start..=end {
-                                let page = doc.pages().get(idx as PdfPageIndex).map_err(|e| {
-                                    CoreError::Pdf(format!(
-                                        "Failed to load page {idx} for printing: {e}"
-                                    ))
-                                })?;
-                                let page_w = page.width().value;
-                                let page_h = page.height().value;
-                                validate_pdf_page_dimensions(idx, page_w, page_h)?;
-                                let scale = ((max_width as f32) / page_w)
-                                    .min((max_height as f32) / page_h);
-                                let target_w = ((page_w * scale).round() as u32)
-                                    .clamp(MIN_RENDER_WIDTH_PX, max_width.max(MIN_RENDER_WIDTH_PX));
-                                let render_config = PdfRenderConfig::new()
-                                    .set_target_width(target_w as Pixels)
-                                    .set_maximum_height(max_height.max(MIN_RENDER_WIDTH_PX) as Pixels)
-                                    .set_clear_color(PdfColor::WHITE)
-                                    .clear_before_rendering(true)
-                                    .render_annotations(true)
-                                    .render_form_data(true);
-                                let bitmap =
-                                    page.render_with_config(&render_config).map_err(|e| {
-                                        CoreError::Pdf(format!(
-                                            "Failed to render page {idx} for printing: {e}"
-                                        ))
-                                    })?;
-                                let rgba = bitmap
-                                    .as_image()
-                                    .map_err(|e| {
-                                        CoreError::Pdf(format!(
-                                            "Failed to convert page {idx} print bitmap: {e}"
-                                        ))
-                                    })?
-                                    .to_rgba8();
-                                let width = rgba.width();
-                                let height = rgba.height();
-                                let mut bgra_bytes = rgba.into_raw();
-                                for px in bgra_bytes.chunks_exact_mut(4) {
-                                    px.swap(0, 2);
-                                }
-                                rendered.push(PrintedPdfPage {
-                                    width,
-                                    height,
-                                    bgra_bytes,
-                                });
+                        let res = match print_jobs.get(&job_id) {
+                            Some(doc) => {
+                                render_page_to_print(doc, page_index, max_width, max_height)
                             }
-                            Ok(rendered)
-                        })();
+                            None => Err(CoreError::Pdf("The print job has ended".to_string())),
+                        };
                         let _ = reply.send(res);
+                    }
+                    PdfRequest::ClosePrintJob { job_id, reply } => {
+                        print_jobs.remove(&job_id);
+                        let _ = reply.send(());
                     }
                     PdfRequest::Open {
                         doc_id,
@@ -1098,22 +1082,34 @@ pub(super) fn reload_pdf_from_disk(
     })?
 }
 
-pub(super) fn render_pdf_file_for_print(
-    path: &Path,
-    from_page: usize,
-    to_page: usize,
+pub(super) fn open_print_job(job_id: &str, source: PrintSource) -> Result<usize, CoreError> {
+    let job_id = job_id.to_string();
+    request_worker(|reply| PdfRequest::OpenPrintJob {
+        job_id,
+        source,
+        reply,
+    })?
+}
+
+pub(super) fn render_print_page(
+    job_id: &str,
+    page_index: usize,
     max_width: u32,
     max_height: u32,
-) -> Result<Vec<PrintedPdfPage>, CoreError> {
-    let path_owned = path.to_path_buf();
-    request_worker(|reply| PdfRequest::RenderFilePagesForPrint {
-        path: path_owned,
-        from_page,
-        to_page,
+) -> Result<PrintedPdfPage, CoreError> {
+    let job_id = job_id.to_string();
+    request_worker(|reply| PdfRequest::RenderPrintPage {
+        job_id,
+        page_index,
         max_width,
         max_height,
         reply,
     })?
+}
+
+pub(super) fn close_print_job(job_id: &str) {
+    let job_id = job_id.to_string();
+    let _ = request_worker(|reply| PdfRequest::ClosePrintJob { job_id, reply });
 }
 
 pub(super) fn close_pdf(doc_id: &str) {

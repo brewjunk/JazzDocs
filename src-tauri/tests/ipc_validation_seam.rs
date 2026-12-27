@@ -3,6 +3,7 @@ use jazzdocs_lib::core::{
     ShareDocumentRequest,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
+use jazzdocs_lib::pdf::PrintJob;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,7 @@ impl RecordingDesktopAdapter {
 }
 
 impl DesktopAdapter for RecordingDesktopAdapter {
-    fn print_document(&self, _path: &Path) -> Result<(), CoreError> {
+    fn print_document(&self, _job: &PrintJob) -> Result<(), CoreError> {
         Ok(())
     }
 

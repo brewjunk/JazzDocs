@@ -9,6 +9,7 @@ mod merge;
 mod objects;
 mod page_tree;
 mod pages;
+mod print;
 mod save;
 mod types;
 mod worker;
@@ -25,26 +26,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use print::PrintSource;
 use worker::EmbedOutcome;
 
 pub use types::*;
-pub use worker::PrintedPdfPage;
-
-pub fn inspect_pdf_file_page_count(path: &Path) -> Result<usize, CoreError> {
-    guardrails::validate_pdf_file_on_disk(path)?;
-    worker::inspect_pdf_pages(path).map(|pages| pages.len())
-}
-
-pub fn render_pdf_file_for_print(
-    path: &Path,
-    from_page: usize,
-    to_page: usize,
-    max_width: u32,
-    max_height: u32,
-) -> Result<Vec<PrintedPdfPage>, CoreError> {
-    guardrails::validate_pdf_file_on_disk(path)?;
-    worker::render_pdf_file_for_print(path, from_page, to_page, max_width, max_height)
-}
+pub use print::{PrintJob, PrintedPdfPage};
 
 struct OpenPdfTrack {
     path: PathBuf,
@@ -355,6 +341,25 @@ impl PdfStore {
         }
         let merge = self.merge_base_if_changed(doc_id)?;
         worker::save_pdf_copy(doc_id, &output_path, &data, merge)
+    }
+
+    /// Prepares the **PDF Document** with the user's edits for printing. Nothing is written.
+    pub fn start_print_job(
+        &self,
+        doc_id: &str,
+        mut data: PdfOverlayData,
+    ) -> Result<PrintJob, CoreError> {
+        let path = self.open_pdf_path(doc_id)?;
+        validate_overlay_data(&mut data)?;
+        let merge = self.merge_base_if_changed(doc_id)?;
+        PrintJob::start(
+            &document_title(&path),
+            PrintSource::OpenDocument {
+                doc_id: doc_id.to_string(),
+                data,
+                merge,
+            },
+        )
     }
 
     /// Loads the **PDF Document** on disk without the user's edits. The **PDF Overlay** is only

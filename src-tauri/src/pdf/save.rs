@@ -19,7 +19,7 @@ use std::path::Path;
 
 const ENCRYPTED_MESSAGE: &str = "Saving edits into encrypted PDF Documents is not supported yet.";
 
-const NOT_MERGEABLE_MESSAGE: &str = "The PDF Document changed outside JazzDocs, and some of your page or text changes no longer fit it. Keep your edits in a PDF Overlay first, then save a copy.";
+const NOT_MERGEABLE_MESSAGE: &str = "The PDF Document changed outside JazzDocs, and some of your page or text changes no longer fit it. Keep your edits in a PDF Overlay first, then try again.";
 
 /// What JazzDocs can edit in a **PDF Document**, as it is on disk.
 struct StoredContent {
@@ -93,14 +93,33 @@ pub(super) fn write_embedded_document_to_temp_file(
     if password.is_some() {
         return Err(CoreError::Pdf(ENCRYPTED_MESSAGE.to_string()));
     }
+    match edited_document(source_path, None, pdfium, data, merge)? {
+        Some(mut edited) => {
+            edited.save(tmp_path)?;
+        }
+        None => {
+            std::fs::copy(source_path, tmp_path)?;
+        }
+    }
+    Ok(())
+}
 
-    let base_doc = pdfium.load_pdf_from_file(source_path, None).map_err(|e| {
+/// The **PDF Document** at `source_path` with the user's edits, or `None` if they change nothing.
+/// The result has no password, even if the document on disk has one.
+pub(super) fn edited_document(
+    source_path: &Path,
+    password: Option<&str>,
+    pdfium: &Pdfium,
+    data: &PdfOverlayData,
+    merge: Option<&MergeBase>,
+) -> Result<Option<lopdf::Document>, CoreError> {
+    let base_doc = pdfium.load_pdf_from_file(source_path, password).map_err(|e| {
         CoreError::Pdf(format!(
-            "Failed to load PDF Document '{}' for embedding: {e}",
+            "Failed to load PDF Document '{}' with your edits: {e}",
             source_path.display()
         ))
     })?;
-    let mut stored = read_stored_content(&base_doc, source_path, None);
+    let mut stored = read_stored_content(&base_doc, source_path, password);
     let merged = match merge {
         Some(merge) => {
             let theirs = stored.to_source_content(base_doc.pages().len() as usize);
@@ -113,7 +132,7 @@ pub(super) fn write_embedded_document_to_temp_file(
         None => None,
     };
     let data = merged.as_ref().unwrap_or(data);
-    let mut doc = load_objects(source_path, &base_doc)?;
+    let mut doc = load_objects(source_path, password, &base_doc)?;
     let mut has_changes = false;
 
     let page_plan = data
@@ -127,7 +146,9 @@ pub(super) fn write_embedded_document_to_temp_file(
     }
 
     if !data.text_edits.is_empty() || !data.images.is_empty() {
-        let mut working = if page_plan.is_some() {
+        // What PDFium saves of a protected document is protected again, so that has to start from
+        // the decrypted objects.
+        let mut working = if page_plan.is_some() || password.is_some() {
             let mut bytes = Vec::new();
             doc.save_to(&mut bytes)?;
             pdfium.load_pdf_from_byte_vec(bytes, None).map_err(save_error)?
@@ -155,12 +176,7 @@ pub(super) fn write_embedded_document_to_temp_file(
     has_changes |= write_bookmarks(&mut doc, &stored.bookmarks, &data.bookmarks)?;
     has_changes |= write_annotations(&mut doc, &stored.annotations, &data.annotations);
 
-    if has_changes {
-        doc.save(tmp_path)?;
-    } else {
-        std::fs::copy(source_path, tmp_path)?;
-    }
-    Ok(())
+    Ok(has_changes.then_some(doc))
 }
 
 fn save_error(err: impl std::fmt::Display) -> CoreError {
@@ -169,9 +185,17 @@ fn save_error(err: impl std::fmt::Display) -> CoreError {
 
 /// Loads the objects behind `base_doc` for editing. PDFium repairs damage that lopdf does not,
 /// so what PDFium writes is the fallback.
-fn load_objects(path: &Path, base_doc: &PdfDocument<'_>) -> Result<lopdf::Document, CoreError> {
+fn load_objects(
+    path: &Path,
+    password: Option<&str>,
+    base_doc: &PdfDocument<'_>,
+) -> Result<lopdf::Document, CoreError> {
     let page_count = base_doc.pages().len() as usize;
-    let doc = match lopdf::Document::load(path) {
+    let options = lopdf::LoadOptions {
+        password: password.map(str::to_string),
+        ..Default::default()
+    };
+    let doc = match lopdf::Document::load_with_options(path, options) {
         Ok(doc) if doc.is_encrypted() || doc.page_iter().count() == page_count => doc,
         _ => reload_objects(base_doc)?,
     };

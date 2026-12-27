@@ -25,6 +25,7 @@
     type MarkdownTabState,
     restoreMarkdownTab,
   } from "./lib/markdownTabState";
+  import { unsupportedCharactersMessage } from "./lib/markdownPdfReport";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
   import { floatingPop, modalBackdrop, modalPop } from "./lib/motion";
   import { withOrderedWrites } from "./lib/orderedWrites";
@@ -912,11 +913,12 @@
     if (!targetPath) return;
     try {
       errorMessage = null;
-      await ipc.exportMarkdownToPdf(
+      const report = await ipc.exportMarkdownToPdf(
         activeMarkdownTab.content,
         activeMarkdownTab.path,
         targetPath,
       );
+      errorMessage = unsupportedCharactersMessage(report, "shown in the PDF");
     } catch (err) {
       errorMessage = formatError(err);
     }
@@ -927,23 +929,18 @@
     if (activeMarkdownTab) {
       try {
         errorMessage = null;
-        await ipc.printMarkdownDocument(
+        const report = await ipc.printMarkdownDocument(
           activeMarkdownTab.content,
           activeMarkdownTab.path,
           activeMarkdownTab.title,
         );
+        errorMessage = unsupportedCharactersMessage(report, "printed");
       } catch (err) {
         errorMessage = formatError(err);
       }
       return;
     }
-    if (!activePdfSession || activePdfSession.locked || !activePdfSession.docId) return;
-    try {
-      errorMessage = null;
-      await ipc.printPdfDocument(activePdfSession.docId);
-    } catch (err) {
-      errorMessage = formatError(err);
-    }
+    await (await committedPdfSession())?.print();
   }
 
   async function handleRevealInExplorer(path: string) {

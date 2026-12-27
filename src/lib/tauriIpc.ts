@@ -11,6 +11,7 @@ import type {
   ExternalPdfChange,
   JazzDocsIpc,
   MarkdownDocument,
+  MarkdownPdfReport,
   MarkdownTemplateCatalog,
   OpenPdfResponse,
   PdfDocumentInfo,
@@ -245,15 +246,15 @@ export function createTauriIpc(): JazzDocsIpc {
     closePdfDocument(docId: string) {
       return invoke<void>("close_pdf_document", { docId });
     },
-    printPdfDocument(docId: string) {
-      return invoke<void>("print_pdf_document", { docId });
+    printPdfDocument(docId: string, data: PdfOverlayData) {
+      return invoke<void>("print_pdf_document", { docId, data });
     },
     exportMarkdownToPdf(
       content: string,
       sourcePath: string | null,
       outputPath: string,
     ) {
-      return invoke<void>("export_markdown_to_pdf", {
+      return invoke<MarkdownPdfReport>("export_markdown_to_pdf", {
         content,
         sourcePath,
         outputPath,
@@ -264,7 +265,7 @@ export function createTauriIpc(): JazzDocsIpc {
       sourcePath: string | null,
       title: string,
     ) {
-      return invoke<void>("print_markdown_document", {
+      return invoke<MarkdownPdfReport>("print_markdown_document", {
         content,
         sourcePath,
         title,

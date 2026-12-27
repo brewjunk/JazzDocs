@@ -1,9 +1,7 @@
 use image::{ImageBuffer, Rgba, RgbaImage};
 use jazzdocs_lib::core::{AppCore, CoreError, OpenPdfResponse, PdfDocumentInfo, Theme};
-use jazzdocs_lib::desktop::DesktopAdapter;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
 use tempfile::TempDir;
 
 fn write_solid_png(path: &Path, width: u32, height: u32, rgba: [u8; 4]) {
@@ -218,88 +216,6 @@ fn paginates_long_markdown_cleanly_across_multiple_pages_and_rejects_non_pdf_out
     assert!(!bad_path.exists());
 }
 
-struct RecordingDesktopAdapter {
-    printed_paths: Mutex<Vec<PathBuf>>,
-}
-
-impl RecordingDesktopAdapter {
-    fn new() -> Self {
-        Self {
-            printed_paths: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn printed(&self) -> Vec<PathBuf> {
-        self.printed_paths.lock().expect("lock").clone()
-    }
-}
-
-impl DesktopAdapter for RecordingDesktopAdapter {
-    fn print_document(&self, path: &Path) -> Result<(), CoreError> {
-        self.printed_paths
-            .lock()
-            .expect("lock")
-            .push(path.to_path_buf());
-        Ok(())
-    }
-
-    fn share_via_default_mail(&self, _path: &Path, _subject: &str) -> Result<Option<String>, CoreError> {
-        Ok(None)
-    }
-
-    fn copy_file_to_clipboard(&self, _path: &Path) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn open_url_in_browser(&self, _url: &str) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn reveal_in_explorer(&self, _path: &Path) -> Result<(), CoreError> {
-        Ok(())
-    }
-}
-
-#[test]
-fn prints_active_markdown_document_as_light_paper_pdf_via_desktop_adapter() {
-    let data_dir = TempDir::new().expect("temp data dir");
-    let docs_dir = TempDir::new().expect("temp docs dir");
-    let adapter = Arc::new(RecordingDesktopAdapter::new());
-    let core = AppCore::with_desktop_adapter(data_dir.path().to_path_buf(), adapter.clone())
-        .expect("init core with recording adapter");
-
-    core.set_theme(Theme::Dark).expect("enable dark mode");
-
-    let md_path = docs_dir.path().join("notes.md");
-    let markdown = "# Print Me\n\n- [x] Ready for printer";
-    fs::write(&md_path, markdown).expect("write md");
-
-    core.print_markdown_document(markdown, Some(&md_path), "notes.md")
-        .expect("print markdown document");
-
-    let printed = adapter.printed();
-    assert_eq!(printed.len(), 1);
-    let printed_pdf = &printed[0];
-    assert!(printed_pdf.exists(), "generated print PDF must exist");
-    assert_eq!(
-        printed_pdf.extension().and_then(|e| e.to_str()),
-        Some("pdf")
-    );
-
-    // Confirm printed PDF is valid and contains the Markdown text on white paper
-    let doc = open_pdf_doc(&core, printed_pdf);
-    let matches = core
-        .pdf().search_pdf_document(&doc.doc_id, "Ready for printer", false)
-        .expect("search printed pdf");
-    assert!(!matches.is_empty());
-
-    let img = render_page_rgba(&core, &doc.doc_id, 0);
-    assert_eq!(img.get_pixel(4, 4).0, [255, 255, 255, 255]);
-
-    core.pdf().close_pdf_document(&doc.doc_id);
-}
-
-
 /// The same file as `path`, addressed through this machine's own network share.
 #[cfg(windows)]
 fn as_network_path(path: &Path) -> String {
@@ -350,4 +266,88 @@ fn exporting_never_reads_images_from_network_locations() {
     )
     .expect("export a Markdown Document opened from a share");
     assert!(String::from_utf8_lossy(&fs::read(&output).unwrap()).contains("/Subtype /Image"));
+}
+
+/// Exports `markdown`, and checks that each phrase can be found and that something is drawn there.
+fn assert_export_shows(markdown: &str, phrases: &[&str]) -> Vec<String> {
+    let dir = TempDir::new().expect("temp dir");
+    let core = AppCore::new(dir.path().join("data")).expect("init core");
+    let output = dir.path().join("export.pdf");
+    let report = core.export_markdown_to_pdf(markdown, None, &output).expect("export");
+    let doc = open_pdf_doc(&core, &output);
+    for phrase in phrases {
+        let matches =
+            core.pdf().search_pdf_document(&doc.doc_id, phrase, true).expect("search export");
+        let found = matches.first().unwrap_or_else(|| panic!("'{phrase}' is not in the export"));
+        let page = render_page_rgba(&core, &doc.doc_id, found.page_index);
+        let (width, height) = (page.width() as f32, page.height() as f32);
+        let rect = &found.rects[0];
+        let is_drawn = page.enumerate_pixels().any(|(x, y, pixel)| {
+            let (x, y) = (x as f32 / width, y as f32 / height);
+            (rect.left..rect.left + rect.width).contains(&x)
+                && (rect.top..rect.top + rect.height).contains(&y)
+                && pixel.0[0] < 128
+        });
+        assert!(is_drawn, "'{phrase}' is invisible");
+    }
+    report.unsupported_characters
+}
+
+#[test]
+fn exports_cyrillic_greek_polish_and_chinese_text_in_every_style() {
+    let markdown = "# Привет мир\n\n\
+        Zażółć gęślą jaźń, **Ελληνικά κείμενα**, *Курсив* and ***Жирный курсив***.\n\n\
+        - 简体中文\n- 繁體中文\n1. Świętość\n\n> Цитата\n\n\
+        | Имя | 名称 |\n| --- | --- |\n| Łódź | 北京 |\n\n\
+        `код` and [ссылка](https://example.com)\n\n```текст\nпечать(\"你好\")\n```\n";
+    let unsupported = assert_export_shows(
+        markdown,
+        &[
+            "Привет мир", "Zażółć gęślą jaźń", "Ελληνικά κείμενα", "Курсив", "Жирный курсив",
+            "简体中文", "繁體中文", "Świętość", "Цитата", "Имя", "名称", "Łódź", "北京", "код",
+            "ссылка", "текст", "печать", "你好",
+        ],
+    );
+    assert_eq!(unsupported, Vec::<String>::new());
+}
+
+#[test]
+fn chinese_text_without_spaces_wraps_inside_the_margins() {
+    let sentence = "这是一个没有空格的很长的中文段落，用来检查换行。";
+    let dir = TempDir::new().expect("temp dir");
+    let core = AppCore::new(dir.path().join("data")).expect("init core");
+    let output = dir.path().join("export.pdf");
+    let code = format!("```\n{}\n```", "代码".repeat(60));
+    core.export_markdown_to_pdf(&format!("Intro {}\n\n{code}", sentence.repeat(12)), None, &output)
+        .expect("export");
+
+    let doc = open_pdf_doc(&core, &output);
+    let page = render_page_rgba(&core, &doc.doc_id, 0);
+    let ink = |x: u32| (0..page.height()).any(|y| page.get_pixel(x, y).0[0] < 100);
+    // The margins are 54 of 612 points, and one pixel is one point.
+    assert!(!(0..52).chain(562..612).any(ink), "text runs into the margin");
+    assert!((540..558).any(ink), "lines end long before the margin");
+    let first_line_ink = (54..558).rev().find(|x| {
+        (54..69).any(|y| page.get_pixel(*x, y).0[0] < 100)
+    });
+    assert!(first_line_ink > Some(530), "Chinese text must continue on the line of 'Intro'");
+}
+
+#[test]
+fn reports_characters_that_the_export_cannot_show() {
+    let unsupported = assert_export_shows(
+        "Shalom שלום and Żubr\u{200B}\u{FEFF}",
+        &["Shalom ????", "Żubr"],
+    );
+    assert_eq!(unsupported, ["ו", "ל", "ם", "ש"]);
+}
+
+#[test]
+fn an_export_holds_only_the_glyphs_it_needs() {
+    let dir = TempDir::new().expect("temp dir");
+    let core = AppCore::new(dir.path().join("data")).expect("init core");
+    let output = dir.path().join("export.pdf");
+    core.export_markdown_to_pdf("**Привет** 你好世界", None, &output).expect("export");
+    let size = fs::metadata(&output).expect("metadata").len();
+    assert!(size < 60_000, "{size} bytes for a few words");
 }

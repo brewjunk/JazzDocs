@@ -11,10 +11,8 @@ use jazzdocs_lib::core::{
     PdfBookmarkItem, PdfFormFieldKind, PdfImagePlacement, PdfNormalizedPoint, PdfNormalizedRect,
     PdfOverlayData, PdfPageSource, PdfPageSpec, PdfTextEdit, Theme,
 };
-use jazzdocs_lib::desktop::DesktopAdapter;
 use paths::canonical_path;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
 use tempfile::TempDir;
 
 #[test]
@@ -227,77 +225,6 @@ fn searches_text_across_pdf_pages_with_normalized_bounding_boxes() {
         .pdf().search_pdf_document(&doc.doc_id, "", false)
         .expect("empty search")
         .is_empty());
-}
-
-struct RecordingDesktopAdapter {
-    printed_paths: Mutex<Vec<PathBuf>>,
-}
-
-impl RecordingDesktopAdapter {
-    fn new() -> Self {
-        Self {
-            printed_paths: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn printed(&self) -> Vec<PathBuf> {
-        self.printed_paths.lock().expect("lock").clone()
-    }
-}
-
-impl DesktopAdapter for RecordingDesktopAdapter {
-    fn print_document(&self, path: &Path) -> Result<(), CoreError> {
-        self.printed_paths
-            .lock()
-            .expect("lock")
-            .push(path.to_path_buf());
-        Ok(())
-    }
-
-    fn share_via_default_mail(&self, _path: &Path, _subject: &str) -> Result<Option<String>, CoreError> {
-        Ok(None)
-    }
-
-    fn copy_file_to_clipboard(&self, _path: &Path) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn open_url_in_browser(&self, _url: &str) -> Result<(), CoreError> {
-        Ok(())
-    }
-
-    fn reveal_in_explorer(&self, _path: &Path) -> Result<(), CoreError> {
-        Ok(())
-    }
-}
-
-#[test]
-fn prints_active_pdf_document_through_injectable_desktop_adapter() {
-    let data_dir = TempDir::new().expect("temp data dir");
-    let docs_dir = TempDir::new().expect("temp docs dir");
-    let adapter = Arc::new(RecordingDesktopAdapter::new());
-    let core = AppCore::with_desktop_adapter(data_dir.path().to_path_buf(), adapter.clone())
-        .expect("init core with recording adapter");
-
-    let pdf_path = canonical_path(&docs_dir).join("report.pdf");
-    write_test_pdf(&pdf_path, &[PageSpec::letter(vec!["Quarterly Report".to_string()])], None);
-
-    let doc = match core
-        .open_pdf_document(&pdf_path, None)
-        .expect("open pdf")
-    {
-        OpenPdfResponse::Opened { document } => document,
-        other => panic!("expected Opened, got {other:?}"),
-    };
-
-    core.print_pdf_document(&doc.doc_id)
-        .expect("print active pdf");
-    assert_eq!(adapter.printed(), vec![pdf_path]);
-
-    // Closing the document prevents further printing
-    core.pdf().close_pdf_document(&doc.doc_id);
-    assert!(core.print_pdf_document(&doc.doc_id).is_err());
-    assert_eq!(adapter.printed().len(), 1);
 }
 
 #[test]

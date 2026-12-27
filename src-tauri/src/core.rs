@@ -5,7 +5,7 @@ use crate::ipc_validation::{
 };
 use crate::launch::InstanceWindowAdapter;
 use crate::markdown_pdf;
-use crate::pdf::PdfStore;
+use crate::pdf::{PdfStore, PrintJob};
 use crate::recovery::{self, EarlierSnapshots};
 use crate::templates;
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,14 @@ pub enum SaveMarkdownResult {
     },
 }
 
+/// What the user has to know about an exported or printed Markdown **Document**.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownPdfReport {
+    /// The characters that could not be shown and were replaced with a question mark.
+    pub unsupported_characters: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalMarkdownChange {
     pub path: String,
@@ -204,6 +212,8 @@ impl AppCore {
         desktop_adapter: Arc<dyn DesktopAdapter>,
     ) -> Result<Self, CoreError> {
         fs::create_dir_all(&app_data_dir)?;
+        // Earlier versions kept the copies they printed.
+        let _ = fs::remove_dir_all(app_data_dir.join("print"));
         let pdf_store = PdfStore::new(app_data_dir.clone());
         Ok(Self {
             app_data_dir,
@@ -496,9 +506,10 @@ impl AppCore {
         Ok(response)
     }
 
-    pub fn print_pdf_document(&self, doc_id: &str) -> Result<(), CoreError> {
-        let path = self.pdf_store.open_pdf_path(doc_id)?;
-        self.desktop_adapter.print_document(&path)
+    /// Prints the **PDF Document** with the edits in `data`, saved or not.
+    pub fn print_pdf_document(&self, doc_id: &str, data: PdfOverlayData) -> Result<(), CoreError> {
+        let job = self.pdf_store.start_print_job(doc_id, data)?;
+        self.desktop_adapter.print_document(&job)
     }
 
     pub fn share_document(
@@ -590,14 +601,15 @@ impl AppCore {
         content: &str,
         source_path: Option<&Path>,
         output_path: &Path,
-    ) -> Result<(), CoreError> {
+    ) -> Result<MarkdownPdfReport, CoreError> {
         let validated_source = validate_optional_markdown_source(source_path)?;
         let output_path =
             ipc_validation::validate_writable_file_path(output_path, PDF_EXTENSIONS)?;
-        let pdf_bytes =
-            markdown_pdf::render_markdown_to_pdf_bytes(content, validated_source.as_deref())?;
-        fs_util::write_document_atomic(&output_path, &pdf_bytes)?;
-        Ok(())
+        let pdf = markdown_pdf::render_markdown_to_pdf_bytes(content, validated_source.as_deref())?;
+        fs_util::write_document_atomic(&output_path, &pdf.bytes)?;
+        Ok(MarkdownPdfReport {
+            unsupported_characters: pdf.unsupported_characters,
+        })
     }
 
     pub fn print_markdown_document(
@@ -605,19 +617,14 @@ impl AppCore {
         content: &str,
         source_path: Option<&Path>,
         title: &str,
-    ) -> Result<(), CoreError> {
+    ) -> Result<MarkdownPdfReport, CoreError> {
         let validated_source = validate_optional_markdown_source(source_path)?;
-        let print_dir = self.app_data_dir.join("print");
-        fs::create_dir_all(&print_dir)?;
-        prune_old_print_pdfs(&print_dir, 5);
-        let stem = sanitize_print_stem(title);
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let temp_pdf_path = print_dir.join(format!("{stem}-{nonce}.pdf"));
-        self.export_markdown_to_pdf(content, validated_source.as_deref(), &temp_pdf_path)?;
-        self.desktop_adapter.print_document(&temp_pdf_path)
+        let pdf = markdown_pdf::render_markdown_to_pdf_bytes(content, validated_source.as_deref())?;
+        let job = PrintJob::from_pdf_bytes(title, pdf.bytes)?;
+        self.desktop_adapter.print_document(&job)?;
+        Ok(MarkdownPdfReport {
+            unsupported_characters: pdf.unsupported_characters,
+        })
     }
 
     /// Replaces whatever is at `path` and tells no window. Windows save with
@@ -845,56 +852,4 @@ fn paths_equal(a: &str, b: &str) -> bool {
 
 fn normalize_path_key(path: &str) -> String {
     fs_util::normalize_path_key(path)
-}
-
-fn sanitize_print_stem(title: &str) -> String {
-    let raw_stem = Path::new(title)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Document");
-    let cleaned: String = raw_stem
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "Document".to_string()
-    } else {
-        cleaned
-    }
-}
-
-fn prune_old_print_pdfs(print_dir: &Path, keep_recent: usize) {
-    let Ok(entries) = fs::read_dir(print_dir) else {
-        return;
-    };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-        })
-        .map(|e| {
-            let mtime = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            (mtime, e.path())
-        })
-        .collect();
-
-    if files.len() <= keep_recent {
-        return;
-    }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, stale_path) in files.into_iter().skip(keep_recent) {
-        let _ = fs::remove_file(stale_path);
-    }
 }

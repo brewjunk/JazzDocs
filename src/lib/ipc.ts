@@ -302,6 +302,11 @@ export interface PdfSearchMatch {
   rects: PdfNormalizedRect[];
 }
 
+export interface MarkdownPdfReport {
+  /** The characters that could not be shown and were replaced with a question mark. */
+  unsupportedCharacters: string[];
+}
+
 export interface JazzDocsIpc {
   getPreferences(): Promise<AppPreferences>;
   setTheme(theme: Theme): Promise<AppPreferences>;
@@ -397,17 +402,18 @@ export interface JazzDocsIpc {
   clearPdfOverlay(docId: string): Promise<PdfDocumentInfo>;
   readImageAsDataUrl(path: string): Promise<string>;
   closePdfDocument(docId: string): Promise<void>;
-  printPdfDocument(docId: string): Promise<void>;
+  /** Prints the edits in `data`, saved or not. The PDF Document itself does not change. */
+  printPdfDocument(docId: string, data: PdfOverlayData): Promise<void>;
   exportMarkdownToPdf(
     content: string,
     sourcePath: string | null,
     outputPath: string,
-  ): Promise<void>;
+  ): Promise<MarkdownPdfReport>;
   printMarkdownDocument(
     content: string,
     sourcePath: string | null,
     title: string,
-  ): Promise<void>;
+  ): Promise<MarkdownPdfReport>;
   shareDocument(request: ShareDocumentRequest): Promise<ShareDocumentResponse>;
   revealInExplorer(path: string): Promise<void>;
   openExternalUrl(url: string): Promise<void>;

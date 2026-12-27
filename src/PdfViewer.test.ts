@@ -266,14 +266,14 @@ describe("PDF Document Viewer — Cross-Page Ctrl+F Search & Ctrl+P Print", () =
     // Ctrl+P prints the active PDF Document via IPC
     await user.keyboard("{Control>}p{/Control}");
     await waitFor(() => {
-      expect(fake.printedPdfDocIds).toHaveLength(1);
+      expect(fake.printedPdfDocuments).toHaveLength(1);
     });
 
     // File -> Print… also dispatches print
     await user.click(screen.getByRole("button", { name: "File" }));
     await user.click(screen.getByRole("menuitem", { name: /Print/i }));
     await waitFor(() => {
-      expect(fake.printedPdfDocIds).toHaveLength(2);
+      expect(fake.printedPdfDocuments).toHaveLength(2);
     });
   });
 

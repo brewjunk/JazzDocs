@@ -7,6 +7,7 @@ use jazzdocs_lib::core::{
     ShareBlockedReason, ShareChannel, ShareDocumentRequest, ShareDocumentResponse, Theme,
 };
 use jazzdocs_lib::desktop::DesktopAdapter;
+use jazzdocs_lib::pdf::PrintJob;
 use paths::canonical_path;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -435,7 +436,6 @@ fn clearing_recovery_cache_prevents_restoring_discarded_snapshot_on_later_crash(
 
 #[derive(Default)]
 struct RecordingDesktopAdapter {
-    printed_paths: Mutex<Vec<PathBuf>>,
     default_mail_shares: Mutex<Vec<(PathBuf, String)>>,
     clipboard_files: Mutex<Vec<PathBuf>>,
     opened_urls: Mutex<Vec<String>>,
@@ -460,11 +460,7 @@ impl RecordingDesktopAdapter {
 }
 
 impl DesktopAdapter for RecordingDesktopAdapter {
-    fn print_document(&self, path: &Path) -> Result<(), CoreError> {
-        self.printed_paths
-            .lock()
-            .expect("lock")
-            .push(path.to_path_buf());
+    fn print_document(&self, _job: &PrintJob) -> Result<(), CoreError> {
         Ok(())
     }
 

@@ -2,6 +2,8 @@
 //! really are on the page, so these tests do not repeat the calculation that they check.
 
 mod common;
+#[path = "common/printing.rs"]
+mod printing;
 
 use common::pdf_fixtures::{write_test_pdf, ExpectEmbedded, PageSpec};
 use image::{DynamicImage, RgbaImage};
@@ -9,7 +11,8 @@ use jazzdocs_lib::core::{
     AppCore, OpenPdfResponse, PdfAnnotation, PdfAnnotationKind, PdfDocumentInfo, PdfImagePlacement,
     PdfNormalizedPoint, PdfNormalizedRect, PdfOverlayData, PdfPageSource, PdfPageSpec,
 };
-use jazzdocs_lib::pdf::render_pdf_file_for_print;
+use jazzdocs_lib::pdf::PrintJob;
+use printing::print_page;
 use lopdf::{dictionary, Dictionary, Document, Object};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
@@ -52,12 +55,9 @@ impl Fixture {
 
     /// The saved page with its **Annotations** drawn by PDFium, like in another viewer.
     fn print(&self) -> RgbaImage {
-        let page = render_pdf_file_for_print(&self.path, 0, 0, 1000, 1000).expect("print").remove(0);
-        let mut pixels = page.bgra_bytes;
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        RgbaImage::from_raw(page.width, page.height, pixels).expect("bitmap")
+        let bytes = std::fs::read(&self.path).expect("read pdf");
+        let job = PrintJob::from_pdf_bytes("rotated.pdf", bytes).expect("start printing");
+        print_page(&job, 0)
     }
 }
 
