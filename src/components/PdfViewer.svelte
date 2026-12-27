@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type {
     JazzDocsIpc,
     PdfAnnotation,
     PdfBookmarkItem,
-    PdfFormFieldInfo,
     PdfImagePlacement,
     PdfNormalizedPoint,
     PdfNormalizedRect,
@@ -63,6 +62,7 @@
     renameBookmarkInTree,
     reorderBookmarkInTree,
   } from "../lib/pdfBookmarks";
+  import { PdfFormFilling } from "../lib/pdfFormFilling.svelte";
   import { PdfPageView } from "../lib/pdfPageView.svelte";
   import { PdfSearch } from "../lib/pdfSearch.svelte";
   import type { PdfViewerHost } from "../lib/pdfViewerHost";
@@ -73,13 +73,14 @@
     type PdfPageLayout,
   } from "../lib/pdfViewport";
   import { keepTyping } from "../lib/keepTyping";
-  import { followId, followKeys, type PdfFollowedIds } from "../lib/pdfNewerEdits";
+  import { followId, type PdfFollowedIds } from "../lib/pdfNewerEdits";
   import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
   import BookmarksDrawer from "./BookmarksDrawer.svelte";
   import FindReplaceBar from "./FindReplaceBar.svelte";
   import PdfAnnotationStrip, {
     type PdfAnnotationTool,
   } from "./PdfAnnotationStrip.svelte";
+  import PdfFormLayer from "./PdfFormLayer.svelte";
   import PdfPageManager from "./PdfPageManager.svelte";
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
   import PdfSearchLayer from "./PdfSearchLayer.svelte";
@@ -120,7 +121,6 @@
   const annotations = $derived(session.annotations);
   const textEdits = $derived(session.textEdits);
   const images = $derived(session.images);
-  const formFields = $derived(session.formFields);
   const locked = $derived(session.locked);
   const incorrectPassword = $derived(session.incorrectPassword);
   const passwordAttemptSeq = $derived(session.passwordAttemptSeq);
@@ -148,9 +148,6 @@
   }
   function onImagesChange(next: PdfImagePlacement[]) {
     session.setImages(next);
-  }
-  function onFormFieldsChange(next: PdfFormFieldInfo[]) {
-    session.setFormFields(next);
   }
   function onRotatePages(selectedIndices: number[], deltaDegrees: number) {
     return session.rotatePages(selectedIndices, deltaDegrees);
@@ -233,10 +230,6 @@
     currentRect: PdfNormalizedRect;
   } | null>(null);
 
-  let formTextDrafts = $state<Record<string, string>>({});
-  /** The values the drafts started from. A draft that differs has text not committed yet. */
-  let committedFormTexts: Record<string, string> = {};
-
   let activeWindowDragCleanup: (() => void) | null = null;
 
   const pageTextBlockCache = new Map<number, PdfTextBlock[]>();
@@ -291,7 +284,6 @@
 
   const annotationsByPage = $derived(groupByPage(annotations));
   const imagesByPage = $derived(groupByPage(images));
-  const formFieldsByPage = $derived(groupByPage(formFields));
 
   const renderedVisiblePages = $derived.by(() => {
     void textBlockRevision;
@@ -302,7 +294,6 @@
         textBlocks: pageTextBlockCache.get(pageIndex) ?? [],
         pageAnnotations: annotationsByPage.get(pageIndex) ?? [],
         pageImages: imagesByPage.get(pageIndex) ?? [],
-        pageFormFields: formFieldsByPage.get(pageIndex) ?? [],
       };
     });
   });
@@ -340,7 +331,7 @@
     bookmarksDrawerRef?.commitPendingRename();
     bookmarksDrawerRef?.commitPendingNoteEdit();
     commitAnnotationText();
-    commitAllFormTextDrafts();
+    forms.commitAll();
     void commitTextBlockEdit();
     await editedSession.changesApplied();
   }
@@ -706,55 +697,6 @@
       selectedImageId = null;
     }
     onImagesChange(images.filter((item) => item.id !== id));
-  }
-
-  function commitFormTextField(field: PdfFormFieldInfo) {
-    const draft = formTextDrafts[field.id];
-    if (draft === undefined || draft === field.value) return;
-    onFormFieldsChange(
-      formFields.map((f) => (f.id === field.id ? { ...f, value: draft } : f)),
-    );
-  }
-
-  function commitAllFormTextDrafts() {
-    let changed = false;
-    const next = formFields.map((f) => {
-      if (f.kind !== "text") return f;
-      const draft = formTextDrafts[f.id];
-      if (draft !== undefined && draft !== f.value) {
-        changed = true;
-        return { ...f, value: draft };
-      }
-      return f;
-    });
-    if (changed) {
-      onFormFieldsChange(next);
-    }
-  }
-
-  function handleToggleFormCheckbox(field: PdfFormFieldInfo, checked: boolean) {
-    if (field.readOnly || field.checked === checked) return;
-    onFormFieldsChange(
-      formFields.map((f) => (f.id === field.id ? { ...f, checked } : f)),
-    );
-  }
-
-  function handleSelectFormRadio(field: PdfFormFieldInfo) {
-    if (field.readOnly || field.checked) return;
-    onFormFieldsChange(
-      formFields.map((f) =>
-        f.kind === "radio" && f.name === field.name
-          ? { ...f, checked: f.id === field.id }
-          : f,
-      ),
-    );
-  }
-
-  function handleSelectFormOption(field: PdfFormFieldInfo, value: string) {
-    if (field.readOnly || field.value === value) return;
-    onFormFieldsChange(
-      formFields.map((f) => (f.id === field.id ? { ...f, value } : f)),
-    );
   }
 
   function handleSelectInkColor(colorHex: string) {
@@ -1335,26 +1277,16 @@
   /** Goes on with the same items after saving gave them other ids. */
   async function followIds(ids: PdfFollowedIds) {
     const keepTypingTextBox = keepTyping(textBoxTextareaEl);
-    const formInput =
-      document.activeElement?.closest<HTMLInputElement>("[data-field-id]") ?? null;
-    const formFieldId = followId(ids.formFields, formInput?.dataset.fieldId ?? null);
-    const keepTypingInForm = keepTyping(formInput);
     selectedAnnotationId = followId(ids.annotations, selectedAnnotationId);
     lastDraftAnnotationId = followId(ids.annotations, lastDraftAnnotationId);
     if (textBoxDrag) {
       const id = followId(ids.annotations, textBoxDrag.id);
       textBoxDrag = id === null ? null : { ...textBoxDrag, id };
     }
-    formTextDrafts = followKeys(ids.formFields, formTextDrafts);
-    committedFormTexts = followKeys(ids.formFields, committedFormTexts);
+    void forms.followIds(ids, view.scrollContainer);
     void bookmarksDrawerRef?.followIds(ids);
     await tick();
     keepTypingTextBox(textBoxTextareaEl);
-    if (formFieldId !== null) {
-      keepTypingInForm(
-        view.scrollContainer?.querySelector<HTMLInputElement>(`[data-field-id="${formFieldId}"]`),
-      );
-    }
   }
 
   $effect(() => session.onIdsFollowed((ids) => void followIds(ids)));
@@ -1377,8 +1309,7 @@
       selectedImageId = null;
       editingTextBlock = null;
       editingTextDraft = "";
-      formTextDrafts = {};
-      committedFormTexts = {};
+      forms.reset();
       textDraft = "";
       activeWindowDragCleanup?.();
       activeWindowDragCleanup = null;
@@ -1414,24 +1345,8 @@
   const view = new PdfPageView(host, () =>
     activeTool === "editText" ? requestVisibleTextBlocks : null,
   );
+  const forms = new PdfFormFilling(host);
   const search = new PdfSearch(host, view, () => findBarOpen);
-
-  // Sync form text drafts whenever formFields change (including Undo/Redo and save), except where
-  // the user is typing
-  $effect(() => {
-    const drafts = untrack(() => formTextDrafts);
-    const nextDrafts: Record<string, string> = {};
-    const nextCommitted: Record<string, string> = {};
-    for (const f of formFields) {
-      if (f.kind !== "text") continue;
-      const draft = drafts[f.id];
-      const isTyping = draft !== undefined && draft !== committedFormTexts[f.id];
-      nextDrafts[f.id] = isTyping ? draft : f.value;
-      nextCommitted[f.id] = f.value;
-    }
-    formTextDrafts = nextDrafts;
-    committedFormTexts = nextCommitted;
-  });
 
   // Clear selected image if removed via Undo/Redo
   $effect(() => {
@@ -2281,125 +2196,12 @@
               </div>
             {/if}
 
-            {#if item.pageFormFields.length > 0}
-              <div
-                data-testid="pdf-acroform-layer"
-                class="pointer-events-none absolute inset-0 z-10"
-              >
-                {#each item.pageFormFields as field (field.id)}
-                  <div
-                    style={`left: ${field.rect.left * 100}%; top: ${field.rect.top * 100}%; width: ${field.rect.width * 100}%; height: ${field.rect.height * 100}%;`}
-                    class={`${suppressAnnotationClicks ? "pointer-events-none" : "pointer-events-auto"} absolute flex items-center`}
-                    onmousedown={(e) => {
-                      if (!suppressAnnotationClicks) e.stopPropagation();
-                    }}
-                    onclick={(e) => e.stopPropagation()}
-                    role="presentation"
-                  >
-                    {#if field.kind === "text"}
-                      {#if field.multiline}
-                        <textarea
-                          data-testid="pdf-form-field"
-                          data-field-id={field.id}
-                          data-field-name={field.name}
-                          data-field-kind="text"
-                          aria-label={field.name}
-                          disabled={field.readOnly}
-                          value={formTextDrafts[field.id] ?? field.value}
-                          oninput={(e) => {
-                            formTextDrafts = {
-                              ...formTextDrafts,
-                              [field.id]: (e.currentTarget as HTMLTextAreaElement).value,
-                            };
-                          }}
-                          onblur={() => commitFormTextField(field)}
-                          class="h-full w-full resize-none rounded-[2px] border border-blue-400/70 bg-white/95 px-1 py-0.5 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
-                        ></textarea>
-                      {:else}
-                        <input
-                          type="text"
-                          data-testid="pdf-form-field"
-                          data-field-id={field.id}
-                          data-field-name={field.name}
-                          data-field-kind="text"
-                          aria-label={field.name}
-                          disabled={field.readOnly}
-                          value={formTextDrafts[field.id] ?? field.value}
-                          oninput={(e) => {
-                            formTextDrafts = {
-                              ...formTextDrafts,
-                              [field.id]: (e.currentTarget as HTMLInputElement).value,
-                            };
-                          }}
-                          onblur={() => commitFormTextField(field)}
-                          onkeydown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              commitFormTextField(field);
-                            }
-                          }}
-                          class="h-full w-full rounded-[2px] border border-blue-400/70 bg-white/95 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
-                        />
-                      {/if}
-                    {:else if field.kind === "checkbox"}
-                      <input
-                        type="checkbox"
-                        data-testid="pdf-form-field"
-                        data-field-id={field.id}
-                        data-field-name={field.name}
-                        data-field-kind="checkbox"
-                        aria-label={field.name}
-                        disabled={field.readOnly}
-                        checked={field.checked}
-                        onchange={(e) =>
-                          handleToggleFormCheckbox(
-                            field,
-                            (e.currentTarget as HTMLInputElement).checked,
-                          )
-                        }
-                        class="h-full w-full cursor-pointer accent-blue-600"
-                      />
-                    {:else if field.kind === "radio"}
-                      <input
-                        type="radio"
-                        data-testid="pdf-form-field"
-                        data-field-id={field.id}
-                        data-field-name={field.name}
-                        data-field-kind="radio"
-                        name={`pdf-radio-${docId}-${field.name}`}
-                        value={field.exportValue}
-                        aria-label={`${field.name} ${field.exportValue}`}
-                        disabled={field.readOnly}
-                        checked={field.checked}
-                        onchange={() => handleSelectFormRadio(field)}
-                        class="h-full w-full cursor-pointer accent-blue-600"
-                      />
-                    {:else if field.kind === "select"}
-                      <select
-                        data-testid="pdf-form-field"
-                        data-field-id={field.id}
-                        data-field-name={field.name}
-                        data-field-kind="select"
-                        aria-label={field.name}
-                        disabled={field.readOnly}
-                        value={field.value}
-                        onchange={(e) =>
-                          handleSelectFormOption(
-                            field,
-                            (e.currentTarget as HTMLSelectElement).value,
-                          )
-                        }
-                        class="h-full w-full rounded-[2px] border border-blue-400/70 bg-white/95 px-1 text-xs text-zinc-900 outline-none focus:border-blue-600 focus:bg-white"
-                      >
-                        {#each field.options as option (option)}
-                          <option value={option}>{option}</option>
-                        {/each}
-                      </select>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            {/if}
+            <PdfFormLayer
+              {forms}
+              pageIndex={item.layout.pageIndex}
+              {docId}
+              clickThrough={suppressAnnotationClicks}
+            />
           </div>
         {/each}
       </div>
