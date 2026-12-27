@@ -28,7 +28,7 @@ gh release list --limit 5
   1. Review `git diff` to verify no secrets, temporary files, or unintended edits are included.
   2. Run `npm run verify` if code or config files changed and verification has not already passed on the current working tree.
   3. Draft a concise Conventional Commit message (`feat:`, `fix:`, `chore:`, `docs:`, etc.) grounded in the actual diff and recent conversation context.
-  4. Stage, commit, and push to the current branch:
+  4. Stage, commit, and push to the current branch: ( IMPORTANT : Before committing or pushing, always run `.\scripts\verify.ps1` and fix any failures. Do not push if verification fails.)
 
 ```powershell
 git add -A
