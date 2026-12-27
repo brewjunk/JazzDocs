@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "./App.svelte";
@@ -519,19 +519,19 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     await screen.findByRole("img", { name: /Page 1 of 1/i });
     expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
 
-    // Open contextual annotation strip via View -> Annotate PDF
+    // Open contextual annotation strip via View -> Edit Mode
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(
-      screen.getByRole("menuitemcheckbox", { name: /Annotate PDF/i }),
+      screen.getByRole("menuitemcheckbox", { name: /Edit Mode/i }),
     );
     expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
 
-    // Switching to a Markdown Document hides the PDF annotation strip and disables Annotate PDF
+    // Switching to a Markdown Document hides the PDF annotation strip and disables Edit Mode
     await user.click(screen.getByRole("tab", { name: /notes\.md/i }));
     expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "View" }));
     expect(
-      screen.getByRole("menuitemcheckbox", { name: /Annotate PDF/i }),
+      screen.getByRole("menuitemcheckbox", { name: /Edit Mode/i }),
     ).toBeDisabled();
     await user.keyboard("{Escape}");
 
@@ -554,14 +554,63 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     await user.click(editMode);
     expect(screen.getByRole("button", { name: "Select" })).toHaveAttribute("aria-pressed", "true");
 
-    // The right-click menu offers it as Edit Document
-    expect(fake.contextMenuItem).toEqual({ label: "Edit Document", checked: true });
+    // The right-click menu offers it as Edit Mode
+    expect(fake.contextMenuItem).toEqual({ label: "Edit Mode", checked: true });
     fake.pickContextMenuItem();
     await waitFor(() => expect(editMode).not.toBeChecked());
-    expect(fake.contextMenuItem).toEqual({ label: "Edit Document", checked: false });
+    expect(fake.contextMenuItem).toEqual({ label: "Edit Mode", checked: false });
 
     await user.click(screen.getByRole("tab", { name: /notes\.md/i }));
     expect(screen.queryByRole("switch", { name: "Edit Mode" })).not.toBeInTheDocument();
+  });
+
+  it("shows the Edit Mode Guide with Edit Mode until the user turns it off", async () => {
+    window.localStorage.removeItem("jazzdocs.hideEditModeGuide");
+    const fake = createFakeIpc({
+      pdfs: { "C:/Docs/article.pdf": { pages: [{ text: "Page 1" }] } },
+      initialLaunchPaths: ["C:/Docs/article.pdf"],
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    const guide = () => screen.queryByRole("dialog", { name: "Edit Mode Guide" });
+    await screen.findByRole("img", { name: /Page 1 of 1/i });
+    expect(guide()).not.toBeInTheDocument();
+
+    // The guide is walked through to its end
+    const editMode = screen.getByRole("switch", { name: "Edit Mode" });
+    await user.click(editMode);
+    for (const title of ["Mark up text", "Draw anywhere", "Add something new", "Change the words"]) {
+      expect(within(guide()!).getByRole("heading", { name: title })).toBeInTheDocument();
+      await user.click(within(guide()!).getByRole("button", { name: "Next" }));
+    }
+    expect(within(guide()!).getByRole("heading", { name: "Undo and save" })).toBeInTheDocument();
+    await user.click(within(guide()!).getByRole("button", { name: "Done" }));
+    expect(guide()).not.toBeInTheDocument();
+    expect(editMode).toBeChecked();
+
+    // It comes back with Edit Mode, and closing it leaves Edit Mode on
+    await user.click(editMode);
+    await user.click(editMode);
+    await user.keyboard("{Escape}");
+    expect(guide()).not.toBeInTheDocument();
+    expect(editMode).toBeChecked();
+
+    await user.click(editMode);
+    await user.click(editMode);
+    await user.click(within(guide()!).getByRole("checkbox", { name: "Don't show this again" }));
+    await user.click(within(guide()!).getByRole("button", { name: "Close Edit Mode Guide" }));
+    await user.click(editMode);
+    await user.click(editMode);
+    expect(editMode).toBeChecked();
+    expect(guide()).not.toBeInTheDocument();
+
+    // The Help menu still has it, and the choice can be taken back there
+    await user.click(screen.getByRole("button", { name: "Help" }));
+    await user.click(screen.getByRole("menuitem", { name: "Edit Mode Guide" }));
+    const choice = within(guide()!).getByRole("checkbox", { name: "Don't show this again" });
+    expect(choice).toBeChecked();
+    await user.click(choice);
+    expect(window.localStorage.getItem("jazzdocs.hideEditModeGuide")).toBeNull();
   });
 
   it("creates, recolors, and deletes Highlights, Underlines, Strikethroughs, attached Notes, and standalone Notes with Drawer navigation, Undo/Redo, and Ctrl+S save", { timeout: 15_000 }, async () => {
@@ -755,7 +804,7 @@ describe("PDF Document Viewer — Contextual Annotation Strip, Text Annotations 
     // Open contextual PDF annotation strip
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(
-      screen.getByRole("menuitemcheckbox", { name: /Annotate PDF/i }),
+      screen.getByRole("menuitemcheckbox", { name: /Edit Mode/i }),
     );
     expect(await screen.findByTestId("pdf-annotation-strip")).toBeInTheDocument();
 

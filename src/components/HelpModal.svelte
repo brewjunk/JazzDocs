@@ -79,7 +79,7 @@
             <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+B</kbd>
           </div>
           <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Annotate PDF</span>
+            <span>Edit Mode</span>
             <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+Shift+A</kbd>
           </div>
           <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">

@@ -55,7 +55,7 @@
     onPrint: () => void;
     onShareGmail: () => void;
     onOpenHelp: () => void;
-    onCheckForUpdates: () => void;
+    onOpenEditModeGuide: () => void;
     onOpenAbout: () => void;
     onCloseDocument: () => void;
     onToggleAutoSave: () => void;
@@ -123,7 +123,7 @@
     onPrint,
     onShareGmail,
     onOpenHelp,
-    onCheckForUpdates,
+    onOpenEditModeGuide,
     onOpenAbout,
     onCloseDocument,
     onToggleAutoSave,
@@ -530,7 +530,7 @@
             onclick={onToggleAnnotationStrip}
             class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
-            <span>Annotate PDF</span>
+            <span>Edit Mode</span>
             <span class="flex items-center gap-2 text-zinc-400">
               <span>Ctrl+Shift+A</span>
               <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
@@ -681,10 +681,10 @@
           <button
             type="button"
             role="menuitem"
-            onclick={onCheckForUpdates}
+            onclick={onOpenEditModeGuide}
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
-            <span>Check for Updates…</span>
+            <span>Edit Mode Guide</span>
           </button>
           <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
           <button

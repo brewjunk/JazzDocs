@@ -2,6 +2,7 @@
   import { onMount, untrack } from "svelte";
   import AboutModal from "./components/AboutModal.svelte";
   import FloatingZoomSlider from "./components/FloatingZoomSlider.svelte";
+  import EditModeGuideModal from "./components/EditModeGuideModal.svelte";
   import HelpModal from "./components/HelpModal.svelte";
   import MarkdownEditor, {
     MARKDOWN_MAX_ZOOM,
@@ -15,7 +16,6 @@
   } from "./components/TemplatePickerModal.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
   import UnsavedChangesModal from "./components/UnsavedChangesModal.svelte";
-  import UpdateModal from "./components/UpdateModal.svelte";
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
   import { AppStartup } from "./lib/appStartup.svelte";
@@ -23,6 +23,7 @@
   import { DocumentOpening } from "./lib/documentOpening.svelte";
   import { DocumentRecovery } from "./lib/documentRecovery.svelte";
   import { DocumentSaving } from "./lib/documentSaving.svelte";
+  import { EditModeGuide } from "./lib/editModeGuide.svelte";
   import { acceptDiskVersion, keepOwnVersion } from "./lib/markdownTabState";
   import { unsupportedCharactersMessage } from "./lib/markdownPdfReport";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
@@ -66,8 +67,8 @@
 
   let openMenu = $state<MenuId>(null);
   let helpModalOpen = $state(false);
+  const editModeGuide = new EditModeGuide();
   let aboutModalOpen = $state(false);
-  let updateModalOpen = $state(false);
   let templatePickerOpen = $state(false);
   let templateCatalog = $state<MarkdownTemplateInfo[]>([]);
   let templateCustomDir = $state("");
@@ -693,8 +694,14 @@
   function handleToggleAnnotationStrip() {
     openMenu = null;
     if (!activePdfSession || activePdfSession.locked) return;
-    if (activePdfSession.annotationStripOpen) pdfViewerRef?.leaveEditMode();
-    else activePdfSession.annotationStripOpen = true;
+    if (activePdfSession.annotationStripOpen) {
+      pdfViewerRef?.leaveEditMode();
+      editModeGuide.close();
+    } else {
+      activePdfSession.annotationStripOpen = true;
+      dismissPdfFirstTimeTip();
+      editModeGuide.showWithEditMode();
+    }
   }
 
   function handleTogglePageManager() {
@@ -851,6 +858,10 @@
         shareDialog = null;
         return;
       }
+      if (editModeGuide.isOpen) {
+        editModeGuide.close();
+        return;
+      }
       if (pdfFirstTimeTipOpen) {
         dismissPdfFirstTimeTip();
         return;
@@ -861,10 +872,6 @@
       }
       if (aboutModalOpen) {
         aboutModalOpen = false;
-        return;
-      }
-      if (updateModalOpen) {
-        updateModalOpen = false;
         return;
       }
       if (templatePickerOpen) {
@@ -967,7 +974,7 @@
   // The right-click menu offers the same switch as the titlebar. Label and state are separate, so
   // that typing in a Document does not set the entry again.
   const contextMenuLabel = $derived(
-    isMarkdownActive ? "Split View" : canEditPdf ? "Edit Document" : null,
+    isMarkdownActive ? "Split View" : canEditPdf ? "Edit Mode" : null,
   );
   const contextMenuChecked = $derived(
     isMarkdownActive ? splitPaneOpen : (activePdfSession?.annotationStripOpen ?? false),
@@ -1089,9 +1096,9 @@
           openMenu = null;
           helpModalOpen = true;
         }}
-        onCheckForUpdates={() => {
+        onOpenEditModeGuide={() => {
           openMenu = null;
-          updateModalOpen = true;
+          editModeGuide.show();
         }}
         onOpenAbout={() => {
           openMenu = null;
@@ -1492,7 +1499,7 @@
       class="fixed left-1/2 top-1/2 z-40 flex -translate-x-1/2 -translate-y-1/2 items-center gap-3 rounded-xl border border-zinc-200 bg-white/95 px-5 py-3.5 text-xs text-zinc-800 shadow-xl backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
     >
       <span>
-        Press <kbd class="rounded border border-zinc-300 bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100">Ctrl+Shift+A</kbd> to enter PDF annotation &amp; edit mode.
+        Press <kbd class="rounded border border-zinc-300 bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100">Ctrl+Shift+A</kbd> to turn on Edit Mode.
       </span>
       <button
         type="button"
@@ -1605,19 +1612,19 @@
     <HelpModal onClose={() => (helpModalOpen = false)} />
   {/if}
 
+  {#if editModeGuide.isOpen}
+    <EditModeGuideModal
+      hidden={editModeGuide.isHidden}
+      onSetHidden={editModeGuide.setHidden}
+      onClose={editModeGuide.close}
+    />
+  {/if}
+
   {#if aboutModalOpen}
     <AboutModal
       version={APP_VERSION}
       onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
       onClose={() => (aboutModalOpen = false)}
-    />
-  {/if}
-
-  {#if updateModalOpen}
-    <UpdateModal
-      currentVersion={APP_VERSION}
-      onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
-      onClose={() => (updateModalOpen = false)}
     />
   {/if}
 

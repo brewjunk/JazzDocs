@@ -92,16 +92,11 @@ fn tauri_conf_enforces_strict_csp_without_remote_scripts_or_fonts() {
         );
     }
 
-    // connect-src must be restricted to Tauri IPC + GitHub Releases latest API endpoint
+    // connect-src must be restricted to Tauri IPC: the app itself never goes online
     let connect_src = directives
         .get("connect-src")
         .expect("CSP must declare connect-src");
-    let allowed_connect = [
-        "'self'",
-        "ipc:",
-        "http://ipc.localhost",
-        "https://api.github.com/repos/brewjunk/JazzDocs/releases/latest",
-    ];
+    let allowed_connect = ["'self'", "ipc:", "http://ipc.localhost"];
     for required in ["ipc:", "http://ipc.localhost"] {
         assert!(
             connect_src.iter().any(|s| s == required),
