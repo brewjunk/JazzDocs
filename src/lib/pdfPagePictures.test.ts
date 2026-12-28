@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
+import { fakePageDecoding } from "../test/fakePageDecoding";
 import { OpenDocuments } from "./openDocuments.svelte";
 import type { PdfAnnotationEditing } from "./pdfAnnotationEditing.svelte";
 import { paperShape, paperSize } from "./pdfBook";
@@ -19,16 +20,15 @@ const noMarks = {
 };
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   Reflect.deleteProperty(URL, "revokeObjectURL");
 });
 
+const A4 = { widthPt: 595, heightPt: 842 };
+
 /** The pictures for a book of 100 pages. The test changes `view` to move the book. */
-async function picturesAt(spread: number) {
-  const pages = Array.from({ length: PAGE_COUNT }, () => ({
-    widthPt: 595,
-    heightPt: 842,
-    text: "",
-  }));
+async function picturesAt(spread: number, page = A4, screen = { width: 1600, height: 900 }) {
+  const pages = Array.from({ length: PAGE_COUNT }, () => ({ ...page, text: "" }));
   const { fake, host } = createFakeAppHost({ pdfs: { [PDF]: { pages } } });
   const documents = withEffects(() => new OpenDocuments(host));
   const tab = documents.find((await documents.load(PDF))!.id);
@@ -48,7 +48,6 @@ async function picturesAt(spread: number) {
   // jsdom does not have it.
   URL.revokeObjectURL = (url) => void released.push(url);
 
-  const screen = { width: 1600, height: 900 };
   const shape = paperShape(pages);
   const view: BookView = {
     screen,
@@ -152,5 +151,87 @@ describe("The page pictures of Reading Mode", () => {
     expect(asked).toEqual([19]);
     expect(released).toEqual(["blob:page-19"]);
     expect(kept()).toEqual([]);
+  });
+});
+
+const MB = 1024 * 1024;
+const LETTER = { widthPt: 612, heightPt: 792 };
+const LANDSCAPE = { widthPt: 842, heightPt: 595 };
+const FULL_HD = { width: 1920, height: 1080 };
+const UHD = { width: 3840, height: 2160 };
+
+/** A book to zoom. Gives the sizes of all pictures once it rests at a zoom. */
+async function zoomableBook(page: typeof A4, screen: typeof UHD, pixelRatio = 1) {
+  vi.stubGlobal("devicePixelRatio", pixelRatio);
+  const { curl, turning, decodable } = fakePageDecoding();
+  const css = { width: screen.width / pixelRatio, height: screen.height / pixelRatio };
+  const { ipc, pictures, view } = await picturesAt(10, page, css);
+  const shown = new Map<number, { width: number; height: number }>();
+  const render = decodable(ipc.renderPdfPage.getMockImplementation()!);
+  ipc.renderPdfPage.mockImplementation(async (...request) => {
+    const rendered = await render(...request);
+    shown.set(request[1], rendered);
+    return rendered as Awaited<ReturnType<typeof ipc.renderPdfPage>>;
+  });
+  pictures.useCurl(curl);
+  await pictures.prepare();
+  return async (zoom: number) => {
+    view.pictureZoom = zoom;
+    view.paper = paperSize(view.shape, css, zoom);
+    await pictures.prepare();
+    const inView = [shown.get(19)!, shown.get(20)!];
+    const all = [...inView, ...turning.values()];
+    const bytes = all.reduce((sum, { width, height }) => sum + width * height * 4, 0);
+    return { inView, turning, bytes };
+  };
+}
+
+describe("The memory for page pictures", () => {
+  const zooms = Array.from({ length: 25 }, (_, index) => 1 + index / 8);
+  const shapes = [
+    ["A4", A4],
+    ["Letter", LETTER],
+    ["landscape", LANDSCAPE],
+    ["very tall", { widthPt: 200, heightPt: 1000 }],
+  ] as const;
+  const screens = [
+    ["Full HD", FULL_HD, 1],
+    ["4K", UHD, 1],
+    ["4K at 150%", UHD, 1.5],
+  ] as const;
+
+  it.each(
+    shapes.flatMap(([shape, page]) =>
+      screens.map(([name, screen, ratio]) => [shape, name, page, screen, ratio] as const),
+    ),
+  )("stays within the limit for %s pages on %s", async (_, __, page, screen, ratio) => {
+    const sizesAt = await zoomableBook(page, screen, ratio);
+    for (const zoom of zooms) {
+      const { turning, bytes } = await sizesAt(zoom);
+      expect(turning.size).toBe(6);
+      expect(bytes / MB, `at zoom ${zoom}`).toBeLessThanOrEqual(96);
+      // Still a picture that can be recognized.
+      expect(Math.min(...[...turning.values()].map(({ height }) => height))).toBeGreaterThan(500);
+    }
+  });
+
+  it("goes to the pages in view first", async () => {
+    const { inView, turning } = await (await zoomableBook(A4, UHD))(4);
+    expect(inView.map(({ width }) => width)).toEqual([2240, 2240]);
+    expect(turning.get(20)!.width).toBeLessThan(1496);
+    expect(turning.get(20)!.width).toBeGreaterThan(1000);
+  });
+
+  // The sizes from before the limit was kept everywhere.
+  it.each([
+    ["A4 on Full HD", A4, FULL_HD, 1, 736, 736],
+    ["zoomed A4 on Full HD", A4, FULL_HD, 3.5, 2240, 881],
+    ["zoomed A4 on 4K", A4, UHD, 2, 2240, 748],
+    ["zoomed Letter on 4K", LETTER, UHD, 3, 2240, 1227],
+    ["zoomed landscape on 4K", LANDSCAPE, UHD, 4, 2240, 1885],
+  ] as const)("leaves the size as it was with enough room: %s", async (_, page, screen, zoom, shown, turned) => {
+    const { inView, turning } = await (await zoomableBook(page, screen))(zoom);
+    expect(inView.map(({ width }) => width)).toEqual([shown, shown]);
+    expect([19, 20].map((shownPage) => turning.get(shownPage)!.width)).toEqual([turned, turned]);
   });
 });

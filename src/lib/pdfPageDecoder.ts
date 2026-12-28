@@ -29,16 +29,21 @@ export class PdfPageDecoder {
     this.worker.addEventListener("error", () => this.giveUp());
   }
 
-  /** The page, no larger than the given size. Null if there is no picture of it. */
+  /**
+   * The page in the given size. A picture that is only a little wider keeps its own size, unless
+   * it is wider than `maxWidth`. Null if there is no picture of the page.
+   */
   decode(
     { blob, width }: RenderedPdfPage,
     size: { width: number; height: number },
+    maxWidth: number,
   ): Promise<ImageBitmap | null> {
     if (!blob) return Promise.resolve(null);
     const id = ++this.lastId;
     return new Promise((resolve) => {
       this.waiting.set(id, resolve);
-      const request: DecodeRequest = { id, blob, resize: width > size.width * 1.05 ? size : null };
+      const isTooWide = width > Math.min(size.width * 1.05, Math.max(size.width, maxWidth));
+      const request: DecodeRequest = { id, blob, resize: isTooWide ? size : null };
       this.worker.postMessage(request);
     });
   }

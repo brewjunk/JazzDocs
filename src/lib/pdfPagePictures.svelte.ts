@@ -2,6 +2,7 @@ import type { RenderedPdfPage } from "./ipc";
 import type { PdfAnnotationEditing } from "./pdfAnnotationEditing.svelte";
 import {
   type BookSize,
+  maxShownPageBytes,
   MIN_BOOK_ZOOM,
   pageBoxOn,
   paperSize,
@@ -24,6 +25,7 @@ import {
 /** The longest that anything waits for pictures. */
 export const MAX_WAIT_MS = 500;
 const MAX_ATTEMPTS = 3;
+const BYTES_PER_PIXEL = 4;
 
 /** The features that draw something on a page. */
 export interface ReadingModules {
@@ -208,7 +210,17 @@ export class PdfPagePictures {
     const { shape, screen, pictureZoom } = this.look();
     const paper = paperSize(shape, screen, this.isShown(pageIndex) ? pictureZoom : MIN_BOOK_ZOOM);
     const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
-    return computeHiDpiPixelWidth(box.width, window.devicePixelRatio);
+    const wanted = computeHiDpiPixelWidth(box.width, window.devicePixelRatio);
+    // Only a very tall page is ever too large.
+    const mostPixels = maxShownPageBytes(MAX_RENDERED_PAGE_DECODED_BYTES) / BYTES_PER_PIXEL;
+    return Math.min(wanted, Math.floor(Math.sqrt((mostPixels * box.width) / box.height)));
+  }
+
+  /** The bytes that the picture of a page takes while it is shown. */
+  private shownBytesOf(pageIndex: number): number {
+    const { paper } = this.look();
+    const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
+    return (this.pixelWidthOf(pageIndex) ** 2 * box.height * BYTES_PER_PIXEL) / box.width;
   }
 
   private hasPicture(pageIndex: number): boolean {
@@ -217,20 +229,27 @@ export class PdfPagePictures {
     return this.isShown(pageIndex) ? have === want : have >= want;
   }
 
-  /** The size of the picture that turns, and what is on it. */
-  private turningPicture(pageIndex: number): { width: number; height: number; key: string } {
-    const { paper } = this.look();
+  /**
+   * The size of the picture that turns, and what is on it. `maxScale` is the largest scale of the
+   * paper that there is room for.
+   */
+  private turningPicture(pageIndex: number) {
+    const { paper, spread } = this.look();
     const ratio = window.devicePixelRatio || 1;
-    const area = (size: BookSize) => size.width * size.height * ratio * ratio * 4;
-    const scale =
-      ratio * turningPictureScale(area(paper), 2, 6, MAX_RENDERED_PAGE_DECODED_BYTES);
+    const room = turningPictureScale(
+      paper.width * paper.height * ratio * ratio * BYTES_PER_PIXEL,
+      Math.max(0, ...this.pagesOn(spread).map((page) => this.shownBytesOf(page))),
+      MAX_RENDERED_PAGE_DECODED_BYTES,
+    );
+    const scale = ratio * room.scale;
     // No picture turns with more detail than was rendered.
     const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
     const rendered = this.pictures.get(pageIndex)?.pixelWidth ?? 0;
     const fitting = Math.min(scale, rendered / Math.max(1, box.width));
     const width = Math.max(2, Math.round(paper.width * fitting));
     const height = Math.max(2, Math.round(paper.height * fitting));
-    return { width, height, key: `${width}x${height}:${marksKey(this.marksOf(pageIndex))}` };
+    const key = `${width}x${height}:${marksKey(this.marksOf(pageIndex))}`;
+    return { width, height, maxScale: ratio * room.most, key };
   }
 
   private isUploaded(pageIndex: number): boolean {
@@ -338,16 +357,17 @@ export class PdfPagePictures {
     const picture = this.pictures.get(pageIndex);
     if (!picture) return;
     const marks = this.marksOf(pageIndex);
-    const { width, height, key } = this.turningPicture(pageIndex);
+    const { width, height, maxScale, key } = this.turningPicture(pageIndex);
     const { paper } = this.look();
     const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
     const scale = width / paper.width;
     let page: ImageBitmap | null = null;
     try {
-      page = await this.decoder.decode(picture.rendered, {
+      const size = {
         width: Math.max(1, Math.round(box.width * scale)),
         height: Math.max(1, Math.round(box.height * scale)),
-      });
+      };
+      page = await this.decoder.decode(picture.rendered, size, box.width * maxScale);
       if (!page) throw new Error("The page could not be decoded");
       const images = new Map<string, HTMLImageElement>();
       for (const image of marks.images) images.set(image.id, await decoded(image.imageDataUrl));

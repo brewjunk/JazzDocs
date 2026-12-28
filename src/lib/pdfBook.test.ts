@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampPan, pageBoxOn, paperShape, paperSize, turningPictureScale } from "./pdfBook";
+import { clampPan, maxShownPageBytes, pageBoxOn, paperShape, paperSize, turningPictureScale } from "./pdfBook";
 import { marksKey, wrapText } from "./pdfPagePicture";
 
 const A4 = { widthPt: 595, heightPt: 842 };
@@ -41,10 +41,19 @@ describe("The open book of Reading Mode", () => {
 
   it("uses smaller pictures for turning when memory is short", () => {
     const MB = 1024 * 1024;
-    expect(turningPictureScale(5 * MB, 2, 6, 96 * MB)).toBe(1);
-    const scale = turningPictureScale(13 * MB, 2, 6, 96 * MB);
+    expect(turningPictureScale(5 * MB, 5 * MB, 96 * MB).scale).toBe(1);
+    const { scale } = turningPictureScale(13 * MB, 13 * MB, 96 * MB);
     expect(scale).toBeLessThan(1);
-    expect(13 * 2 + 13 * 6 * scale ** 2).toBeLessThanOrEqual(96.01);
+    expect(13 * 2 + 13 * 6 * scale ** 2).toBeLessThanOrEqual(96);
+  });
+
+  it("can always turn a page, also beside the largest pages", () => {
+    const MB = 1024 * 1024;
+    const shown = maxShownPageBytes(96 * MB);
+    const paper = 200 * MB;
+    const { scale } = turningPictureScale(paper, shown, 96 * MB);
+    expect(scale).toBeGreaterThan(0.05);
+    expect(shown * 2 + paper * 6 * scale ** 2).toBeLessThanOrEqual(96 * MB);
   });
 });
 

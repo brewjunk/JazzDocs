@@ -82,20 +82,36 @@ export function clampPan(
   };
 }
 
+/** Two pages are shown, and the pages of three spreads are ready to turn. */
+const SHOWN_PAGES = 2;
+const TURNING_PICTURES = 6;
+/** The part of the limit that the shown pages always leave to the turning pictures. */
+const KEPT_FOR_TURNING = 1 / 8;
+/** The sizes of pictures are rounded to whole pixels. */
+const ROUNDING_BYTES = 256 * 1024;
+
+/** How many bytes the picture of one shown page may take. */
+export function maxShownPageBytes(maxBytes: number): number {
+  return (maxBytes * (1 - KEPT_FOR_TURNING)) / SHOWN_PAGES;
+}
+
 /**
- * How much smaller the pictures for turning have to be, so that they and the shown pages stay
- * within the limit.
+ * How large the pictures for turning are, compared with the paper on the screen. With `most`,
+ * they and the shown pages just stay within the limit. `scale` is the one to use.
  */
 export function turningPictureScale(
-  pageBytes: number,
-  shownPages: number,
-  turningPages: number,
+  paperBytes: number,
+  /** The picture of the largest shown page. It can have less detail than the paper. */
+  shownPageBytes: number,
   maxBytes: number,
-): number {
-  const room = maxBytes - pageBytes * shownPages;
-  const wanted = pageBytes * turningPages;
-  if (wanted <= 0 || room >= wanted) return 1;
-  return Math.max(0.25, Math.sqrt(Math.max(0, room) / wanted));
+): { scale: number; most: number } {
+  const fittingBeside = (shownBytes: number, limit: number) =>
+    Math.sqrt(
+      Math.max(0, limit - shownBytes * SHOWN_PAGES) / (Math.max(1, paperBytes) * TURNING_PICTURES),
+    );
+  const most = fittingBeside(shownPageBytes, maxBytes - ROUNDING_BYTES);
+  const usual = Math.max(0.25, fittingBeside(paperBytes, maxBytes));
+  return { scale: Math.min(1, usual, most), most };
 }
 
 /** The shade where the pages meet: how dark it is at each distance from the spine. */
