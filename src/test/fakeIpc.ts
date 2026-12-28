@@ -11,6 +11,7 @@ import type {
   MarkdownPdfReport,
   PrintPdfResult,
   MarkdownTemplateCatalog,
+  MarkdownTemplateDraft,
   MarkdownTemplateInfo,
   OpenPdfResponse,
   PdfAnnotation,
@@ -30,6 +31,7 @@ import type {
   RecoverySnapshot,
   RenderedPdfPage,
   SaveMarkdownResult,
+  SaveTemplateResult,
   SessionState,
   ShareDocumentRequest,
   ShareDocumentResponse,
@@ -705,6 +707,37 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
           content,
         },
       };
+    },
+    async saveMarkdownTemplate(
+      templateId: string | null,
+      draft: MarkdownTemplateDraft,
+      allowReplace: boolean,
+    ): Promise<SaveTemplateResult> {
+      const edited = markdownTemplates.find((t) => t.id === templateId);
+      if (templateId !== null && edited?.source !== "custom") {
+        throw new Error(`Custom template not found: ${templateId}`);
+      }
+      const other = markdownTemplates.find(
+        (t) =>
+          t.source === "custom" &&
+          t.id !== templateId &&
+          t.name.toLowerCase() === draft.name.toLowerCase(),
+      );
+      if (other && !allowReplace) return { status: "alreadyExists", name: other.name };
+      const saved: MarkdownTemplateInfo = {
+        ...draft,
+        id: `custom:${draft.name}.md`,
+        defaultFilename: `${draft.name}.md`,
+        source: "custom",
+      };
+      markdownTemplates = [
+        ...markdownTemplates.filter((t) => t !== edited && t !== other),
+        saved,
+      ];
+      return { status: "saved", templateId: saved.id };
+    },
+    async deleteMarkdownTemplate(templateId: string): Promise<void> {
+      markdownTemplates = markdownTemplates.filter((t) => t.id !== templateId);
     },
     async openCustomTemplatesDir(): Promise<string> {
       openedCustomTemplatesDirs.push(customTemplatesDir);

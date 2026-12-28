@@ -13,9 +13,8 @@
   import PdfViewer from "./components/PdfViewer.svelte";
   import ReadingModeBanner from "./components/ReadingModeBanner.svelte";
   import StartView from "./components/StartView.svelte";
-  import TemplatePickerModal, {
-    type TemplateCollisionState,
-  } from "./components/TemplatePickerModal.svelte";
+  import SaveTemplateModal from "./components/SaveTemplateModal.svelte";
+  import TemplatePickerModal from "./components/TemplatePickerModal.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
   import CloseAppModal from "./components/CloseAppModal.svelte";
   import UnsavedChangesModal from "./components/UnsavedChangesModal.svelte";
@@ -32,7 +31,6 @@
   import { LastPages } from "./lib/lastPages.svelte";
   import { acceptDiskVersion, keepOwnVersion } from "./lib/markdownTabState";
   import { unsupportedCharactersMessage } from "./lib/markdownPdfReport";
-  import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
   import { floatingPop, modalBackdrop, modalPop } from "./lib/motion";
   import {
     isTabDirty,
@@ -46,12 +44,12 @@
   import { Preferences } from "./lib/preferences.svelte";
   import type {
     JazzDocsIpc,
-    MarkdownTemplateInfo,
     ShareBlockedReason,
     ShareChannel,
   } from "./lib/ipc";
   import { ReadingMode } from "./lib/readingMode.svelte";
   import { RecentDocuments } from "./lib/recentDocuments.svelte";
+  import { Templates } from "./lib/templates.svelte";
 
   interface DocumentViewportHandle {
     zoomIn: () => void;
@@ -71,18 +69,14 @@
 
   const APP_VERSION = "1.1.0";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
+  /** The keys that, with Ctrl, belong to a text field. */
+  const TYPING_KEYS =
+    /^(a|c|v|x|y|z|arrow.*|home|end|backspace|delete|insert|control|shift|alt|altgraph)$/;
 
   let openMenu = $state<MenuId>(null);
   let helpModalOpen = $state(false);
   const editModeGuide = new EditModeGuide();
   let aboutModalOpen = $state(false);
-  let templatePickerOpen = $state(false);
-  let templateCatalog = $state<MarkdownTemplateInfo[]>([]);
-  let templateCustomDir = $state("");
-  let templateLoading = $state(false);
-  let templateCreating = $state(false);
-  let templateError = $state<string | null>(null);
-  let templateCollision = $state<TemplateCollisionState | null>(null);
   let activeZoom = $state(100);
   let zoomSliderOpen = $state(true);
   let isFullscreen = $state(false);
@@ -138,6 +132,7 @@
   const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
   const lastPages = new LastPages(host, documents);
+  const templates = new Templates(host, { documents, recent });
   const reading = new ReadingMode(host, {
     documents,
     fullscreen: { isOn: () => isFullscreen, set: setFullscreenState },
@@ -170,6 +165,7 @@
     saving,
     copyQuestion,
     lastPages,
+    holdsWindowOpen: templates.holdsWindowOpen,
   });
   const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
   const startup: AppStartup = new AppStartup(host, {
@@ -317,101 +313,6 @@
     errorMessage = null;
     const doc = await ipc.createMarkdownDocument();
     documents.activate(documents.addMarkdown(doc));
-  }
-
-  async function loadMarkdownTemplates() {
-    templateLoading = true;
-    templateError = null;
-    try {
-      const catalog = await ipc.listMarkdownTemplates();
-      templateCatalog = catalog.templates;
-      templateCustomDir = catalog.customDir;
-    } catch (err) {
-      templateError = formatError(err);
-    } finally {
-      templateLoading = false;
-    }
-  }
-
-  async function handleOpenTemplatePicker() {
-    openMenu = null;
-    errorMessage = null;
-    templateError = null;
-    templateCollision = null;
-    templatePickerOpen = true;
-    await loadMarkdownTemplates();
-  }
-
-  function handleCloseTemplatePicker() {
-    templatePickerOpen = false;
-    templateCollision = null;
-    templateError = null;
-  }
-
-  async function executeCreateFromTemplate(
-    template: MarkdownTemplateInfo,
-    targetPath: string,
-    title: string,
-    date: string,
-    allowOverwrite: boolean,
-  ) {
-    templateCreating = true;
-    templateError = null;
-    try {
-      const result = await ipc.createMarkdownFromTemplate(
-        template.id,
-        targetPath,
-        title.trim() || null,
-        date,
-        allowOverwrite,
-      );
-      if (result.status === "alreadyExists") {
-        templateCollision = {
-          template,
-          title,
-          date,
-          path: result.path,
-          suggestedPath: result.suggestedPath,
-        };
-        return;
-      }
-      templateCollision = null;
-      templatePickerOpen = false;
-      documents.showCreated(result.document);
-      await recent.refresh();
-    } catch (err) {
-      templateError = formatError(err);
-    } finally {
-      templateCreating = false;
-    }
-  }
-
-  async function handleSelectCreateTemplate(
-    template: MarkdownTemplateInfo,
-    title: string,
-    date: string,
-  ) {
-    templateCollision = null;
-    templateError = null;
-    const defaultPath = buildDefaultTemplateSavePath(
-      activeTab ? tabPath(activeTab) : null,
-      template.defaultFilename,
-    );
-    const targetPath = await ipc.pickSaveMarkdownPath(defaultPath);
-    if (!targetPath) return;
-    await executeCreateFromTemplate(template, targetPath, title, date, false);
-  }
-
-  async function handleOpenCustomTemplatesFolder() {
-    templateError = null;
-    try {
-      const dir = await ipc.openCustomTemplatesDir();
-      if (dir) {
-        templateCustomDir = dir;
-      }
-    } catch (err) {
-      templateError = formatError(err);
-    }
   }
 
   async function handleOpenDocument() {
@@ -858,8 +759,8 @@
         aboutModalOpen = false;
         return;
       }
-      if (templatePickerOpen) {
-        handleCloseTemplatePicker();
+      if (templates.isPickerOpen || templates.form) {
+        templates.cancel();
         return;
       }
       if (openMenu !== null) {
@@ -882,6 +783,12 @@
     }
     if (!event.ctrlKey && !event.metaKey) return;
     const key = event.key.toLowerCase();
+    // The Document behind the form for a template must not react to its keys.
+    if (templates.form) {
+      if (key === "s") void templates.save();
+      if (!TYPING_KEYS.test(key)) event.preventDefault();
+      return;
+    }
     if (key === "r") {
       event.preventDefault();
       if (event.shiftKey) reading.toggle();
@@ -913,7 +820,7 @@
       }
     } else if (key === "t" && event.shiftKey) {
       event.preventDefault();
-      void handleOpenTemplatePicker();
+      void templates.openPicker();
     } else if (key === "w" && documents.activeId) {
       event.preventDefault();
       handleCloseTab(documents.activeId);
@@ -1071,7 +978,7 @@
         {openMenu}
         onToggleMenu={handleToggleMenu}
         onNewMarkdown={() => void handleNewMarkdown()}
-        onNewFromTemplate={() => void handleOpenTemplatePicker()}
+        onNewFromTemplate={() => void templates.openPicker()}
         onNewWindow={() => void handleNewWindow()}
         onOpenDocument={() => void handleOpenDocument()}
         onSave={() => void handleSave()}
@@ -1081,6 +988,7 @@
         onSavePdfCopy={() => void handleSavePdfCopy()}
         onSaveAs={() => void handleSaveAs()}
         onSaveAsPdf={() => void handleSaveAsPdf()}
+        onSaveAsTemplate={() => void templates.saveActiveDocument()}
         onPrint={() => void handlePrint()}
         onShareGmail={() => void handleShare("gmail")}
         onOpenHelp={() => {
@@ -1434,7 +1342,7 @@
         recentDocuments={recent.list}
         openingPath={opening.current?.path ?? null}
         onNewMarkdown={() => void handleNewMarkdown()}
-        onNewFromTemplate={() => void handleOpenTemplatePicker()}
+        onNewFromTemplate={() => void templates.openPicker()}
         onOpenDocument={() => void handleOpenDocument()}
         onOpenRecent={(path) => void opening.open(path)}
       />
@@ -1664,36 +1572,21 @@
     <CloseAppModal onYes={() => void closing.closeWindowAsConfirmed()} onNo={closing.cancel} />
   {/if}
 
-  {#if templatePickerOpen}
-    <TemplatePickerModal
-      templates={templateCatalog}
-      customDir={templateCustomDir}
-      loading={templateLoading}
-      creating={templateCreating}
-      error={templateError}
-      collision={templateCollision}
-      onSelectCreate={(tpl, title, date) =>
-        void handleSelectCreateTemplate(tpl, title, date)}
-      onResolveCollisionCopy={(col) =>
-        void executeCreateFromTemplate(
-          col.template,
-          col.suggestedPath,
-          col.title,
-          col.date,
-          false,
-        )}
-      onResolveCollisionOverwrite={(col) =>
-        void executeCreateFromTemplate(
-          col.template,
-          col.path,
-          col.title,
-          col.date,
-          true,
-        )}
-      onClearCollision={() => (templateCollision = null)}
-      onOpenCustomFolder={() => void handleOpenCustomTemplatesFolder()}
-      onRefresh={() => void loadMarkdownTemplates()}
-      onClose={handleCloseTemplatePicker}
-    />
+  {#if templates.isPickerOpen}
+    <TemplatePickerModal {templates} />
+  {/if}
+
+  {#if templates.form?.mode === "save"}
+    <SaveTemplateModal {templates} form={templates.form} />
+  {/if}
+
+  {#if templates.notice}
+    <div
+      transition:floatingPop
+      role="status"
+      class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md bg-zinc-900 px-3 py-1.5 text-xs text-white dark:bg-zinc-100 dark:text-zinc-900"
+    >
+      {templates.notice}
+    </div>
   {/if}
 </div>

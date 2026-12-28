@@ -21,7 +21,8 @@ pub use crate::overlay::{
 };
 pub use crate::recovery::{RecoverySnapshot, RecoveryTab};
 pub use crate::templates::{
-    MarkdownTemplateCatalog, MarkdownTemplateInfo, MarkdownTemplateSource,
+    MarkdownTemplateCatalog, MarkdownTemplateDraft, MarkdownTemplateInfo, MarkdownTemplateSource,
+    SaveTemplateResult,
 };
 pub use crate::pdf::{
     EmbedPdfResult, OpenPdfResponse, PrintPdfResult, PdfAnnotation, PdfAnnotationKind, PdfBookmarkItem, PdfDocumentInfo,
@@ -398,6 +399,33 @@ impl AppCore {
         let builtin_dir = templates::resolve_builtin_templates_dir();
         let custom_dir = templates::custom_templates_dir(&self.app_data_dir);
         templates::list_markdown_templates(builtin_dir.as_deref(), &custom_dir)
+    }
+
+    /// Stores a template of the user's own. `template_id` names the one that is edited, and is
+    /// `None` for a new one.
+    pub fn save_markdown_template(
+        &self,
+        template_id: Option<&str>,
+        draft: &MarkdownTemplateDraft,
+        allow_replace: bool,
+    ) -> Result<SaveTemplateResult, CoreError> {
+        let builtin_dir = templates::resolve_builtin_templates_dir();
+        let custom_dir = templates::custom_templates_dir(&self.app_data_dir);
+        let _io = self.lock_markdown_io();
+        templates::save_custom_template(
+            builtin_dir.as_deref(),
+            &custom_dir,
+            template_id,
+            draft,
+            allow_replace,
+        )
+    }
+
+    /// Moves a template of the user's own to the Recycle Bin.
+    pub fn delete_markdown_template(&self, template_id: &str) -> Result<(), CoreError> {
+        let custom_dir = templates::custom_templates_dir(&self.app_data_dir);
+        let path = templates::custom_template_path(&custom_dir, template_id)?;
+        self.desktop_adapter.move_to_recycle_bin(&path)
     }
 
     pub fn open_custom_templates_dir(&self) -> Result<String, CoreError> {

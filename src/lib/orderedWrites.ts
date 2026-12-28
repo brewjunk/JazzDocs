@@ -96,6 +96,11 @@ export function withOrderedWrites(ipc: JazzDocsIpc): OrderedIpc {
       enqueue(fileKey(targetPath), () =>
         ipc.createMarkdownFromTemplate(templateId, targetPath, ...rest),
       ),
+    // One template can replace or rename another, so they all share a queue.
+    saveMarkdownTemplate: (templateId, draft, allowReplace) =>
+      enqueue("templates", () => ipc.saveMarkdownTemplate(templateId, draft, allowReplace)),
+    deleteMarkdownTemplate: (templateId) =>
+      enqueue("templates", () => ipc.deleteMarkdownTemplate(templateId)),
     exportMarkdownToPdf: (content, sourcePath, outputPath) =>
       enqueue(fileKey(outputPath), () => ipc.exportMarkdownToPdf(content, sourcePath, outputPath)),
     extractPdfPages: (docId, pageIndices, outputPath) =>

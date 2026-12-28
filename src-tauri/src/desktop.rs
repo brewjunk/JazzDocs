@@ -22,6 +22,12 @@ pub trait DesktopAdapter: Send + Sync {
     fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         self.reveal_in_explorer(path)
     }
+    fn move_to_recycle_bin(&self, path: &Path) -> Result<(), CoreError> {
+        Err(CoreError::Desktop(format!(
+            "Moving '{}' to the Recycle Bin is only supported on Windows",
+            path.display()
+        )))
+    }
 }
 
 /// The identity of the packaged app, which comes from `msix/AppxManifest.template.xml`.
@@ -663,6 +669,37 @@ mod win {
         Ok(())
     }
 
+    pub fn move_to_recycle_bin(path: &Path) -> Result<(), CoreError> {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
+        };
+
+        ensure_file_exists(path, "moving it to the Recycle Bin")?;
+        let _com = ComStaGuard::init();
+        // The list of paths ends with a second null.
+        let mut from = to_wide_null(normalize_windows_path(path).as_os_str());
+        from.push(0);
+        let flags =
+            FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
+        let mut operation = SHFILEOPSTRUCTW {
+            wFunc: FO_DELETE,
+            pFrom: PCWSTR(from.as_ptr()),
+            fFlags: flags.0 as u16,
+            ..Default::default()
+        };
+        // SAFETY: `operation` and the double-null-terminated `from` outlive the call.
+        let code = unsafe { SHFileOperationW(&mut operation) };
+        if code != 0 || operation.fAnyOperationsAborted.as_bool() {
+            return Err(CoreError::Desktop(format!(
+                "Windows could not move {} to the Recycle Bin (code {code})",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
     pub fn open_folder_in_explorer(path: &Path) -> Result<(), CoreError> {
         if !path.is_dir() {
             return Err(std::io::Error::new(
@@ -949,5 +986,10 @@ impl DesktopAdapter for WindowsDesktopAdapter {
             "Opening folder '{}' in Explorer is only supported on Windows",
             path.display()
         )))
+    }
+
+    #[cfg(windows)]
+    fn move_to_recycle_bin(&self, path: &Path) -> Result<(), CoreError> {
+        win::move_to_recycle_bin(path)
     }
 }

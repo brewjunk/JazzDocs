@@ -52,6 +52,7 @@
     onSavePdfCopy: () => void;
     onSaveAs: () => void;
     onSaveAsPdf: () => void;
+    onSaveAsTemplate: () => void;
     onPrint: () => void;
     onShareGmail: () => void;
     onOpenHelp: () => void;
@@ -126,6 +127,7 @@
     onSavePdfCopy,
     onSaveAs,
     onSaveAsPdf,
+    onSaveAsTemplate,
     onPrint,
     onShareGmail,
     onOpenHelp,
@@ -388,6 +390,15 @@
             class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <span>Save as PDF…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!isMarkdownActive}
+            onclick={onSaveAsTemplate}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Save as Template…</span>
           </button>
           <button
             type="button"

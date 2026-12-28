@@ -107,6 +107,18 @@ export interface MarkdownTemplateCatalog {
   customDir: string;
 }
 
+/** What the user fills in to store a template of their own. */
+export interface MarkdownTemplateDraft {
+  name: string;
+  category: string;
+  description: string;
+  body: string;
+}
+
+export type SaveTemplateResult =
+  | { status: "saved"; templateId: string }
+  | { status: "alreadyExists"; name: string };
+
 export type SaveMarkdownResult =
   | { status: "saved"; document: MarkdownDocument }
   | { status: "conflict"; path: string; content: string };
@@ -347,6 +359,17 @@ export interface JazzDocsIpc {
     date: string | null,
     allowOverwrite: boolean,
   ): Promise<CreateFromTemplateResult>;
+  /**
+   * Stores a template of the user's own. `templateId` names the one that is edited, and is null
+   * for a new one. Another with the same name is only replaced with `allowReplace`.
+   */
+  saveMarkdownTemplate(
+    templateId: string | null,
+    draft: MarkdownTemplateDraft,
+    allowReplace: boolean,
+  ): Promise<SaveTemplateResult>;
+  /** Moves a template of the user's own to the Recycle Bin. */
+  deleteMarkdownTemplate(templateId: string): Promise<void>;
   openCustomTemplatesDir(): Promise<string>;
   openMarkdownDocument(path: string): Promise<MarkdownDocument>;
   /**

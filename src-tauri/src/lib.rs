@@ -16,6 +16,7 @@ pub mod webview_runtime;
 
 use core::{
     AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownPdfReport, MarkdownTemplateCatalog,
+    MarkdownTemplateDraft, SaveTemplateResult,
     ExternalMarkdownChange, EmbedPdfResult, OpenPdfResponse, PrintPdfResult, PdfDocumentInfo, PdfEditedVersion, PdfOverlayData, PdfOverlaySnapshot, PdfPageDimension,
     PdfPageSpec, PdfSearchMatch, PdfTextBlock, PdfTextEdit, PdfTextSpan, RecentDocument,
     RecoverySnapshot, SaveMarkdownResult, SessionState, ShareDocumentRequest, ShareDocumentResponse, Theme,
@@ -616,6 +617,32 @@ async fn create_markdown_from_template(
 }
 
 #[tauri::command]
+async fn save_markdown_template(
+    core: State<'_, Arc<AppCore>>,
+    template_id: Option<String>,
+    draft: MarkdownTemplateDraft,
+    allow_replace: bool,
+) -> Result<SaveTemplateResult, String> {
+    run_blocking_core(core, "Save template", move |core| {
+        core.save_markdown_template(template_id.as_deref(), &draft, allow_replace)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_markdown_template(
+    core: State<'_, Arc<AppCore>>,
+    template_id: String,
+) -> Result<(), String> {
+    run_blocking_core(core, "Delete template", move |core| {
+        core.delete_markdown_template(&template_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn open_custom_templates_dir(core: State<'_, Arc<AppCore>>) -> Result<String, String> {
     run_blocking_core(core, "Open templates folder", move |core| {
         core.open_custom_templates_dir().map_err(|e| e.to_string())
@@ -757,6 +784,8 @@ pub fn run() {
             create_markdown_document,
             list_markdown_templates,
             create_markdown_from_template,
+            save_markdown_template,
+            delete_markdown_template,
             open_custom_templates_dir,
             open_markdown_document,
             save_markdown_document,

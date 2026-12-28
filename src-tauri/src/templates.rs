@@ -15,6 +15,10 @@ pub const BUILTIN_CATEGORY_ORDER: &[&str] = &[
     "Custom",
 ];
 
+const CUSTOM_CATEGORY: &str = "Custom";
+const EXACT_BODY_KEY: &str = "exact_body";
+const MAX_FILENAME_CHARS: usize = 100;
+
 const BUILTIN_TEMPLATE_ORDER: &[&str] = &[
     "builtin:ai-agents/agents.md",
     "builtin:ai-agents/skill.md",
@@ -60,6 +64,27 @@ pub struct MarkdownTemplateInfo {
 pub struct MarkdownTemplateCatalog {
     pub templates: Vec<MarkdownTemplateInfo>,
     pub custom_dir: String,
+}
+
+/// What the user fills in to store a template of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownTemplateDraft {
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum SaveTemplateResult {
+    Saved {
+        #[serde(rename = "templateId")]
+        template_id: String,
+    },
+    /// The user already has another template with this name. Nothing was written.
+    AlreadyExists { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,8 +244,15 @@ pub fn parse_template_markdown(
     fallback_description: &str,
     fallback_filename: &str,
 ) -> ParsedTemplate {
-    let normalized = raw.replace("\r\n", "\n");
-    let normalized = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+    let unmarked = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let normalized;
+    // What JazzDocs has stored itself comes back exactly, with its own line endings.
+    let normalized = if split_frontmatter(unmarked).is_some_and(|(lines, _)| is_exact(&lines)) {
+        unmarked
+    } else {
+        normalized = unmarked.replace("\r\n", "\n");
+        &normalized
+    };
 
     let Some((frontmatter_lines, body_after_fm)) = split_frontmatter(normalized) else {
         return ParsedTemplate {
@@ -264,6 +296,7 @@ pub fn parse_template_markdown(
             "template_description",
             "default_filename",
             "keep_frontmatter",
+            EXACT_BODY_KEY,
         ]
         .into_iter()
         .collect()
@@ -276,6 +309,7 @@ pub fn parse_template_markdown(
             "template_description",
             "default_filename",
             "keep_frontmatter",
+            EXACT_BODY_KEY,
         ]
         .into_iter()
         .collect()
@@ -293,7 +327,9 @@ pub fn parse_template_markdown(
     let has_meaningful_kept = kept_lines.iter().any(|l| !l.trim().is_empty());
     let trimmed_body = body_after_fm.trim_start_matches('\n');
 
-    let body = if has_meaningful_kept {
+    let body = if is_exact(&frontmatter_lines) {
+        body_after_fm.to_string()
+    } else if has_meaningful_kept {
         let mut out = String::new();
         out.push_str("---\n");
         for line in kept_lines {
@@ -330,6 +366,155 @@ pub fn parse_template_markdown(
         description: resolved_description,
         default_filename: resolved_filename,
         body,
+    }
+}
+
+/// Stores a template of the user's own: a new one, or a new version of `template_id`. Another of
+/// their templates with the same name is only replaced with `allow_replace`.
+pub fn save_custom_template(
+    builtin_dir: Option<&Path>,
+    custom_dir: &Path,
+    template_id: Option<&str>,
+    draft: &MarkdownTemplateDraft,
+    allow_replace: bool,
+) -> Result<SaveTemplateResult, CoreError> {
+    let name = single_line(&draft.name);
+    if name.is_empty() {
+        return Err(CoreError::InvalidInput("Enter a template name".to_string()));
+    }
+    let catalog = list_markdown_templates(builtin_dir, custom_dir)?.templates;
+    let customs: Vec<&MarkdownTemplateInfo> = catalog
+        .iter()
+        .filter(|t| t.source == MarkdownTemplateSource::Custom)
+        .collect();
+    let edited = template_id
+        .map(|id| find_custom(&catalog, custom_dir, id))
+        .transpose()?;
+
+    let (target, default_filename) = match &edited {
+        Some((template, path)) if template.name == name => {
+            (path.clone(), template.default_filename.clone())
+        }
+        _ => {
+            let filename = filename_from_name(&name);
+            let dir = edited
+                .as_ref()
+                .and_then(|(_, path)| path.parent())
+                .unwrap_or(custom_dir);
+            let mut target = dir.join(&filename);
+            let is_edited = |path: &Path| {
+                edited.as_ref().is_some_and(|(_, own)| same_path(own, path))
+            };
+            let other = customs
+                .iter()
+                .map(|t| (*t, custom_path(custom_dir, &t.id)))
+                .filter(|(_, path)| !is_edited(path))
+                .find(|(t, path)| {
+                    t.name.to_lowercase() == name.to_lowercase() || same_path(path, &target)
+                });
+            if let Some((other, path)) = other {
+                if !allow_replace {
+                    return Ok(SaveTemplateResult::AlreadyExists {
+                        name: other.name.clone(),
+                    });
+                }
+                target = path;
+            } else if target.exists() && !is_edited(&target) {
+                // Something that is not listed, such as a file that cannot be read as text.
+                return Err(CoreError::InvalidInput(format!(
+                    "{filename} in the templates folder is not a template. Use another name."
+                )));
+            }
+            (target, filename)
+        }
+    };
+
+    let category = single_line(&draft.category);
+    let category = match catalog
+        .iter()
+        .find(|t| t.category.to_lowercase() == category.to_lowercase())
+    {
+        Some(known) => known.category.clone(),
+        None if category.is_empty() || category.eq_ignore_ascii_case(CUSTOM_CATEGORY) => {
+            CUSTOM_CATEGORY.to_string()
+        }
+        None => category,
+    };
+
+    // Quotes keep a value as it is, even one that has quotes itself.
+    let stored = format!(
+        "---\ntemplate_name: \"{name}\"\ncategory: \"{category}\"\n\
+         template_description: \"{}\"\ndefault_filename: \"{default_filename}\"\n\
+         {EXACT_BODY_KEY}: true\n---\n{}",
+        single_line(&draft.description),
+        draft.body,
+    );
+    fs_util::write_document_atomic(&target, stored.as_bytes())?;
+    if let Some((_, old_path)) = &edited {
+        if !same_path(old_path, &target) {
+            fs_util::remove_if_exists(old_path)?;
+        }
+    }
+    let rel = target.strip_prefix(custom_dir).unwrap_or(&target);
+    Ok(SaveTemplateResult::Saved {
+        template_id: format!("custom:{}", rel.to_string_lossy().replace('\\', "/")),
+    })
+}
+
+/// The file of one of the user's own templates. Built-in ones cannot be changed.
+pub fn custom_template_path(custom_dir: &Path, template_id: &str) -> Result<PathBuf, CoreError> {
+    let catalog = list_markdown_templates(None, custom_dir)?.templates;
+    find_custom(&catalog, custom_dir, template_id).map(|(_, path)| path)
+}
+
+/// Only finds what is listed, so that an id never leads out of the templates folder.
+fn find_custom<'a>(
+    catalog: &'a [MarkdownTemplateInfo],
+    custom_dir: &Path,
+    template_id: &str,
+) -> Result<(&'a MarkdownTemplateInfo, PathBuf), CoreError> {
+    catalog
+        .iter()
+        .find(|t| t.source == MarkdownTemplateSource::Custom && t.id == template_id)
+        .map(|t| (t, custom_path(custom_dir, &t.id)))
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!("Custom template not found: {template_id}"))
+        })
+}
+
+fn custom_path(custom_dir: &Path, template_id: &str) -> PathBuf {
+    custom_dir.join(template_id.strip_prefix("custom:").unwrap_or(template_id))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    fs_util::paths_equal(&a.to_string_lossy(), &b.to_string_lossy())
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The name as a file name that Windows accepts.
+fn filename_from_name(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
+        .take(MAX_FILENAME_CHARS)
+        .collect();
+    let stem = stem.trim_end_matches(['.', ' ']);
+    let device = stem.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let is_reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|port| {
+            device
+                .strip_prefix(port)
+                .is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
+        });
+    if stem.is_empty() {
+        "Template.md".to_string()
+    } else if is_reserved {
+        format!("_{stem}.md")
+    } else {
+        format!("{stem}.md")
     }
 }
 
@@ -440,6 +625,14 @@ fn split_frontmatter(text: &str) -> Option<(Vec<&str>, &str)> {
         }
     }
     None
+}
+
+/// Whether JazzDocs has stored this template, so that everything below its details is the body.
+fn is_exact(frontmatter_lines: &[&str]) -> bool {
+    frontmatter_lines
+        .iter()
+        .filter_map(|line| parse_yaml_kv(line))
+        .any(|(key, val)| key == EXACT_BODY_KEY && val == "true")
 }
 
 fn parse_yaml_kv(line: &str) -> Option<(&str, String)> {

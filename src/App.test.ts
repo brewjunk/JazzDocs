@@ -1568,6 +1568,84 @@ describe("New from Template (Markdown)", () => {
   });
 });
 
+describe("Save as Template", () => {
+  it("saves the shown Markdown Document, then edits and deletes the template", async () => {
+    const path = "C:/Docs/plan.md";
+    const fake = createFakeIpc({ files: { [path]: "# Plan" }, nextOpenPath: path });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    expect(screen.getByRole("menuitem", { name: /Save as Template/i })).toBeDisabled();
+    await user.click(screen.getByRole("menuitem", { name: /^Open…/ }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    fake.triggerExternalChange(path, "# Plan {{date}}");
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent?.trim());
+    expect(items.indexOf("Save as Template…")).toBe(items.indexOf("Save as PDF…") + 1);
+    await user.click(screen.getByRole("menuitem", { name: /Save as Template/i }));
+
+    const popup = await screen.findByTestId("save-template-modal");
+    const name = within(popup).getByLabelText("Template name");
+    expect(name).toHaveValue("plan");
+    expect(name).toHaveFocus();
+    expect(within(popup).getByTestId("save-template-preview")).toHaveTextContent(
+      "# Plan {{date}}",
+    );
+    await user.selectOptions(within(popup).getByLabelText("Category"), "New category…");
+    expect(within(popup).getByRole("button", { name: "Save Template" })).toBeDisabled();
+    await user.keyboard("Client Work");
+    await user.type(within(popup).getByLabelText(/Description/), "For clients{Enter}");
+
+    expect(await screen.findByText("Saved as template")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId("save-template-modal")).not.toBeInTheDocument();
+    });
+
+    await user.keyboard("{Control>}{Shift>}T{/Shift}{/Control}");
+    const picker = await screen.findByTestId("template-picker-modal");
+    expect(await within(picker).findByText("Client Work")).toBeInTheDocument();
+    await user.click(within(picker).getByRole("option", { name: /For clients/ }));
+    await user.click(within(picker).getByRole("button", { name: "Edit" }));
+
+    const text = within(picker).getByLabelText("Template Markdown");
+    expect(text).toHaveValue("# Plan {{date}}");
+    expect(within(picker).getByTestId("template-create-btn")).toBeDisabled();
+    await user.click(text);
+    await user.keyboard("{Control>}{End}{/Control}{Enter}More{Control>}s{/Control}");
+    await waitFor(() => {
+      expect(within(picker).queryByTestId("template-form")).not.toBeInTheDocument();
+    });
+    const saved = (await fake.ipc.listMarkdownTemplates()).templates.at(-1);
+    expect(saved?.body).toBe("# Plan {{date}}\nMore");
+    expect(saved?.category).toBe("Client Work");
+    expect(fake.savedFiles[path]).toBe("# Plan {{date}}");
+
+    await user.click(within(picker).getByRole("button", { name: "Delete" }));
+    await user.click(within(picker).getByRole("button", { name: "Move to Recycle Bin" }));
+    await waitFor(() => {
+      expect(within(picker).queryByText("Client Work")).not.toBeInTheDocument();
+    });
+  });
+
+  it("asks before closing the window would lose changes to a template", async () => {
+    const fake = createFakeIpc();
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "New from Template" }));
+    const picker = await screen.findByTestId("template-picker-modal");
+    await user.click(await within(picker).findByRole("button", { name: "Edit a Copy" }));
+    await user.type(within(picker).getByLabelText("Template Markdown"), "changed");
+
+    expect(await fake.triggerWindowCloseRequest()).toBe(false);
+    expect(await within(picker).findByText(/Discard your changes/)).toBeInTheDocument();
+    expect(fake.windowActions).not.toContain("close");
+    await user.click(within(picker).getByRole("button", { name: "Discard Changes" }));
+    expect(within(picker).getByTestId("template-preview")).toBeInTheDocument();
+  });
+});
+
 describe("Unsaved Changes Close Prompt", () => {
   it("closes unmodified Markdown Documents, unmodified PDF Documents, blank untitled drafts, and already-saved Documents without prompting", async () => {
     const fake = createFakeIpc({

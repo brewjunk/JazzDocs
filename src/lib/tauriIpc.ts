@@ -15,6 +15,7 @@ import type {
   MarkdownPdfReport,
   PrintPdfResult,
   MarkdownTemplateCatalog,
+  MarkdownTemplateDraft,
   OpenPdfResponse,
   PdfDocumentInfo,
   PdfEditedVersion,
@@ -30,6 +31,7 @@ import type {
   RecoverySnapshot,
   RenderedPdfPage,
   SaveMarkdownResult,
+  SaveTemplateResult,
   SessionState,
   ShareDocumentRequest,
   ShareDocumentResponse,
@@ -115,6 +117,20 @@ export function createTauriIpc(): JazzDocsIpc {
         date,
         allowOverwrite,
       });
+    },
+    saveMarkdownTemplate(
+      templateId: string | null,
+      draft: MarkdownTemplateDraft,
+      allowReplace: boolean,
+    ) {
+      return invoke<SaveTemplateResult>("save_markdown_template", {
+        templateId,
+        draft,
+        allowReplace,
+      });
+    },
+    deleteMarkdownTemplate(templateId: string) {
+      return invoke<void>("delete_markdown_template", { templateId });
     },
     openCustomTemplatesDir() {
       return invoke<string>("open_custom_templates_dir");

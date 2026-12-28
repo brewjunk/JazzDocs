@@ -9,60 +9,27 @@
     renderTemplatePreview,
     titleFromFilename,
   } from "../lib/markdownTemplates";
-
-  export interface TemplateCollisionState {
-    template: MarkdownTemplateInfo;
-    title: string;
-    date: string;
-    path: string;
-    suggestedPath: string;
-  }
+  import type { Templates } from "../lib/templates.svelte";
+  import TemplateFields from "./TemplateFields.svelte";
 
   interface Props {
-    templates: MarkdownTemplateInfo[];
-    customDir: string;
-    loading: boolean;
-    creating: boolean;
-    error: string | null;
-    collision: TemplateCollisionState | null;
-    onSelectCreate: (template: MarkdownTemplateInfo, title: string, date: string) => void;
-    onResolveCollisionCopy: (collision: TemplateCollisionState) => void;
-    onResolveCollisionOverwrite: (collision: TemplateCollisionState) => void;
-    onClearCollision: () => void;
-    onOpenCustomFolder: () => void;
-    onRefresh: () => void;
-    onClose: () => void;
+    templates: Templates;
   }
 
-  let {
-    templates,
-    customDir,
-    loading,
-    creating,
-    error,
-    collision,
-    onSelectCreate,
-    onResolveCollisionCopy,
-    onResolveCollisionOverwrite,
-    onClearCollision,
-    onOpenCustomFolder,
-    onRefresh,
-    onClose,
-  }: Props = $props();
+  let { templates }: Props = $props();
 
   let searchQuery = $state("");
-  let selectedId = $state<string | null>(null);
   let customTitle = $state("");
   let todayIso = $state(localDateIso());
   let searchInputRef: HTMLInputElement | null = $state(null);
   let listContainerRef: HTMLDivElement | null = $state(null);
 
-  const groups = $derived(groupTemplatesByCategory(templates, searchQuery));
+  const groups = $derived(groupTemplatesByCategory(templates.list, searchQuery));
   const flatTemplates = $derived(groups.flatMap((g) => g.templates));
 
   const selectedTemplate = $derived.by(() => {
     if (flatTemplates.length === 0) return null;
-    const found = flatTemplates.find((t) => t.id === selectedId);
+    const found = flatTemplates.find((t) => t.id === templates.selectedId);
     return found ?? flatTemplates[0];
   });
 
@@ -85,11 +52,11 @@
 
   $effect(() => {
     if (flatTemplates.length === 0) {
-      selectedId = null;
+      templates.selectedId = null;
       return;
     }
-    if (!selectedId || !flatTemplates.some((t) => t.id === selectedId)) {
-      selectedId = flatTemplates[0].id;
+    if (!templates.selectedId || !flatTemplates.some((t) => t.id === templates.selectedId)) {
+      templates.selectedId = flatTemplates[0].id;
     }
   });
 
@@ -100,11 +67,17 @@
     });
   });
 
+  // The fields of the form had the focus, and the arrow keys need it here again.
+  let hadForm = false;
+  $effect(() => {
+    const hasForm = templates.form !== null;
+    if (hadForm && !hasForm) void tick().then(() => searchInputRef?.focus());
+    hadForm = hasForm;
+  });
+
   function selectTemplate(template: MarkdownTemplateInfo) {
-    selectedId = template.id;
-    if (collision) {
-      onClearCollision();
-    }
+    templates.selectedId = template.id;
+    templates.clearCollision();
   }
 
   function moveSelection(delta: number) {
@@ -115,10 +88,8 @@
     const nextIndex =
       (currentIndex + delta + flatTemplates.length) % flatTemplates.length;
     const next = flatTemplates[nextIndex];
-    selectedId = next.id;
-    if (collision) {
-      onClearCollision();
-    }
+    templates.selectedId = next.id;
+    templates.clearCollision();
     void tick().then(() => {
       const btn = listContainerRef?.querySelector<HTMLButtonElement>(
         `[data-template-id="${CSS.escape(next.id)}"]`,
@@ -127,18 +98,28 @@
     });
   }
 
+  function editSelected() {
+    if (!selectedTemplate) return;
+    // A new name may not match the search, which would hide the template after saving.
+    const template = selectedTemplate;
+    templates.selectedId = template.id;
+    searchQuery = "";
+    templates.edit(template);
+  }
+
   function triggerCreate() {
-    if (!selectedTemplate || creating) return;
-    onSelectCreate(selectedTemplate, customTitle.trim(), todayIso);
+    if (!selectedTemplate || templates.isBusy || templates.form) return;
+    void templates.create(selectedTemplate, customTitle.trim(), todayIso);
   }
 
   function handleModalKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      templates.cancel();
       return;
     }
+    if (templates.form) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
@@ -157,7 +138,7 @@
       if (target instanceof HTMLButtonElement && !target.dataset.templateOption) {
         return;
       }
-      if (collision) return;
+      if (templates.collision || templates.toDelete) return;
       event.preventDefault();
       event.stopPropagation();
       triggerCreate();
@@ -170,7 +151,7 @@
   role="presentation"
   class="absolute inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
   onclick={(e) => {
-    if (e.target === e.currentTarget) onClose();
+    if (e.target === e.currentTarget) templates.closePicker();
   }}
 >
   <div
@@ -190,14 +171,14 @@
           New from Template
         </h2>
         <p class="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-          Choose a built-in Markdown template or drop custom <code class="font-mono">.md</code> files into your templates folder.
+          Choose a built-in Markdown template or one of your own.
         </p>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          onclick={onOpenCustomFolder}
-          title={customDir ? `Open ${customDir}` : "Open custom templates folder"}
+          onclick={() => void templates.openCustomFolder()}
+          title={templates.customDir ? `Open ${templates.customDir}` : "Open custom templates folder"}
           data-testid="open-templates-folder-btn"
           class="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
@@ -205,8 +186,8 @@
         </button>
         <button
           type="button"
-          onclick={onRefresh}
-          disabled={loading}
+          onclick={() => void templates.refresh()}
+          disabled={templates.isLoading || templates.form !== null}
           title="Reload templates from disk"
           data-testid="refresh-templates-btn"
           class="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
@@ -216,7 +197,7 @@
         <button
           type="button"
           aria-label="Close Template Picker"
-          onclick={onClose}
+          onclick={templates.closePicker}
           class="rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
         >
           &#x2715;
@@ -224,46 +205,46 @@
       </div>
     </div>
 
-    {#if error}
+    {#if templates.error}
       <div
         role="alert"
         class="border-b border-red-200 bg-red-50 px-5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
       >
-        {error}
+        {templates.error}
       </div>
     {/if}
 
-    {#if collision}
+    {#if templates.collision}
       <div
         role="alert"
         data-testid="template-collision-banner"
         class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-5 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/60 dark:text-amber-200"
       >
         <span class="min-w-0">
-          <strong class="font-semibold">{fileNameFromPath(collision.path)}</strong> already exists and was not overwritten.
+          <strong class="font-semibold">{fileNameFromPath(templates.collision.path)}</strong> already exists and was not overwritten.
         </span>
         <div class="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            disabled={creating}
+            disabled={templates.isBusy}
             data-testid="template-collision-save-copy"
-            onclick={() => onResolveCollisionCopy(collision)}
+            onclick={() => void templates.createCopy()}
             class="rounded-md bg-amber-900 px-2.5 py-1 font-medium text-white hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
           >
-            Save as {fileNameFromPath(collision.suggestedPath)}
+            Save as {fileNameFromPath(templates.collision.suggestedPath)}
           </button>
           <button
             type="button"
-            disabled={creating}
+            disabled={templates.isBusy}
             data-testid="template-collision-overwrite"
-            onclick={() => onResolveCollisionOverwrite(collision)}
+            onclick={() => void templates.overwrite()}
             class="rounded-md border border-amber-400 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
           >
             Overwrite Existing
           </button>
           <button
             type="button"
-            onclick={onClearCollision}
+            onclick={templates.clearCollision}
             class="rounded-md px-2 py-1 text-amber-800 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/50"
           >
             Cancel
@@ -272,10 +253,42 @@
       </div>
     {/if}
 
+    {#if templates.toDelete}
+      <div
+        role="alert"
+        class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-5 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/60 dark:text-amber-200"
+      >
+        <span class="min-w-0">
+          Move <strong class="font-semibold">{templates.toDelete.name}</strong> to the Recycle Bin?
+        </span>
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={templates.isBusy}
+            onclick={() => void templates.deleteAsConfirmed()}
+            class="rounded-md border border-amber-400 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
+          >
+            Move to Recycle Bin
+          </button>
+          <button
+            type="button"
+            disabled={templates.isBusy}
+            onclick={templates.cancel}
+            class="rounded-md bg-amber-900 px-2.5 py-1 font-medium text-white hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950 dark:hover:bg-amber-100"
+          >
+            Keep Template
+          </button>
+        </div>
+      </div>
+    {/if}
+
     <!-- Body: 2-pane picker + preview -->
     <div class="flex min-h-0 flex-1 overflow-hidden">
       <!-- Left Pane: Search + Category List -->
-      <div class="flex w-[38%] min-w-[260px] flex-col border-r border-zinc-200 bg-zinc-50/60 dark:border-zinc-800 dark:bg-zinc-950/40">
+      <div
+        inert={templates.form !== null}
+        class={`flex w-[38%] min-w-[260px] flex-col border-r border-zinc-200 bg-zinc-50/60 dark:border-zinc-800 dark:bg-zinc-950/40 ${templates.form ? "opacity-50" : ""}`}
+      >
         <div class="border-b border-zinc-200/80 p-3 dark:border-zinc-800/80">
           <div class="relative">
             <input
@@ -309,7 +322,7 @@
           aria-label="Markdown Templates"
           class="min-h-0 flex-1 overflow-y-auto px-2 py-2"
         >
-          {#if loading && templates.length === 0}
+          {#if templates.isLoading && templates.list.length === 0}
             <p class="px-3 py-6 text-center text-xs text-zinc-400">
               Loading templates…
             </p>
@@ -377,7 +390,9 @@
 
       <!-- Right Pane: Details + Live Preview -->
       <div class="flex min-w-0 flex-1 flex-col bg-white dark:bg-zinc-900">
-        {#if selectedTemplate}
+        {#if templates.form}
+          <TemplateFields {templates} form={templates.form} />
+        {:else if selectedTemplate}
           <div class="border-b border-zinc-200/80 px-5 py-3 dark:border-zinc-800/80">
             <div class="flex items-center justify-between gap-2">
               <div class="flex min-w-0 items-center gap-2">
@@ -388,9 +403,29 @@
                   {selectedTemplate.defaultFilename}
                 </span>
               </div>
-              <span class="shrink-0 font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
-                {todayIso}
-              </span>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <span class="mr-1 font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
+                  {todayIso}
+                </span>
+                <button
+                  type="button"
+                  disabled={templates.isBusy}
+                  onclick={editSelected}
+                  class="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  {selectedTemplate.source === "custom" ? "Edit" : "Edit a Copy"}
+                </button>
+                {#if selectedTemplate.source === "custom"}
+                  <button
+                    type="button"
+                    disabled={templates.isBusy}
+                    onclick={() => selectedTemplate && templates.askToDelete(selectedTemplate)}
+                    class="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-red-700 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-red-300 dark:hover:bg-red-950/60"
+                  >
+                    Delete
+                  </button>
+                {/if}
+              </div>
             </div>
 
             <div class="mt-2.5 flex items-center gap-2">
@@ -431,26 +466,42 @@
     <!-- Footer -->
     <div class="flex items-center justify-between gap-3 border-t border-zinc-200 px-5 py-3 text-xs dark:border-zinc-800">
       <div class="flex items-center gap-3 text-[11px] text-zinc-400 dark:text-zinc-500">
-        <span><kbd class="font-mono">↑↓</kbd> Navigate</span>
-        <span><kbd class="font-mono">Enter</kbd> Create</span>
-        <span><kbd class="font-mono">Esc</kbd> Close</span>
+        {#if templates.form}
+          <span><kbd class="font-mono">Ctrl+S</kbd> Save</span>
+          <span><kbd class="font-mono">Esc</kbd> Cancel</span>
+        {:else}
+          <span><kbd class="font-mono">↑↓</kbd> Navigate</span>
+          <span><kbd class="font-mono">Enter</kbd> Create</span>
+          <span><kbd class="font-mono">Esc</kbd> Close</span>
+        {/if}
       </div>
       <div class="flex items-center gap-2">
         <button
           type="button"
-          onclick={onClose}
+          disabled={templates.isBusy}
+          onclick={templates.cancel}
           class="rounded-md px-3 py-1.5 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Cancel
         </button>
+        {#if templates.form}
+          <button
+            type="button"
+            disabled={!templates.canSave}
+            onclick={() => void templates.save()}
+            class="rounded-md bg-blue-600 px-3.5 py-1.5 font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Save
+          </button>
+        {/if}
         <button
           type="button"
-          disabled={!selectedTemplate || creating}
+          disabled={!selectedTemplate || templates.isBusy || templates.form !== null}
           data-testid="template-create-btn"
           onclick={triggerCreate}
           class="rounded-md bg-zinc-900 px-3.5 py-1.5 font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
         >
-          {creating ? "Creating…" : "Create Document…"}
+          {templates.isBusy && !templates.form && !templates.toDelete ? "Creating…" : "Create Document…"}
         </button>
       </div>
     </div>

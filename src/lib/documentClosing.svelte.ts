@@ -25,6 +25,8 @@ interface ClosingModules {
   saving: DocumentSaving;
   copyQuestion: EditCopyQuestion;
   lastPages: LastPages;
+  /** Whether something else has unsaved changes, which the user is then asked about. */
+  holdsWindowOpen?: () => boolean;
 }
 
 /** Closes tabs and the window, and asks first when that would lose unsaved changes. */
@@ -88,6 +90,7 @@ export class DocumentClosing {
     const { copyQuestion, documents, preferences, saving } = this.modules;
     this.host.closeMenu();
     if (this.busy || this.closingWindow) return;
+    if (target.kind === "window" && this.modules.holdsWindowOpen?.()) return;
 
     const shown = documents.activePdf;
     if (

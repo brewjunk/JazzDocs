@@ -61,6 +61,15 @@ export function renderTemplatePreview(
     .replaceAll("{{date}}", resolvedDate);
 }
 
+export const CUSTOM_CATEGORY = "Custom";
+
+/** The categories in use, in the order of the list. "Custom" is always one of them. */
+export function templateCategories(templates: MarkdownTemplateInfo[]): string[] {
+  const categories = new Set(templates.map((t) => t.category));
+  categories.add(CUSTOM_CATEGORY);
+  return [...categories];
+}
+
 export function groupTemplatesByCategory(
   templates: MarkdownTemplateInfo[],
   query: string,
