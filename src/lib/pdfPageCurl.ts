@@ -183,7 +183,7 @@ export class PdfPageCurl {
     canvas.addEventListener("webglcontextlost", this.onLost);
   }
 
-  setPicture(pageIndex: number, source: HTMLCanvasElement | ImageBitmap): void {
+  setPicture(pageIndex: number, source: HTMLCanvasElement | ImageBitmap | ImageData): void {
     const { gl } = this;
     this.forget(pageIndex);
     const texture = this.newTexture();

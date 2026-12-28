@@ -11,7 +11,7 @@ import {
 import type { PdfFormFilling } from "./pdfFormFilling.svelte";
 import type { PdfImageEditing } from "./pdfImageEditing.svelte";
 import type { PdfPageCurl } from "./pdfPageCurl";
-import { PdfPageDecoder } from "./pdfPageDecoder";
+import { type DecodedPage, PdfPageDecoder } from "./pdfPageDecoder";
 import { hasMarks, marksKey, type PageMarks, paintPage } from "./pdfPagePicture";
 import { pagesOfSpread, pagesToPrepare, spreadOfPage } from "./pdfSpreads";
 import type { PdfViewerHost } from "./pdfViewerHost";
@@ -82,6 +82,16 @@ async function decoded(url: string): Promise<HTMLImageElement> {
   image.src = url;
   await image.decode();
   return image;
+}
+
+/** Pixels can only be drawn on another picture from a canvas. */
+function drawable(page: DecodedPage): CanvasImageSource {
+  if (!("data" in page)) return page;
+  const canvas = document.createElement("canvas");
+  canvas.width = page.width;
+  canvas.height = page.height;
+  canvas.getContext("2d", { alpha: false, willReadFrequently: true })?.putImageData(page, 0, 0);
+  return canvas;
 }
 
 /**
@@ -370,7 +380,7 @@ export class PdfPagePictures {
     const { paper } = this.look();
     const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
     const scale = width / paper.width;
-    let page: ImageBitmap | null = null;
+    let page: DecodedPage | null = null;
     try {
       const size = {
         width: Math.max(1, Math.round(box.width * scale)),
@@ -393,7 +403,13 @@ export class PdfPagePictures {
         scratch.width = width;
         scratch.height = height;
         const widthPt = this.host.session.pages[pageIndex]?.widthPt || 612;
-        paintPage(scratch, { page, marks, images, pointScale: box.width / widthPt }, paper, box);
+        const source = drawable(page);
+        paintPage(
+          scratch,
+          { page: source, marks, images, pointScale: box.width / widthPt },
+          paper,
+          box,
+        );
         this.curl.setPicture(pageIndex, scratch);
       }
       this.uploaded.set(pageIndex, key);
@@ -402,7 +418,7 @@ export class PdfPagePictures {
       // Without a picture, the page turns blank.
       this.uploaded.set(pageIndex, key);
     } finally {
-      page?.close();
+      if (page && "close" in page) page.close();
     }
   }
 

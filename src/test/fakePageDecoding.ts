@@ -19,7 +19,7 @@ export function fakePageDecoding() {
       postMessage({ id, blob, resize }: DecodeRequest) {
         const size = resize ?? (blob as unknown as PictureSize);
         const bitmap = { width: size.width, height: size.height, close() {} };
-        const data: DecodeResponse = { id, bitmap: bitmap as ImageBitmap };
+        const data: DecodeResponse = { id, page: bitmap as ImageBitmap };
         queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
       }
       terminate() {}
