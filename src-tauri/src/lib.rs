@@ -11,6 +11,7 @@ mod overlay;
 pub mod pdf;
 pub mod recovery;
 pub mod templates;
+pub mod webview_runtime;
 
 use core::{
     AppCore, AppPreferences, CreateFromTemplateResult, MarkdownDocument, MarkdownPdfReport, MarkdownTemplateCatalog,
@@ -653,6 +654,11 @@ async fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if !webview_runtime::can_start(&webview_runtime::WindowsWebViewRuntime) {
+        return;
+    }
+
     let initial_args: Vec<String> = std::env::args().collect();
     let initial_cwd = std::env::current_dir().ok();
     let launch_router = Arc::new(LaunchRouter::new(&initial_args, initial_cwd.as_deref()));

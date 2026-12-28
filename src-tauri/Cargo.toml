@@ -32,7 +32,12 @@ flate2 = "1"
 [target.'cfg(windows)'.dependencies]
 # The versions that Tauri uses, because they share its WebView2 objects.
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_System_Com"] }
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3"
