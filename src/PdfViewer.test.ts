@@ -138,7 +138,7 @@ describe("PDF Document Viewer — Password Unlock", () => {
 });
 
 describe("PDF Document Viewer — Smooth Cursor-Centered Zoom", () => {
-  it("zooms smoothly around cursor from 25% to 400%, resets with Ctrl+0 / Fit Width, and auto-fades the zoom pill", async () => {
+  it("zooms smoothly around cursor from 25% to 400%, resets with Ctrl+0, and auto-fades the zoom pill", async () => {
     const fake = createFakeIpc({
       pdfs: {
         "C:/Docs/slides.pdf": { pages: makePages(4) },
@@ -190,9 +190,14 @@ describe("PDF Document Viewer — Smooth Cursor-Centered Zoom", () => {
     await fireEvent.wheel(viewport, { ctrlKey: true, deltaY: 5000 });
     expect(viewport.dataset.zoom).toBe("25");
 
-    // Ctrl + 0 resets zoom to Fit Width ((1000 - 48) / 816 = 117%)
+    // Ctrl + 0 goes back to the opening zoom, which stops at 100% although the page could be wider
     await user.keyboard("{Control>}0{/Control}");
-    expect(viewport.dataset.zoom).toBe("117");
+    expect(viewport.dataset.zoom).toBe("100");
+
+    // In a window that is narrower than the page, it fits the width ((456 - 48) / 816 = 50%)
+    Object.defineProperty(scrollContainer, "clientWidth", { configurable: true, value: 456 });
+    await user.keyboard("{Control>}0{/Control}");
+    expect(viewport.dataset.zoom).toBe("50");
     expect(screen.queryByTestId("zoom-pill")).not.toBeInTheDocument();
   });
 });

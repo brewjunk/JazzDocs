@@ -3,6 +3,7 @@ import type { PdfNormalizedRect, PdfPageDimension, RenderedPdfPage } from "./ipc
 const POINTS_TO_CSS_PX = 96 / 72;
 export const PDF_MIN_ZOOM = 25;
 export const PDF_MAX_ZOOM = 400;
+const MAX_OPENING_ZOOM = 100;
 const PAGE_GAP_PX = 16;
 const VIEWPORT_PADDING_Y = 24;
 const VIEWPORT_PADDING_X = 48;
@@ -30,17 +31,18 @@ export function clampPdfZoom(zoomPercent: number): number {
   return Math.min(PDF_MAX_ZOOM, Math.max(PDF_MIN_ZOOM, Math.round(zoomPercent)));
 }
 
-export function computeFitWidthZoom(
+/** Fits the first page to the width, but never larger than its real size. */
+export function computeOpeningZoom(
   pages: PdfPageDimension[],
   viewportWidth: number,
 ): number {
   if (pages.length === 0 || viewportWidth <= VIEWPORT_PADDING_X) {
-    return 100;
+    return MAX_OPENING_ZOOM;
   }
   const baseWidthPx = pages[0].widthPt * POINTS_TO_CSS_PX;
-  if (baseWidthPx <= 0) return 100;
+  if (baseWidthPx <= 0) return MAX_OPENING_ZOOM;
   const availableWidth = viewportWidth - VIEWPORT_PADDING_X;
-  return clampPdfZoom((availableWidth / baseWidthPx) * 100);
+  return Math.min(MAX_OPENING_ZOOM, clampPdfZoom((availableWidth / baseWidthPx) * 100));
 }
 
 export function computeStageWidth(

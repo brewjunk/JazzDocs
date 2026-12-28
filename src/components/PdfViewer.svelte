@@ -113,7 +113,7 @@
   }
 
   export function resetZoom() {
-    view.fitWidth();
+    view.resetZoom();
   }
 
   export function setZoom(percent: number) {

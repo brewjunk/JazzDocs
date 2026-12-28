@@ -1029,7 +1029,7 @@
   });
 
   $effect(() => {
-    if (startup.isReady) defaultAppPrompt.offer();
+    if (startup.isReady) void defaultAppPrompt.offer();
   });
 
   function handleContextMenuItem() {

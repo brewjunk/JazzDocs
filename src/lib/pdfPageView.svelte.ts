@@ -6,8 +6,8 @@ import {
   BoundedPageCache,
   clampPdfZoom,
   computeCursorCenteredScroll,
-  computeFitWidthZoom,
   computeHiDpiPixelWidth,
+  computeOpeningZoom,
   computePageLayout,
   computeRevealScroll,
   computeStageWidth,
@@ -112,7 +112,7 @@ export class PdfPageView {
     });
   }
 
-  /** Starts at the top of another PDF Document, fitted to the width. */
+  /** Starts at the top of another PDF Document, at its opening zoom. */
   reset(): void {
     this.clearPages();
     this.renderRevision = 0;
@@ -125,7 +125,7 @@ export class PdfPageView {
       this.viewportHeight = container.clientHeight;
       this.viewportWidth = container.clientWidth;
     }
-    this.zoom = computeFitWidthZoom(this.host.session.pages, container?.clientWidth ?? 0);
+    this.zoom = computeOpeningZoom(this.host.session.pages, container?.clientWidth ?? 0);
   }
 
   /** Loads the pages again after their content changed. */
@@ -180,9 +180,10 @@ export class PdfPageView {
     this.setZoom(this.zoom + delta);
   }
 
-  fitWidth(): void {
+  /** Goes back to the opening zoom, for the width that the window has now. */
+  resetZoom(): void {
     const width = this.scrollContainer?.clientWidth ?? this.viewportWidth;
-    this.setZoom(computeFitWidthZoom(this.host.session.pages, width));
+    this.setZoom(computeOpeningZoom(this.host.session.pages, width));
   }
 
   /** Zooms around the anchor, or around the middle of the visible area. */

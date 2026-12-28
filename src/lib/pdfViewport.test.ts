@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BoundedPageCache,
   computeHiDpiPixelWidth,
+  computeOpeningZoom,
   computeRevealScroll,
   estimateDecodedBitmapBytes,
   groupByPage,
@@ -102,6 +103,27 @@ describe("pdfViewport memory and render prioritization", () => {
     expect(isSupersededError(new Error("PDF error: PDF page render superseded"))).toBe(true);
     expect(isSupersededError("PDF error: PDF page text extraction superseded")).toBe(true);
     expect(isSupersededError(new Error("Failed to render page 0"))).toBe(false);
+  });
+});
+
+describe("Opening zoom", () => {
+  // A Letter page is 612pt wide, which is 816px at 100%. 48px stay free beside it.
+  const letter = [{ pageIndex: 0, widthPt: 612, heightPt: 792 }];
+  const receipt = [{ pageIndex: 0, widthPt: 150, heightPt: 400 }];
+
+  it("never opens a PDF Document above 100%", () => {
+    expect(computeOpeningZoom(letter, 3840)).toBe(100);
+    expect(computeOpeningZoom(receipt, 1120)).toBe(100);
+  });
+
+  it("fits a page that is wider than the window to the width", () => {
+    expect(computeOpeningZoom(letter, 456)).toBe(50);
+    expect(computeOpeningZoom(letter, 864)).toBe(100);
+    expect(computeOpeningZoom(letter, 855)).toBe(99);
+  });
+
+  it("opens at 100% while the width of the window is not known", () => {
+    expect(computeOpeningZoom(letter, 0)).toBe(100);
   });
 });
 

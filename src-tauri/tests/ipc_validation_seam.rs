@@ -51,6 +51,10 @@ impl DesktopAdapter for RecordingDesktopAdapter {
         Ok(())
     }
 
+    fn opens_with_jazzdocs(&self, _: &str) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         self.revealed_paths.lock().unwrap().push(path.to_path_buf());
         Ok(())

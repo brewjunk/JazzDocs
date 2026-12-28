@@ -6,37 +6,37 @@ describe("DefaultAppPrompt", () => {
   beforeEach(() => window.localStorage.clear());
   afterEach(() => vi.restoreAllMocks());
 
-  function startPrompt(app = createFakeAppHost()) {
+  async function startPrompt(app = createFakeAppHost()) {
     const prompt = new DefaultAppPrompt(app.host);
-    prompt.offer();
+    await prompt.offer();
     return { ...app, prompt };
   }
 
-  it("comes back with the next start after it was dismissed", () => {
-    const { prompt } = startPrompt();
+  it("comes back with the next start after it was dismissed", async () => {
+    const { prompt } = await startPrompt();
     expect(prompt.isShown).toBe(true);
     prompt.dismiss();
     expect(prompt.isShown).toBe(false);
-    expect(startPrompt().prompt.isShown).toBe(true);
+    expect((await startPrompt()).prompt.isShown).toBe(true);
   });
 
-  it("stays away once the user turns it off", () => {
-    const { prompt } = startPrompt();
+  it("stays away once the user turns it off", async () => {
+    const { prompt } = await startPrompt();
     prompt.dontShowAgain();
     expect(prompt.isShown).toBe(false);
-    expect(startPrompt().prompt.isShown).toBe(false);
+    expect((await startPrompt()).prompt.isShown).toBe(false);
   });
 
   it("stays away once the user has opened the setting", async () => {
-    const { prompt, fake } = startPrompt();
+    const { prompt, fake } = await startPrompt();
     await prompt.openSettings();
     expect(fake.defaultAppsSettingsCalls).toBe(1);
     expect(prompt.isShown).toBe(false);
-    expect(startPrompt().prompt.isShown).toBe(false);
+    expect((await startPrompt()).prompt.isShown).toBe(false);
   });
 
   it("stays and shows the error when the setting cannot be opened", async () => {
-    const { prompt, shell } = startPrompt(
+    const { prompt, shell } = await startPrompt(
       createFakeAppHost({}, { openDefaultAppsSettings: () => Promise.reject(new Error("blocked")) }),
     );
     await prompt.openSettings();
@@ -44,14 +44,42 @@ describe("DefaultAppPrompt", () => {
     expect(prompt.isShown).toBe(true);
   });
 
-  it("only asks in the primary window", () => {
-    expect(startPrompt(createFakeAppHost({ isSecondaryWindow: true })).prompt.isShown).toBe(false);
+  it("only asks in the primary window", async () => {
+    const { prompt } = await startPrompt(createFakeAppHost({ isSecondaryWindow: true }));
+    expect(prompt.isShown).toBe(false);
   });
 
-  it("does not ask when the choice cannot be read", () => {
+  it("does not ask when the choice cannot be read", async () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("blocked");
     });
-    expect(startPrompt().prompt.isShown).toBe(false);
+    expect((await startPrompt()).prompt.isShown).toBe(false);
+  });
+
+  it("stays away when JazzDocs is the default app already", async () => {
+    const { prompt } = await startPrompt(createFakeAppHost({ isDefaultApp: true }));
+    expect(prompt.isShown).toBe(false);
+  });
+
+  it("asks when Windows cannot tell which app is the default", async () => {
+    const { prompt, shell } = await startPrompt(
+      createFakeAppHost({}, { isDefaultApp: () => Promise.reject(new Error("blocked")) }),
+    );
+    expect(prompt.isShown).toBe(true);
+    expect(shell.error).toBeNull();
+  });
+
+  it("stays away when the user opens the setting before Windows has answered", async () => {
+    let answer!: (isDefault: boolean) => void;
+    const { host } = createFakeAppHost(
+      {},
+      { isDefaultApp: () => new Promise<boolean>((resolve) => (answer = resolve)) },
+    );
+    const prompt = new DefaultAppPrompt(host);
+    const offered = prompt.offer();
+    await prompt.openSettings();
+    answer(false);
+    await offered;
+    expect(prompt.isShown).toBe(false);
   });
 });

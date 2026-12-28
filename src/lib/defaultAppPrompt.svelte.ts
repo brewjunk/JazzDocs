@@ -3,12 +3,13 @@ import { type AppHost, formatError } from "./appHost";
 const HIDDEN_STORAGE_KEY = "jazzdocs.hideDefaultAppPrompt";
 
 /**
- * Tells the user that JazzDocs can be their default app. It comes back with each start until they
- * have opened the setting or turned the prompt off.
+ * Tells the user that JazzDocs can be their default app. It comes back with each start until
+ * JazzDocs is the default app, or they have opened the setting or turned the prompt off.
  */
 export class DefaultAppPrompt {
   private readonly host: AppHost;
   private shown = $state(false);
+  private turnedOff = false;
 
   constructor(host: AppHost) {
     this.host = host;
@@ -19,13 +20,22 @@ export class DefaultAppPrompt {
   }
 
   /** Call this once the window has started. Only the primary window asks. */
-  offer(): void {
+  async offer(): Promise<void> {
     if (this.host.ipc.isSecondaryWindow()) return;
     try {
-      this.shown = window.localStorage.getItem(HIDDEN_STORAGE_KEY) !== "1";
+      if (window.localStorage.getItem(HIDDEN_STORAGE_KEY) === "1") return;
     } catch {
       // Without a stored choice, the prompt could never be turned off.
+      return;
     }
+    let isDefault = false;
+    try {
+      isDefault = await this.host.ipc.isDefaultApp();
+    } catch {
+      // The user can still answer the prompt when Windows cannot.
+    }
+    // The user may have opened the setting from the Help menu in the meantime.
+    this.shown = !isDefault && !this.turnedOff;
   }
 
   dismiss = (): void => {
@@ -34,6 +44,7 @@ export class DefaultAppPrompt {
 
   dontShowAgain = (): void => {
     this.shown = false;
+    this.turnedOff = true;
     try {
       window.localStorage.setItem(HIDDEN_STORAGE_KEY, "1");
     } catch {

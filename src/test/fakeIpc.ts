@@ -112,6 +112,7 @@ export interface FakeIpcOptions {
   /** Another program has just changed the PDF Document that is printed. */
   printPdfConflict?: boolean;
   isSecondaryWindow?: boolean;
+  isDefaultApp?: boolean;
   markdownTemplates?: MarkdownTemplateInfo[];
   customTemplatesDir?: string;
 }
@@ -1270,6 +1271,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async openDefaultAppsSettings(): Promise<void> {
       controller.defaultAppsSettingsCalls += 1;
+    },
+    async isDefaultApp(): Promise<boolean> {
+      return options.isDefaultApp ?? false;
     },
     async pickOpenPdfPath(): Promise<string | null> {
       return nextOpenPdfPath;
