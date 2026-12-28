@@ -459,7 +459,7 @@ export interface JazzDocsIpc {
   shareDocument(request: ShareDocumentRequest): Promise<ShareDocumentResponse>;
   revealInExplorer(path: string): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
-  /** Opens Default apps in Windows Settings, at JazzDocs if it was installed as a package. */
+  /** Opens Default apps in Windows Settings, at JazzDocs if it was installed as a package. On Linux, JazzDocs becomes the default app at once. */
   openDefaultAppsSettings(): Promise<void>;
   /** Whether Windows opens both .pdf and .md Documents with JazzDocs. */
   isDefaultApp(): Promise<boolean>;

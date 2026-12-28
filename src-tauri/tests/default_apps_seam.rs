@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 use jazzdocs_lib::desktop::{
     default_apps_settings_uri, is_jazzdocs, DesktopAdapter, WindowsDesktopAdapter,
 };
@@ -72,7 +74,6 @@ fn recognizes_the_installed_app_by_its_executable() {
     assert!(!is_jazzdocs(None, None));
 }
 
-#[cfg(windows)]
 #[test]
 fn an_extension_without_an_app_does_not_open_with_jazzdocs() {
     let answer = WindowsDesktopAdapter.opens_with_jazzdocs(".jazzdocs-no-such-extension");

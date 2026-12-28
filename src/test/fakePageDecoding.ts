@@ -24,7 +24,7 @@ export function fakePageDecoding() {
           height: size.height,
           close() {},
         });
-        const data: DecodeResponse = { id, bitmap };
+        const data: DecodeResponse = { id, page: bitmap };
         queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
       }
       terminate() {}

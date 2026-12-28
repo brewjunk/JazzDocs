@@ -97,13 +97,10 @@ pub struct ParsedTemplate {
 }
 
 pub fn resolve_builtin_templates_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            candidates.push(exe_dir.join("templates"));
-            candidates.push(exe_dir.join("resources").join("templates"));
-        }
-    }
+    let mut candidates: Vec<PathBuf> = crate::fs_util::resource_dirs()
+        .into_iter()
+        .map(|dir| dir.join("templates"))
+        .collect();
     candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources")

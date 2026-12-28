@@ -1878,6 +1878,7 @@ version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "gio",
  "image",
  "lopdf",
  "pdfium-render",
@@ -1892,6 +1893,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "ttf-parser",
+ "webkit2gtk",
  "webview2-com",
  "windows",
 ]

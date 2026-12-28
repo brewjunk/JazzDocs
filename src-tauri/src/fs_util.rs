@@ -28,6 +28,21 @@ pub fn paths_equal(a: &str, b: &str) -> bool {
     normalize_path_key(a) == normalize_path_key(b)
 }
 
+/// Where the files that come with the app can be: beside it, or where the `.deb` puts them.
+pub fn resource_dirs() -> Vec<PathBuf> {
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return Vec::new();
+    };
+    let mut dirs = vec![exe_dir.clone(), exe_dir.join("resources")];
+    if cfg!(not(windows)) {
+        dirs.push(exe_dir.join("../lib/JazzDocs"));
+    }
+    dirs
+}
+
 /// Builds a unique sibling temporary path next to `target` using a timestamp
 /// and monotonic sequence counter so concurrent writers never collide.
 pub fn temp_sibling_path(target: &Path, label: &str) -> PathBuf {

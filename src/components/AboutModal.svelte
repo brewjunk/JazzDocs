@@ -1,6 +1,7 @@
 <script lang="ts">
   import jazzIcon from "../assets/jazz.png";
   import { modalBackdrop, modalPop } from "../lib/motion";
+  import { canPrintAndShare, isLinux } from "../lib/platform";
 
   interface Props {
     version: string;
@@ -42,7 +43,7 @@
         JazzDocs
       </h2>
       <p class="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-        Version {version} · Windows · MIT License
+        Version {version} · {isLinux() ? "Linux" : "Windows"} · MIT License
       </p>
       <p class="mt-2.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
         Clean, fast PDF &amp; Markdown viewer and editor. Built with Tauri, Rust, and Svelte.
@@ -54,9 +55,9 @@
         Release Notes · v{version}
       </h3>
       <ul class="mt-1.5 space-y-1 text-zinc-600 dark:text-zinc-400">
-        <li>• Native PDF viewing, annotations, text/page edits, bookmarks &amp; printing</li>
+        <li>• Native PDF viewing, annotations, text/page edits{canPrintAndShare() ? ", bookmarks & printing" : " & bookmarks"}</li>
         <li>• Live inline Markdown editor with raw split pane &amp; PDF export</li>
-        <li>• Local-first overlays, crash recovery &amp; zero-auth sharing</li>
+        <li>• Local-first overlays{canPrintAndShare() ? ", crash recovery & zero-auth sharing" : " & crash recovery"}</li>
       </ul>
     </div>
 

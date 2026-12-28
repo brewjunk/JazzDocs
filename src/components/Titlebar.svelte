@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { DocumentKind, Theme } from "../lib/ipc";
   import { menuPop } from "../lib/motion";
+  import { canPrintAndShare } from "../lib/platform";
   import jazzIcon from "../assets/jazz.png";
   import jazzPdfIcon from "../assets/jazz-pdf.png";
   import jazzMdIcon from "../assets/jazz-md.png";
@@ -400,16 +401,18 @@
           >
             <span>Save as Template…</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!canPrint}
-            onclick={onPrint}
-            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <span>Print…</span>
-            <span class="text-zinc-400">Ctrl+P</span>
-          </button>
+          {#if canPrintAndShare()}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canPrint}
+              onclick={onPrint}
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <span>Print…</span>
+              <span class="text-zinc-400">Ctrl+P</span>
+            </button>
+          {/if}
           {#if activeTab}
             <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
             <button
@@ -762,39 +765,41 @@
       {/if}
     </div>
 
-    <div class="relative">
-      <button
-        type="button"
-        aria-expanded={openMenu === "share"}
-        aria-haspopup="menu"
-        onclick={() => onToggleMenu("share")}
-        onmouseenter={() => handleMenuHover("share")}
-        class={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-          openMenu === "share"
-            ? "bg-zinc-200/90 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
-            : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        }`}
-      >
-        Share
-      </button>
-      {#if openMenu === "share"}
-        <div
-          transition:menuPop
-          role="menu"
-          class="absolute left-0 top-full mt-1 w-52 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+    {#if canPrintAndShare()}
+      <div class="relative">
+        <button
+          type="button"
+          aria-expanded={openMenu === "share"}
+          aria-haspopup="menu"
+          onclick={() => onToggleMenu("share")}
+          onmouseenter={() => handleMenuHover("share")}
+          class={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+            openMenu === "share"
+              ? "bg-zinc-200/90 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+              : "text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          }`}
         >
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!canShare}
-            onclick={onShareGmail}
-            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          Share
+        </button>
+        {#if openMenu === "share"}
+          <div
+            transition:menuPop
+            role="menu"
+            class="absolute left-0 top-full mt-1 w-52 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
           >
-            <span>Email via Gmail</span>
-          </button>
-        </div>
-      {/if}
-    </div>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canShare}
+              onclick={onShareGmail}
+              class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <span>Email via Gmail</span>
+            </button>
+          </div>
+        {/if}
+      </div>
+    {/if}
   </nav>
 
   <div

@@ -1,7 +1,7 @@
 //! Adds one entry of the app to the right-click menu that WebView2 shows. The menu itself stays the
 //! one of WebView2, so that copying, pasting and spelling suggestions keep working.
 
-use serde::Deserialize;
+use super::{ContextMenuItem, SELECTED_EVENT};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use tauri::{Emitter, Manager, WebviewWindow};
@@ -10,16 +10,8 @@ use webview2_com::{take_pwstr, ContextMenuRequestedEventHandler, CustomItemSelec
 use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::System::Com::IStream;
 
-/// What a window gets when the user picks its entry.
-const SELECTED_EVENT: &str = "context-menu-item";
 /// The first of the entries for developers, which stay last.
 const TOOL_ENTRIES: [&str; 2] = ["moreTools", "inspectElement"];
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ContextMenuItem {
-    label: String,
-    checked: bool,
-}
 
 type SharedItem = Arc<Mutex<Option<ContextMenuItem>>>;
 

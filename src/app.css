@@ -126,28 +126,28 @@
   padding-left: 0;
 }
 
-.jazz-prose ul[data-type="taskList"] li[data-type="taskItem"] {
+.jazz-prose ul[data-type="taskList"] > li {
   display: flex;
   align-items: flex-start;
   gap: 0.5em;
 }
 
-.jazz-prose ul[data-type="taskList"] li[data-type="taskItem"] > label {
+.jazz-prose ul[data-type="taskList"] > li > label {
   flex: 0 0 auto;
   margin-top: 0.2em;
   user-select: none;
 }
 
-.jazz-prose ul[data-type="taskList"] li[data-type="taskItem"] > div {
+.jazz-prose ul[data-type="taskList"] > li > div {
   flex: 1 1 auto;
 }
 
-.jazz-prose ul[data-type="taskList"] li[data-type="taskItem"][data-checked="true"] > div {
+.jazz-prose ul[data-type="taskList"] > li[data-checked="true"] > div {
   text-decoration: line-through;
   color: #71717a;
 }
 
-.dark .jazz-prose ul[data-type="taskList"] li[data-type="taskItem"][data-checked="true"] > div {
+.dark .jazz-prose ul[data-type="taskList"] > li[data-checked="true"] > div {
   color: #a1a1aa;
 }
 

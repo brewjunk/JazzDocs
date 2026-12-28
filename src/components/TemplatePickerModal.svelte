@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import type { MarkdownTemplateInfo } from "../lib/ipc";
   import { modalBackdrop, modalPop } from "../lib/motion";
+  import { trashName } from "../lib/platform";
   import {
     fileNameFromPath,
     groupTemplatesByCategory,
@@ -259,7 +260,7 @@
         class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-5 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/60 dark:text-amber-200"
       >
         <span class="min-w-0">
-          Move <strong class="font-semibold">{templates.toDelete.name}</strong> to the Recycle Bin?
+          Move <strong class="font-semibold">{templates.toDelete.name}</strong> to the {trashName()}?
         </span>
         <div class="flex shrink-0 items-center gap-2">
           <button
@@ -268,7 +269,7 @@
             onclick={() => void templates.deleteAsConfirmed()}
             class="rounded-md border border-amber-400 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-950"
           >
-            Move to Recycle Bin
+            Move to {trashName()}
           </button>
           <button
             type="button"

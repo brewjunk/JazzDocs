@@ -40,5 +40,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(not(windows))'.dependencies]
+# The versions that Tauri uses, because they share its WebKitGTK objects.
+gio = "0.22"
+webkit2gtk = "3"
+
 [dev-dependencies]
 tempfile = "3"

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "./App.svelte";
 import { replaceRawPaneText } from "./test/editorHelpers";
 import { createFakeIpc } from "./test/fakeIpc";
@@ -1347,6 +1347,24 @@ describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
     await user.click(screen.getByRole("menuitem", { name: /Set as Default App/i }));
     expect(fake.defaultAppsSettingsCalls).toBe(1);
     expect(screen.queryByRole("menuitem", { name: /Set as Default App/i })).not.toBeInTheDocument();
+  });
+
+  it("does not offer printing and Share on Linux, where they do not work yet", async () => {
+    const userAgent = vi.spyOn(navigator, "userAgent", "get");
+    onTestFinished(() => userAgent.mockRestore());
+    userAgent.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    const fake = createFakeIpc();
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.keyboard("{Control>}n{/Control}");
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+
+    await user.keyboard("{Control>}p{/Control}");
+    expect(fake.printedMarkdownDocuments).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Share" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "File" }));
+    expect(screen.getByRole("menuitem", { name: /Save as Template/i })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Print/i })).not.toBeInTheDocument();
   });
 
   it("shows an explicit confirmation dialog with Show in Folder before opening Gmail", async () => {

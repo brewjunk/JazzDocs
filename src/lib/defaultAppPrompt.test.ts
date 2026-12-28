@@ -35,6 +35,17 @@ describe("DefaultAppPrompt", () => {
     expect((await startPrompt()).prompt.isShown).toBe(false);
   });
 
+  it("says on Linux that JazzDocs has become the default app, until it is dismissed", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    const { prompt } = await startPrompt();
+    expect(prompt.isDefault).toBe(false);
+    await prompt.openSettings();
+    expect([prompt.isShown, prompt.isDefault]).toEqual([true, true]);
+    prompt.dismiss();
+    expect(prompt.isShown).toBe(false);
+    expect((await startPrompt()).prompt.isShown).toBe(false);
+  });
+
   it("stays and shows the error when the setting cannot be opened", async () => {
     const { prompt, shell } = await startPrompt(
       createFakeAppHost({}, { openDefaultAppsSettings: () => Promise.reject(new Error("blocked")) }),

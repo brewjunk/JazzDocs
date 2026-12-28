@@ -1,7 +1,7 @@
 //! The fonts of the text that JazzDocs writes into PDF files: exported **Markdown Documents** and
 //! text boxes. Western text uses the standard PDF fonts, which
-//! every viewer has. For everything else the glyphs are taken from the fonts that come with
-//! Windows, and only the ones that the text needs are put into the PDF.
+//! every viewer has. For everything else the glyphs are taken from the fonts of the system, and only
+//! the ones that the text needs are put into the PDF. Each system has its own file with its fonts.
 
 use flate2::{write::ZlibEncoder, Compression};
 use lopdf::{dictionary, Dictionary, Object, Stream};
@@ -9,9 +9,8 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::PathBuf;
 use subsetter::GlyphRemapper;
-use ttf_parser::{name_id, Permissions};
+use ttf_parser::{name_id, Face, FaceParsingError, Permissions, RawFace, Tag};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FontKey {
@@ -23,49 +22,17 @@ pub(crate) enum FontKey {
     MonoBold,
 }
 
-/// The files in the Windows font folder. Arial and Courier New look like the standard fonts and
-/// cover Latin, Greek and Cyrillic. The others are Chinese, Japanese, Korean and symbols.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum FontFile {
-    Arial,
-    ArialBold,
-    ArialItalic,
-    ArialBoldItalic,
-    Courier,
-    CourierBold,
-    YaHei,
-    YaHeiBold,
-    SimSun,
-    /// The rare Chinese characters.
-    SimSunExtB,
-    MsGothic,
-    Malgun,
-    MalgunBold,
-    SegoeSymbol,
-}
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows::FontFile;
+
+#[cfg(not(windows))]
+mod linux;
+#[cfg(not(windows))]
+use self::linux::FontFile;
 
 impl FontFile {
-    const COUNT: usize = Self::SegoeSymbol as usize + 1;
-
-    fn file_name(self) -> &'static str {
-        match self {
-            Self::Arial => "arial.ttf",
-            Self::ArialBold => "arialbd.ttf",
-            Self::ArialItalic => "ariali.ttf",
-            Self::ArialBoldItalic => "arialbi.ttf",
-            Self::Courier => "cour.ttf",
-            Self::CourierBold => "courbd.ttf",
-            Self::YaHei => "msyh.ttc",
-            Self::YaHeiBold => "msyhbd.ttc",
-            Self::SimSun => "simsun.ttc",
-            Self::SimSunExtB => "simsunb.ttf",
-            Self::MsGothic => "msgothic.ttc",
-            Self::Malgun => "malgun.ttf",
-            Self::MalgunBold => "malgunbd.ttf",
-            Self::SegoeSymbol => "seguisym.ttf",
-        }
-    }
-
     fn resource_name(self) -> String {
         format!("U{}", self as usize)
     }
@@ -107,30 +74,18 @@ impl FontKey {
             FontKey::Bold | FontKey::BoldItalic | FontKey::MonoBold
         )
     }
-
-    /// Where to look for a glyph, best match first.
-    fn candidates(self) -> impl Iterator<Item = FontFile> {
-        use FontFile::*;
-        let same_style: &[FontFile] = match self {
-            Self::Regular => &[Arial],
-            Self::Bold => &[ArialBold],
-            Self::Italic => &[ArialItalic, Arial],
-            Self::BoldItalic => &[ArialBoldItalic, ArialBold],
-            Self::Mono => &[Courier, Arial],
-            Self::MonoBold => &[CourierBold, ArialBold],
-        };
-        let other_scripts: &[FontFile] = if self.is_bold() {
-            &[YaHeiBold, YaHei, SimSun, SimSunExtB, MsGothic, MalgunBold, Malgun, SegoeSymbol]
-        } else {
-            &[YaHei, SimSun, SimSunExtB, MsGothic, Malgun, SegoeSymbol]
-        };
-        same_style.iter().chain(other_scripts).copied()
-    }
 }
 
-struct WindowsFont {
+struct SystemFont {
     bytes: Vec<u8>,
+    face_index: u32,
     glyph_ids: RefCell<GlyphRemapper>,
+}
+
+impl SystemFont {
+    fn face(&self) -> Result<Face<'_>, FaceParsingError> {
+        Face::parse(&self.bytes, self.face_index)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -157,18 +112,15 @@ enum Shown {
 }
 
 pub(crate) struct TextFonts {
-    fonts_dir: PathBuf,
     /// One for each [`FontFile`], read when a character first needs it.
-    fonts: [OnceCell<Option<WindowsFont>>; FontFile::COUNT],
+    fonts: [OnceCell<Option<SystemFont>>; FontFile::COUNT],
     glyphs: RefCell<HashMap<(char, FontKey), Option<Glyph>>>,
     unsupported: RefCell<BTreeSet<char>>,
 }
 
 impl TextFonts {
     pub(crate) fn new() -> Self {
-        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         Self {
-            fonts_dir: PathBuf::from(windows).join("Fonts"),
             fonts: std::array::from_fn(|_| OnceCell::new()),
             glyphs: RefCell::default(),
             unsupported: RefCell::default(),
@@ -180,20 +132,19 @@ impl TextFonts {
         self.unsupported.borrow().iter().map(char::to_string).collect()
     }
 
-    fn font(&self, file: FontFile) -> Option<&WindowsFont> {
+    fn font(&self, file: FontFile) -> Option<&SystemFont> {
         self.fonts[file as usize]
             .get_or_init(|| {
-                let bytes = std::fs::read(self.fonts_dir.join(file.file_name())).ok()?;
-                let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+                let font = SystemFont {
+                    bytes: std::fs::read(file.path()).ok()?,
+                    face_index: file.face_index(),
+                    glyph_ids: RefCell::new(GlyphRemapper::new()),
+                };
+                let face = font.face().ok()?;
                 let may_embed = face.permissions() != Some(Permissions::Restricted)
                     && face.is_subsetting_allowed();
-                if !may_embed || face.tables().glyf.is_none() {
-                    return None;
-                }
-                Some(WindowsFont {
-                    bytes,
-                    glyph_ids: RefCell::new(GlyphRemapper::new()),
-                })
+                let has_outlines = face.tables().glyf.is_some() || face.tables().cff.is_some();
+                (may_embed && has_outlines).then_some(font)
             })
             .as_ref()
     }
@@ -204,9 +155,9 @@ impl TextFonts {
             .borrow_mut()
             .entry((ch, key))
             .or_insert_with(|| {
-                key.candidates().find_map(|file| {
+                FontFile::candidates(key).find_map(|file| {
                     let font = self.font(file)?;
-                    let face = ttf_parser::Face::parse(&font.bytes, 0).ok()?;
+                    let face = font.face().ok()?;
                     let id = face.glyph_index(ch).filter(|id| id.0 != 0)?;
                     let advance = face.glyph_hor_advance(id)?;
                     Some(Glyph {
@@ -257,7 +208,7 @@ impl TextFonts {
     /// The operators that show `text` at the current position of a PDF text object.
     pub(crate) fn show_text(&self, text: &str, key: FontKey, font_size: f32) -> String {
         let mut out = String::with_capacity(text.len() + 24);
-        // What the open string is in: a Windows font, or `None` for the standard font.
+        // What the open string is in: a system font, or `None` for the standard font.
         let mut open: Option<Option<FontFile>> = None;
         let mut switch_to = |out: &mut String, font: Option<FontFile>| {
             if open == Some(font) {
@@ -382,8 +333,8 @@ impl TextFonts {
             let Some(font) = self.font(file) else { continue };
             let first = first_object + objects.len() as u32;
             resources.set(file.resource_name(), (first, 0));
-            objects.extend(windows_font_objects(font, &glyphs, first).map_err(|err| {
-                format!("Failed to embed the font {}: {err}", file.file_name())
+            objects.extend(system_font_objects(font, &glyphs, first).map_err(|err| {
+                format!("Failed to embed the font {}: {err}", file.path().display())
             })?);
         }
         objects[0] = resources.into();
@@ -391,14 +342,14 @@ impl TextFonts {
     }
 }
 
-/// The parts of a Windows font as PDF objects. The first one is the font itself.
-fn windows_font_objects(
-    font: &WindowsFont,
+/// The parts of a system font as PDF objects. The first one is the font itself.
+fn system_font_objects(
+    font: &SystemFont,
     glyphs: &BTreeMap<u16, UsedGlyph>,
     first_object: u32,
 ) -> Result<Vec<Object>, String> {
-    let face = ttf_parser::Face::parse(&font.bytes, 0).map_err(|e| e.to_string())?;
-    let subset = subsetter::subset(&font.bytes, 0, &font.glyph_ids.borrow())
+    let face = font.face().map_err(|e| e.to_string())?;
+    let subset = subsetter::subset(&font.bytes, font.face_index, &font.glyph_ids.borrow())
         .map_err(|e| e.to_string())?;
     let font_name: String = face
         .names()
@@ -424,7 +375,35 @@ fn windows_font_objects(
         })
         .collect();
 
+    // The two kinds of outlines are declared and stored in different ways.
+    let is_cff = face.tables().cff.is_some();
+    let (font_type, file_key, font_file, file_entries) = if is_cff {
+        let cff = RawFace::parse(&subset, 0)
+            .ok()
+            .and_then(|raw| raw.table(Tag::from_bytes(b"CFF ")))
+            .ok_or("the part of the font has no outlines")?;
+        ("CIDFontType0", "FontFile3", cff, dictionary! { "Subtype" => "CIDFontType0C" })
+    } else {
+        let entries = dictionary! { "Length1" => subset.len() as i64 };
+        ("CIDFontType2", "FontFile2", subset.as_slice(), entries)
+    };
+
     let reference = |offset: u32| Object::Reference((first_object + offset, 0));
+    let mut cid_font = dictionary! {
+        "Type" => "Font",
+        "Subtype" => font_type,
+        "BaseFont" => base_font.as_str(),
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => reference(2),
+        "W" => widths,
+    };
+    if !is_cff {
+        cid_font.set("CIDToGIDMap", "Identity");
+    }
     Ok(vec![
         dictionary! {
             "Type" => "Font",
@@ -435,20 +414,7 @@ fn windows_font_objects(
             "ToUnicode" => reference(4),
         }
         .into(),
-        dictionary! {
-            "Type" => "Font",
-            "Subtype" => "CIDFontType2",
-            "BaseFont" => base_font.as_str(),
-            "CIDSystemInfo" => dictionary! {
-                "Registry" => Object::string_literal("Adobe"),
-                "Ordering" => Object::string_literal("Identity"),
-                "Supplement" => 0,
-            },
-            "FontDescriptor" => reference(2),
-            "CIDToGIDMap" => "Identity",
-            "W" => widths,
-        }
-        .into(),
+        cid_font.into(),
         dictionary! {
             "Type" => "FontDescriptor",
             "FontName" => base_font.as_str(),
@@ -459,10 +425,10 @@ fn windows_font_objects(
             "Descent" => per_mille(face.descender()),
             "CapHeight" => per_mille(face.capital_height().unwrap_or_else(|| face.ascender())),
             "StemV" => 80,
-            "FontFile2" => reference(3),
+            file_key => reference(3),
         }
         .into(),
-        compressed_stream(&subset, dictionary! { "Length1" => subset.len() as i64 })?,
+        compressed_stream(font_file, file_entries)?,
         compressed_stream(to_unicode_cmap(glyphs).as_bytes(), Dictionary::new())?,
     ])
 }

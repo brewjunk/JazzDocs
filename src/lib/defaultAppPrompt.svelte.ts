@@ -1,4 +1,5 @@
 import { type AppHost, formatError } from "./appHost";
+import { isLinux } from "./platform";
 
 const HIDDEN_STORAGE_KEY = "jazzdocs.hideDefaultAppPrompt";
 
@@ -9,6 +10,7 @@ const HIDDEN_STORAGE_KEY = "jazzdocs.hideDefaultAppPrompt";
 export class DefaultAppPrompt {
   private readonly host: AppHost;
   private shown = $state(false);
+  private confirmed = $state(false);
   private turnedOff = false;
 
   constructor(host: AppHost) {
@@ -17,6 +19,11 @@ export class DefaultAppPrompt {
 
   get isShown(): boolean {
     return this.shown;
+  }
+
+  /** Whether the prompt now says that JazzDocs has become the default app. */
+  get isDefault(): boolean {
+    return this.confirmed;
   }
 
   /** Call this once the window has started. Only the primary window asks. */
@@ -52,12 +59,16 @@ export class DefaultAppPrompt {
     }
   };
 
-  /** Windows only lets the user change the default app, so this opens the setting for it. */
+  /**
+   * Windows only lets the user change the default app, so this opens the setting for it. On Linux
+   * it makes JazzDocs the default app at once, and the prompt says so.
+   */
   openSettings = async (): Promise<void> => {
     this.host.closeMenu();
     try {
       await this.host.ipc.openDefaultAppsSettings();
       this.dontShowAgain();
+      if (isLinux()) this.confirmed = this.shown = true;
     } catch (err) {
       this.host.showError(formatError(err));
     }

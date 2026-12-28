@@ -1,6 +1,10 @@
 //! The last page of each **PDF Document**, which JazzDocs returns to when it is opened again.
 
+#[path = "common/native_path.rs"]
+mod native_path;
+
 use jazzdocs_lib::core::AppCore;
+use native_path::native_path;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
@@ -13,11 +17,11 @@ fn new_core(data_dir: &TempDir) -> AppCore {
 }
 
 fn last_page(core: &AppCore, path: &str) -> Option<usize> {
-    core.get_last_page(Path::new(path))
+    core.get_last_page(Path::new(&native_path(path)))
 }
 
 fn save(core: &AppCore, path: &str, page: usize) {
-    core.save_last_page(Path::new(path), page)
+    core.save_last_page(Path::new(&native_path(path)), page)
         .expect("save last page");
 }
 
@@ -53,7 +57,7 @@ fn only_the_path_and_the_page_are_stored() {
     save(&new_core(&data_dir), TEXTBOOK, 12);
     let stored = fs::read(data_dir.path().join("last_pages.json")).expect("read file");
     let stored: serde_json::Value = serde_json::from_slice(&stored).expect("valid JSON");
-    assert_eq!(stored, serde_json::json!([{ "path": TEXTBOOK, "page": 12 }]));
+    assert_eq!(stored, serde_json::json!([{ "path": native_path(TEXTBOOK), "page": 12 }]));
 }
 
 #[test]
