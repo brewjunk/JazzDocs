@@ -76,6 +76,11 @@ export function releaseTurn(turn: PageTurn, velocity: number, pageWidth: number)
   };
 }
 
+/** Whether the user let go of the page too early to turn it. */
+export function isFallingBack({ motion }: PageTurn): boolean {
+  return motion.kind === "released" && motion.target === 0;
+}
+
 /** Moves the page on by one frame. Says how the turn ended, once it has. */
 export function advanceTurn(
   turn: PageTurn,

@@ -258,10 +258,10 @@
     const isOnButton = event.target instanceof HTMLButtonElement;
     if (key === "arrowright" || key === "pagedown" || (key === " " && !isOnButton)) {
       take();
-      reading.step(1);
+      reading.step(1, event.repeat);
     } else if (key === "arrowleft" || key === "pageup") {
       take();
-      reading.step(-1);
+      reading.step(-1, event.repeat);
     }
   }
 

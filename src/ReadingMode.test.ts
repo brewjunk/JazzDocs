@@ -190,8 +190,8 @@ describe("Reading Mode — turning pages", () => {
     const { user } = await openBook();
     await read(user);
     await expectPages([1]);
-    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
-    await expectPages([6, 7]);
+    await user.keyboard("{ArrowRight}".repeat(6));
+    await expectPages([12, 13]);
   });
 
   it("turns when dragged across, and falls back when let go early", async () => {

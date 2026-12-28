@@ -1,4 +1,4 @@
-import { onDestroy, tick, untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import type { RenderedPdfPage } from "./ipc";
 import { prefersReducedMotion } from "./motion";
 import type { PdfAnnotationEditing } from "./pdfAnnotationEditing.svelte";
@@ -26,6 +26,7 @@ import {
   FADE_DURATION_MS,
   foldOf,
   hurryTurn,
+  isFallingBack,
   type PageTurn,
   playTurn,
   releaseTurn,
@@ -52,7 +53,8 @@ import {
 
 const SETTLE_MS = 140;
 const MAX_WAIT_MS = 500;
-const MAX_QUEUED_TURNS = 3;
+/** With more turns waiting than this, one turn takes the others along. */
+const TURNED_ONE_BY_ONE = 2;
 const MAX_ATTEMPTS = 3;
 /** A drag shorter than this is still a click. */
 const DRAG_STARTS_AT = 5;
@@ -107,7 +109,7 @@ async function decoded(url: string): Promise<HTMLImageElement> {
 /**
  * The open book of Reading Mode: which pages it shows, how they turn, and which pictures it keeps
  * ready. It only works while something moves or changes. Create it while the component that shows
- * the book initializes; it ends with that component.
+ * the book initializes, or where effects can run; it ends with them.
  */
 export class PdfReading {
   private readonly host: PdfViewerHost;
@@ -140,10 +142,12 @@ export class PdfReading {
   private pageDecoder: PdfPageDecoder | null = null;
   private turn: PageTurn | null = null;
   private drag: Drag | null = null;
+  /** The turns that wait for the page that is turning: forward above 0, back below 0. */
   private queued = 0;
   /** The spread the user wants to go to directly. */
   private goal: number | null = null;
-  private isStarting = false;
+  /** The spread of a turn that waits for its pictures before it starts. */
+  private starting: number | null = null;
   private isWorking = false;
   private isDisposed = false;
   private frameRequest = 0;
@@ -174,7 +178,7 @@ export class PdfReading {
       this.trackWhatPagesShow();
       untrack(() => this.refresh());
     });
-    onDestroy(() => this.dispose());
+    $effect(() => () => this.dispose());
   }
 
   // What is shown
@@ -254,15 +258,39 @@ export class PdfReading {
 
   // Turning
 
-  /** Turns one page. More presses while it moves turn as many pages. */
-  step(direction: TurnDirection): void {
-    if (this.turn || this.isStarting) {
-      if (this.turn?.motion.kind === "held") return;
-      if (Math.abs(this.queued) < MAX_QUEUED_TURNS) this.queued += direction;
-      if (this.turn) hurryTurn(this.turn);
+  /**
+   * Turns one page. Presses while a page moves wait, and turn as many pages. A key that is held
+   * down lets only one turn wait, so that the book stops soon after the user lets go.
+   */
+  step(direction: TurnDirection, isKeyHeld = false): void {
+    if (!this.turn && this.starting === null) {
+      void this.play(this.restingSpread + direction, 1);
       return;
     }
-    void this.play(this.restingSpread + direction, 1);
+    if (this.turn?.motion.kind === "held") return;
+    if (!isKeyHeld || this.queued === 0) {
+      // Never past the first or last page, or it would take as many presses to come back.
+      const { landing } = this;
+      const last = lastSpread(this.pageCount);
+      this.queued = clamp(landing + this.queued + direction, 0, last) - landing;
+    }
+    if (this.turn) hurryTurn(this.turn);
+    void this.work();
+  }
+
+  /** The spread that shows before the first waiting turn. */
+  private get landing(): number {
+    const { goal, turn, starting, restingSpread } = this;
+    if (goal !== null) return goal;
+    if (turn) return isFallingBack(turn) ? restingSpread : turn.to;
+    return starting ?? restingSpread;
+  }
+
+  /** The spread that the next waiting turn goes to. */
+  private get nextStop(): number {
+    const { landing, queued } = this;
+    const pages = Math.max(Math.min(1, Math.abs(queued)), Math.abs(queued) - TURNED_ONE_BY_ONE);
+    return clamp(landing + Math.sign(queued) * pages, 0, lastSpread(this.pageCount));
   }
 
   /** Turns once, straight to the spread with this page. */
@@ -270,7 +298,7 @@ export class PdfReading {
     const pageIndex = clamp(pageNumber, 1, Math.max(1, this.pageCount)) - 1;
     this.queued = 0;
     this.goal = spreadOfPage(pageIndex);
-    if (!this.turn && !this.isStarting) this.goOn();
+    if (!this.turn && this.starting === null) this.goOn();
   }
 
   /** Does what the user asked for while the last page was turning. */
@@ -283,26 +311,30 @@ export class PdfReading {
       }
       this.goal = null;
     }
-    const direction = Math.sign(this.queued);
-    this.queued -= direction;
-    const next = this.restingSpread + direction;
-    if (direction === 0 || next < 0 || next > lastSpread(this.pageCount)) {
+    const { nextStop, restingSpread } = this;
+    if (nextStop === restingSpread) {
       this.queued = 0;
       return false;
     }
-    void this.play(next, 0.5);
+    this.queued -= nextStop - restingSpread;
+    void this.play(nextStop, 0.5);
     return true;
   }
 
   private async play(to: number, pace: number): Promise<void> {
     if (to < 0 || to > lastSpread(this.pageCount) || to === this.restingSpread) return;
-    this.isStarting = true;
+    this.starting = to;
     void this.work();
-    await this.whenReady(this.goal === null ? [this.restingSpread] : [this.restingSpread, to]);
-    this.isStarting = false;
+    // The next spread is usually ready. One further away is not, and would turn blank.
+    const isNext = Math.abs(to - this.restingSpread) === 1 && this.goal === null;
+    await this.whenReady(isNext ? [this.restingSpread] : [this.restingSpread, to]);
+    this.starting = null;
     if (this.isDisposed || this.turn) return;
     const turn = this.begin(to, this.paper.height * 0.34, 0.2);
-    if (!turn) return;
+    if (!turn) {
+      this.queued = 0;
+      return;
+    }
     playTurn(turn, (this.curl ? CURL_DURATION_MS : FADE_DURATION_MS) * pace);
     this.requestFrame();
   }
@@ -427,7 +459,7 @@ export class PdfReading {
 
   private startDraggedTurn(drag: Extract<Drag, { kind: "turn" }>, dx: number): boolean {
     const { paper, screen } = this;
-    if (Math.abs(dx) < DRAG_STARTS_AT || this.isStarting) return false;
+    if (Math.abs(dx) < DRAG_STARTS_AT || this.starting !== null) return false;
     if (!this.isReady([this.restingSpread])) return false;
     const direction: TurnDirection = dx < 0 ? 1 : -1;
     const half = paper.height / 2;
@@ -459,7 +491,7 @@ export class PdfReading {
 
   /** Zooms around a point on the screen. */
   zoomTo(zoom: number, x = this.screen.width / 2, y = this.screen.height / 2): void {
-    if (this.turn || this.isStarting) return;
+    if (this.turn || this.starting !== null) return;
     let next = clamp(zoom, MIN_BOOK_ZOOM, MAX_BOOK_ZOOM);
     if (next - MIN_BOOK_ZOOM < 0.03) next = MIN_BOOK_ZOOM;
     const ratio = next / this.currentZoom;
@@ -554,15 +586,26 @@ export class PdfReading {
 
   /** Most urgent first. */
   private wantedPages(): number[] {
-    const spreads = [this.restingSpread, this.turn?.to, this.goal].filter(
+    const spreads = [this.restingSpread, this.turn?.to ?? this.starting, this.goal].filter(
       (spread) => spread !== undefined && spread !== null,
     );
-    const now = spreads.flatMap((spread) => {
-      const { left, right } = pagesOfSpread(spread, this.pageCount);
-      return [left, right].filter((page) => page !== null);
-    });
-    const soon = this.goal === null ? pagesToPrepare(this.destination, this.pageCount) : [];
-    return [...new Set([...now, ...soon])];
+    const now = spreads.flatMap((spread) => this.pagesOn(spread));
+    return [...new Set([...now, ...this.pagesForLater()])];
+  }
+
+  /** While turns wait, only the pages of the next one: those in between are never seen. */
+  private pagesForLater(): number[] {
+    if (this.goal !== null) return [];
+    if (this.queued !== 0) return this.pagesOn(this.nextStop);
+    const to = this.turn?.to ?? this.starting ?? this.restingSpread;
+    // The pages around a spread further away would come on top of those around this one.
+    if (Math.abs(to - this.restingSpread) > 1) return [];
+    return pagesToPrepare(this.destination, this.pageCount);
+  }
+
+  private pagesOn(spread: number): number[] {
+    const { left, right } = pagesOfSpread(spread, this.pageCount);
+    return [left, right].filter((page) => page !== null);
   }
 
   private isShown(pageIndex: number): boolean {
@@ -717,7 +760,7 @@ export class PdfReading {
       if (!page) throw new Error("The page could not be decoded");
       const images = new Map<string, HTMLImageElement>();
       for (const image of marks.images) images.set(image.id, await decoded(image.imageDataUrl));
-      if (!this.turn && !this.isStarting) await whenIdle();
+      if (!this.turn && this.starting === null) await whenIdle();
       if (this.isDisposed || !this.curl || this.pictures.get(pageIndex) !== picture) return;
 
       const isWholePaper = box.width === paper.width && box.height === paper.height;
