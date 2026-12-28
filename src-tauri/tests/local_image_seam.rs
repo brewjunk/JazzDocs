@@ -1,4 +1,6 @@
+#[cfg(windows)]
 use jazzdocs_lib::core::CoreError;
+#[cfg(windows)]
 use jazzdocs_lib::ipc_validation::{validate_document_image_path, IMAGE_EXTENSIONS};
 use jazzdocs_lib::local_image::local_image_response;
 use std::fs;

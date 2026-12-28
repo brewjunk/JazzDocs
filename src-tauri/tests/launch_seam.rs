@@ -1,10 +1,13 @@
 #[path = "common/paths.rs"]
 mod paths;
+#[path = "common/native_path.rs"]
+mod native_path;
 
 use jazzdocs_lib::core::{AppCore, ExternalMarkdownChange, SaveMarkdownResult};
 use jazzdocs_lib::launch::{
     parse_cli_document_paths, InstanceWindowAdapter, LaunchRouter, WindowInfo,
 };
+use native_path::native_path;
 use paths::canonical_path;
 use std::path::Path;
 use std::sync::Mutex;
@@ -72,14 +75,14 @@ fn parses_supported_pdf_and_markdown_paths_resolving_relative_cwd_and_ignoring_f
     let args = vec![
         r"C:\Program Files\JazzDocs\jazzdocs.exe".to_string(),
         "--some-flag".to_string(),
-        r"C:\Docs\report.PDF".to_string(),
-        r"notes\draft.md".to_string(),
+        native_path(r"C:\Docs\report.PDF"),
+        native_path(r"notes\draft.md"),
         r"readme.markdown".to_string(),
-        r"C:\Docs\ignored.txt".to_string(),
-        r"C:\Docs\report.pdf".to_string(), // duplicate of report.PDF on Windows
+        native_path(r"C:\Docs\ignored.txt"),
+        native_path(r"C:\Docs\report.PDF"),
     ];
 
-    let parsed = parse_cli_document_paths(&args, Some(Path::new(r"C:\Workspace")));
+    let parsed = parse_cli_document_paths(&args, Some(Path::new(&native_path(r"C:\Workspace"))));
     let as_strings: Vec<String> = parsed
         .iter()
         .map(|p| p.to_string_lossy().to_string())
@@ -88,11 +91,18 @@ fn parses_supported_pdf_and_markdown_paths_resolving_relative_cwd_and_ignoring_f
     assert_eq!(
         as_strings,
         vec![
-            r"C:\Docs\report.PDF",
-            r"C:\Workspace\notes\draft.md",
-            r"C:\Workspace\readme.markdown",
+            native_path(r"C:\Docs\report.PDF"),
+            native_path(r"C:\Workspace\notes\draft.md"),
+            native_path(r"C:\Workspace\readme.markdown"),
         ]
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn paths_that_differ_only_in_case_are_opened_once_on_windows() {
+    let args = ["jazzdocs.exe", r"C:\Docs\report.PDF", r"C:\Docs\report.pdf"].map(String::from);
+    assert_eq!(parse_cli_document_paths(&args, None), [Path::new(r"C:\Docs\report.PDF")]);
 }
 
 #[test]
@@ -103,11 +113,11 @@ fn parses_paths_after_double_dash_separator_even_when_starting_with_hyphen() {
         "-leading-dash.md".to_string(),
     ];
 
-    let parsed = parse_cli_document_paths(&args, Some(Path::new(r"C:\Docs")));
+    let parsed = parse_cli_document_paths(&args, Some(Path::new(&native_path(r"C:\Docs"))));
     assert_eq!(parsed.len(), 1);
     assert_eq!(
         parsed[0].to_string_lossy(),
-        r"C:\Docs\-leading-dash.md"
+        native_path(r"C:\Docs\-leading-dash.md")
     );
 }
 
@@ -149,9 +159,9 @@ fn second_instance_focuses_active_window_and_routes_document_paths_to_it() {
     router.handle_second_instance(
         &[
             "jazzdocs.exe".to_string(),
-            r"sub\second.pdf".to_string(),
+            native_path(r"sub\second.pdf"),
         ],
-        Some(Path::new(r"C:\Work")),
+        Some(Path::new(&native_path(r"C:\Work"))),
         &adapter,
     );
 
@@ -160,7 +170,7 @@ fn second_instance_focuses_active_window_and_routes_document_paths_to_it() {
         adapter.emitted(),
         vec![(
             "window-2".to_string(),
-            vec![r"C:\Work\sub\second.pdf".to_string()],
+            vec![native_path(r"C:\Work\sub\second.pdf")],
         )]
     );
 }

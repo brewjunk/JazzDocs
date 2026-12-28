@@ -1,11 +1,12 @@
 //! Damaged or locked support files must never get in the way of a **Document**.
 
 use jazzdocs_lib::core::{
-    AppCore, AppPreferences, ExternalMarkdownChange, OpenPdfResponse, RecoverySnapshot,
+    AppCore, AppPreferences, ExternalMarkdownChange, RecoverySnapshot,
     RecoveryTab, SaveMarkdownResult, SessionState, Theme,
 };
 use jazzdocs_lib::launch::{InstanceWindowAdapter, WindowInfo};
 use std::fs;
+#[cfg(windows)]
 use std::path::Path;
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -112,7 +113,7 @@ fn a_locked_recent_list_does_not_fail_opening_or_saving_and_keeps_its_entries() 
     let pdf_path = data_dir.path().join("exported.pdf");
     core.export_markdown_to_pdf("# Title", None, &pdf_path).expect("export");
     let opened = core.open_pdf_document(&pdf_path, None).expect("open PDF Document");
-    assert!(matches!(opened, OpenPdfResponse::Opened { .. }));
+    assert!(matches!(opened, jazzdocs_lib::core::OpenPdfResponse::Opened { .. }));
     assert!(core.list_recent_documents().expect("recent").is_empty());
     drop(lock);
 
