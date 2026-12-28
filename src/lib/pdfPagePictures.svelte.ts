@@ -59,6 +59,8 @@ export interface BookView {
   goal: number | null;
   /** The spread that the next waiting turn goes to. */
   waitingFor: number | null;
+  /** The most resolution for the turning pages, compared with the screen. */
+  turningScale: number;
 }
 
 export function delay(ms: number): Promise<void> {
@@ -96,7 +98,7 @@ export class PdfPagePictures {
   private revision = $state(0);
   private readonly pictures = new Map<number, PagePictureEntry>();
   /** What the curl has of each page, to notice when it is out of date. */
-  private readonly uploaded = new Map<number, string>();
+  private readonly uploaded = new Map<number, { size: string; marks: string }>();
   private readonly attempts = new Map<string, number>();
   private waiting: Array<() => void> = [];
   private curl: PdfPageCurl | null = null;
@@ -234,27 +236,35 @@ export class PdfPagePictures {
    * paper that there is room for.
    */
   private turningPicture(pageIndex: number) {
-    const { paper, spread } = this.look();
+    const { paper, spread, turningScale } = this.look();
     const ratio = window.devicePixelRatio || 1;
     const room = turningPictureScale(
       paper.width * paper.height * ratio * ratio * BYTES_PER_PIXEL,
       Math.max(0, ...this.pagesOn(spread).map((page) => this.shownBytesOf(page))),
       MAX_RENDERED_PAGE_DECODED_BYTES,
     );
-    const scale = ratio * room.scale;
+    const scale = ratio * Math.min(turningScale, room.scale);
     // No picture turns with more detail than was rendered.
     const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
     const rendered = this.pictures.get(pageIndex)?.pixelWidth ?? 0;
     const fitting = Math.min(scale, rendered / Math.max(1, box.width));
     const width = Math.max(2, Math.round(paper.width * fitting));
     const height = Math.max(2, Math.round(paper.height * fitting));
-    const key = `${width}x${height}:${marksKey(this.marksOf(pageIndex))}`;
+    const key = { size: `${width}x${height}`, marks: marksKey(this.marksOf(pageIndex)) };
     return { width, height, maxScale: ratio * room.most, key };
   }
 
   private isUploaded(pageIndex: number): boolean {
     if (!this.curl || !this.pictures.has(pageIndex)) return true;
-    return this.uploaded.get(pageIndex) === this.turningPicture(pageIndex).key;
+    const has = this.uploaded.get(pageIndex);
+    const { size, marks } = this.turningPicture(pageIndex).key;
+    // Another size can wait until the page rests, or it would change while the user looks.
+    return has?.marks === marks && (has.size === size || this.look().isMoving);
+  }
+
+  /** Whether the curl has pictures of this spread, but no longer the right ones. */
+  isOutdated(spread: number): boolean {
+    return this.pagesOn(spread).some((page) => this.uploaded.has(page) && !this.isUploaded(page));
   }
 
   /** Whether these spreads can turn without showing something out of date. */
@@ -340,7 +350,6 @@ export class PdfPagePictures {
       }
       const previous = this.pictures.get(pageIndex);
       this.pictures.set(pageIndex, { pixelWidth, rendered });
-      this.uploaded.delete(pageIndex);
       this.attempts.delete(attemptKey);
       this.revision += 1;
       // The page still shows the previous picture until the new one is in place.
@@ -373,6 +382,8 @@ export class PdfPagePictures {
       for (const image of marks.images) images.set(image.id, await decoded(image.imageDataUrl));
       if (this.look().turningTo === null) await whenIdle();
       if (this.isDisposed || !this.curl || this.pictures.get(pageIndex) !== picture) return;
+      // A turn has started meanwhile, and shows the page in another size.
+      if (this.isUploaded(pageIndex)) return;
 
       const isWholePaper = box.width === paper.width && box.height === paper.height;
       if (isWholePaper && !hasMarks(marks)) {

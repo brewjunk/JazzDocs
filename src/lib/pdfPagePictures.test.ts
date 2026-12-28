@@ -60,6 +60,7 @@ async function picturesAt(spread: number, page = A4, screen = { width: 1600, hei
     isMoving: false,
     goal: null,
     waitingFor: null,
+    turningScale: 1,
   };
   const pictures = new PdfPagePictures(
     { ipc, session: tab.session },
@@ -161,11 +162,12 @@ const FULL_HD = { width: 1920, height: 1080 };
 const UHD = { width: 3840, height: 2160 };
 
 /** A book to zoom. Gives the sizes of all pictures once it rests at a zoom. */
-async function zoomableBook(page: typeof A4, screen: typeof UHD, pixelRatio = 1) {
+async function zoomableBook(page: typeof A4, screen: typeof UHD, pixelRatio = 1, turningScale = 1) {
   vi.stubGlobal("devicePixelRatio", pixelRatio);
   const { curl, turning, decodable } = fakePageDecoding();
   const css = { width: screen.width / pixelRatio, height: screen.height / pixelRatio };
   const { ipc, pictures, view } = await picturesAt(10, page, css);
+  view.turningScale = turningScale;
   const shown = new Map<number, { width: number; height: number }>();
   const render = decodable(ipc.renderPdfPage.getMockImplementation()!);
   ipc.renderPdfPage.mockImplementation(async (...request) => {
@@ -175,7 +177,7 @@ async function zoomableBook(page: typeof A4, screen: typeof UHD, pixelRatio = 1)
   });
   pictures.useCurl(curl);
   await pictures.prepare();
-  return async (zoom: number) => {
+  const sizesAt = async (zoom: number) => {
     view.pictureZoom = zoom;
     view.paper = paperSize(view.shape, css, zoom);
     await pictures.prepare();
@@ -184,6 +186,7 @@ async function zoomableBook(page: typeof A4, screen: typeof UHD, pixelRatio = 1)
     const bytes = all.reduce((sum, { width, height }) => sum + width * height * 4, 0);
     return { inView, turning, bytes };
   };
+  return { sizesAt, view, pictures };
 }
 
 describe("The memory for page pictures", () => {
@@ -205,7 +208,7 @@ describe("The memory for page pictures", () => {
       screens.map(([name, screen, ratio]) => [shape, name, page, screen, ratio] as const),
     ),
   )("stays within the limit for %s pages on %s", async (_, __, page, screen, ratio) => {
-    const sizesAt = await zoomableBook(page, screen, ratio);
+    const { sizesAt } = await zoomableBook(page, screen, ratio);
     for (const zoom of zooms) {
       const { turning, bytes } = await sizesAt(zoom);
       expect(turning.size).toBe(6);
@@ -215,8 +218,36 @@ describe("The memory for page pictures", () => {
     }
   });
 
+  it("still stays within the limit when a slow PC lowers the resolution", async () => {
+    const { sizesAt } = await zoomableBook(A4, UHD, 1, 0.75);
+    expect((await sizesAt(1)).turning.get(20)!.width).toBe(1122);
+    // Here the limit asks for less.
+    expect((await sizesAt(2)).turning.get(20)!.width).toBe(748);
+    expect((await sizesAt(4)).bytes / MB).toBeLessThanOrEqual(96);
+  });
+
+  it("changes no picture to another size while a page turns", async () => {
+    const { sizesAt, view, pictures } = await zoomableBook(A4, FULL_HD);
+    const { turning } = await sizesAt(1);
+    const before = new Map(turning);
+    Object.assign(view, { turningTo: 11, isMoving: true, turningScale: 0.5, pictureZoom: 2 });
+    await pictures.prepare();
+    expect(turning).toEqual(before);
+
+    // Not even one that was being prepared when the turn started.
+    view.isMoving = false;
+    const work = pictures.prepare();
+    view.isMoving = true;
+    await work;
+    expect(turning).toEqual(before);
+
+    view.isMoving = false;
+    await pictures.prepare();
+    expect(new Set([...turning.values()].map(({ width }) => width))).toEqual(new Set([366]));
+  });
+
   it("goes to the pages in view first", async () => {
-    const { inView, turning } = await (await zoomableBook(A4, UHD))(4);
+    const { inView, turning } = await (await zoomableBook(A4, UHD)).sizesAt(4);
     expect(inView.map(({ width }) => width)).toEqual([2240, 2240]);
     expect(turning.get(20)!.width).toBeLessThan(1496);
     expect(turning.get(20)!.width).toBeGreaterThan(1000);
@@ -230,7 +261,7 @@ describe("The memory for page pictures", () => {
     ["zoomed Letter on 4K", LETTER, UHD, 3, 2240, 1227],
     ["zoomed landscape on 4K", LANDSCAPE, UHD, 4, 2240, 1885],
   ] as const)("leaves the size as it was with enough room: %s", async (_, page, screen, zoom, shown, turned) => {
-    const { inView, turning } = await (await zoomableBook(page, screen))(zoom);
+    const { inView, turning } = await (await zoomableBook(page, screen)).sizesAt(zoom);
     expect(inView.map(({ width }) => width)).toEqual([shown, shown]);
     expect([19, 20].map((shownPage) => turning.get(shownPage)!.width)).toEqual([turned, turned]);
   });

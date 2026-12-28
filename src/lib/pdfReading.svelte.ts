@@ -42,6 +42,7 @@ import {
   pagesOfSpread,
   spreadOfPage,
 } from "./pdfSpreads";
+import { PdfTurnResolution } from "./pdfTurnResolution";
 import type { PdfViewerHost } from "./pdfViewerHost";
 
 const SETTLE_MS = 140;
@@ -109,6 +110,7 @@ export class PdfReading {
   private frameRequest = 0;
   private lastFrameAt = 0;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly resolution = new PdfTurnResolution();
   private readonly pictures: PdfPagePictures;
   private shownVersion: string;
 
@@ -284,7 +286,7 @@ export class PdfReading {
     void this.pictures.prepare();
     // The next spread is usually ready. One further away is not, and would turn blank.
     const isNext = Math.abs(to - this.restingSpread) === 1 && this.goal === null;
-    await this.pictures.whenReady(isNext ? [this.restingSpread] : [this.restingSpread, to]);
+    await this.pictures.whenReady(isNext ? this.neededFor(to) : [this.restingSpread, to]);
     this.starting = null;
     if (this.isDisposed || this.turn) return;
     const turn = this.begin(to, this.paper.height * 0.34, 0.2);
@@ -294,6 +296,11 @@ export class PdfReading {
     }
     playTurn(turn, (this.curl ? CURL_DURATION_MS : FADE_DURATION_MS) * pace);
     this.requestFrame();
+  }
+
+  /** The spreads whose pictures a turn to the next spread waits for. */
+  private neededFor(to: number): number[] {
+    return this.pictures.isOutdated(to) ? [this.restingSpread, to] : [this.restingSpread];
   }
 
   private begin(to: number, grip: number, tilt: number): PageTurn | null {
@@ -306,6 +313,7 @@ export class PdfReading {
   private requestFrame(): void {
     if (this.frameRequest) return;
     this.lastFrameAt = 0;
+    this.resolution.pause();
     this.frameRequest = requestAnimationFrame(this.frame);
   }
 
@@ -315,6 +323,8 @@ export class PdfReading {
     if (!turn || this.isDisposed) return;
     const elapsed = this.lastFrameAt ? now - this.lastFrameAt : 0;
     this.lastFrameAt = now;
+    // A held page only moves with the pointer, so its frames say nothing about the PC.
+    if (this.curl && turn.motion.kind !== "held") this.resolution.frame(now);
     const end = advanceTurn(turn, elapsed, this.paper.width);
     if (end) {
       this.finish(end === "turned");
@@ -356,6 +366,7 @@ export class PdfReading {
     if (this.goal === this.restingSpread) this.goal = null;
     this.turn = null;
     this.movement = null;
+    this.resolution.endTurn();
     if (this.goOn()) return;
     void this.pictures.prepare();
     if (this.covered) void this.uncover();
@@ -417,8 +428,8 @@ export class PdfReading {
   private startDraggedTurn(drag: Extract<Drag, { kind: "turn" }>, dx: number): boolean {
     const { paper, screen } = this;
     if (Math.abs(dx) < DRAG_STARTS_AT || this.starting !== null) return false;
-    if (!this.pictures.isReady([this.restingSpread])) return false;
     const direction: TurnDirection = dx < 0 ? 1 : -1;
+    if (!this.pictures.isReady(this.neededFor(this.restingSpread + direction))) return false;
     const half = paper.height / 2;
     const grip = clamp(drag.y - screen.height / 2, -half, half);
     const turn = this.begin(this.restingSpread + direction, grip, (grip / half) * 0.34);
@@ -497,6 +508,7 @@ export class PdfReading {
       isMoving: turn !== null,
       goal: this.goal,
       waitingFor: this.queued === 0 ? null : this.nextStop,
+      turningScale: this.resolution.scale,
     };
   }
 

@@ -1,7 +1,8 @@
 import { flushSync } from "svelte";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
+import { fakePageDecoding } from "../test/fakePageDecoding";
 import * as motion from "./motion";
 import { OpenDocuments } from "./openDocuments.svelte";
 import type { PdfAnnotationEditing } from "./pdfAnnotationEditing.svelte";
@@ -9,6 +10,7 @@ import type { PdfFormFilling } from "./pdfFormFilling.svelte";
 import type { PdfImageEditing } from "./pdfImageEditing.svelte";
 import { PdfPageCurl } from "./pdfPageCurl";
 import { PdfReading } from "./pdfReading.svelte";
+import { spreadOfPage } from "./pdfSpreads";
 
 const PDF = "C:/Docs/textbook.pdf";
 const LAST = 300;
@@ -22,15 +24,17 @@ const noMarks = {
 };
 
 /** An open book of 600 pages that rests on a spread, with its pictures ready. */
-async function openBook(spread = 0) {
+async function openBook(spread = 0, decoding?: ReturnType<typeof fakePageDecoding>) {
   const pages = Array.from({ length: 600 }, () => ({ widthPt: 595, heightPt: 842, text: "" }));
   const { fake, host } = createFakeAppHost({ pdfs: { [PDF]: { pages } } });
   const documents = withEffects(() => new OpenDocuments(host));
   const tab = documents.find((await documents.load(PDF))!.id);
   if (tab?.kind !== "pdf") throw new Error("Not a PDF Document");
   const { session } = tab;
+  const renderPdfPage = decoding?.decodable(host.ipc.renderPdfPage) ?? host.ipc.renderPdfPage;
+  const ipc = { ...host.ipc, renderPdfPage };
   const book = withEffects(
-    () => new PdfReading({ ipc: host.ipc, session }, noMarks, Math.max(0, spread * 2 - 1)),
+    () => new PdfReading({ ipc, session }, noMarks, Math.max(0, spread * 2 - 1)),
   );
   book.resize(1600, 900);
   flushSync();
@@ -197,5 +201,95 @@ describe("A turn with the curl", () => {
     expect(new Set(shifts).size).toBeGreaterThan(10);
     expect(shifts).toEqual([...shifts].sort((a, b) => a - b));
     expect(book.fade).toEqual({ pages: 1, book: 1 });
+  });
+});
+
+describe("A turn on a slow PC", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  /** An open book with the curl, whose frames come when the test says so. */
+  async function openCurlingBook() {
+    vi.spyOn(motion, "prefersReducedMotion").mockReturnValue(false);
+    const decoding = fakePageDecoding();
+    const { curl, turning } = decoding;
+    vi.spyOn(PdfPageCurl, "create").mockReturnValue(curl);
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((run) => frames.push(run));
+    const { fake, book } = await openBook(20, decoding);
+    book.canvas = document.createElement("canvas");
+    flushSync();
+
+    let now = 1000;
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
+    /** How wide the pictures of these spreads are, or of all of them. */
+    const widths = (spreads?: number[]) => {
+      const shown = [...turning].filter(([page]) => spreads?.includes(spreadOfPage(page)) ?? true);
+      return [...new Set(shown.map(([, { width }]) => width))];
+    };
+    /** Runs the frames until the page rests. Says how wide the pictures were in each of them. */
+    async function finish(gap: number, spreads?: number[]) {
+      const seen = new Set<number>();
+      while (frames.length > 0) {
+        frames.shift()!((now += gap));
+        for (const width of widths(spreads)) seen.add(width);
+        await Promise.resolve();
+      }
+      await settled();
+      return [...seen];
+    }
+    async function turnPage(gap: number) {
+      book.step(1);
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      return finish(gap);
+    }
+    return { fake, book, frames, widths, finish, turnPage, settled };
+  }
+
+  it("makes the next turns use smaller pictures, and leaves the resting pages sharp", async () => {
+    const { fake, book, widths, turnPage } = await openCurlingBook();
+    const at = (scale: number) => [Math.round(book.paper.width * scale)];
+    const full = widths();
+    // It never changes while a page turns.
+    expect(await turnPage(40)).toEqual(full);
+    expect(widths()).toEqual(at(0.75));
+    expect(await turnPage(40)).toEqual(at(0.75));
+    expect(await turnPage(40)).toEqual(at(0.5));
+    expect(widths()).toEqual(at(0.5));
+    expect(book.destination).toBe(23);
+    expect(new Set(fake.renderedPdfPages.map(({ pixelWidth }) => pixelWidth)).size).toBe(1);
+  });
+
+  it("uses smaller pictures at once when the next turn already waits", async () => {
+    const { book, frames, widths, finish } = await openCurlingBook();
+    book.step(1);
+    book.step(1);
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    await finish(60);
+    // The second turn is about to start.
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    const smaller = [Math.round(book.paper.width * 0.75)];
+    expect(widths([21, 22])).toEqual(smaller);
+    expect(await finish(16, [21, 22])).toEqual(smaller);
+    expect(book.destination).toBe(22);
+  });
+
+  it("changes nothing on a PC that keeps up, or while the user holds a page", async () => {
+    const { book, frames, widths, finish, turnPage } = await openCurlingBook();
+    const full = widths();
+    await turnPage(16);
+    book.startDrag(1100, 400);
+    for (let x = 1090; x > 700; x -= 10) {
+      book.moveDrag(x, 400, 0);
+      await finish(300);
+    }
+    book.endDrag(1000);
+    await finish(16);
+    expect(widths()).toEqual(full);
+    // Nothing is drawn while the user reads.
+    expect(frames).toEqual([]);
   });
 });
