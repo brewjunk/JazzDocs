@@ -23,7 +23,7 @@
   import { PdfTextEditing } from "../lib/pdfTextEditing.svelte";
   import { PdfTools, type PdfAnnotationTool } from "../lib/pdfTools.svelte";
   import type { PdfViewerHost } from "../lib/pdfViewerHost";
-  import { spreadOfPage } from "../lib/pdfSpreads";
+  import { isSameSpread } from "../lib/pdfSpreads";
   import type { ReadingWindow } from "../lib/readingMode.svelte";
   import { bookmarkDestinationToScrollTop, type PdfPageLayout } from "../lib/pdfViewport";
   import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
@@ -243,8 +243,7 @@
   /** The page that the user would come back to counts, so that opening the book moves nothing. */
   function handlePageRead(readDocId: string | null, start: ReadingStart, pageIndex: number) {
     if (docId !== readDocId) return;
-    const isSamePlace = spreadOfPage(start.pageIndex) === spreadOfPage(pageIndex);
-    session.pageNumber = (isSamePlace ? start.pageIndex : pageIndex) + 1;
+    session.pageNumber = (isSameSpread(start.pageIndex, pageIndex) ? start.pageIndex : pageIndex) + 1;
   }
 
   /** Back to the normal view, on the page that the user read last. */
@@ -257,8 +256,7 @@
       }
       // Reading Mode only has the Highlight Brush, which the user did not choose here.
       if (session.annotationStripOpen) leaveEditMode();
-      const isSamePlace = spreadOfPage(start.pageIndex) === spreadOfPage(pageIndex);
-      view.takeBack(isSamePlace ? { scrollTop: start.scrollTop } : { pageIndex });
+      view.takeBack(isSameSpread(start.pageIndex, pageIndex) ? { scrollTop: start.scrollTop } : { pageIndex });
     });
   }
 

@@ -142,6 +142,45 @@ describe("Returning to the last page", () => {
   });
 });
 
+describe("The last page while Manage Pages is open", () => {
+  async function managePages(options: Partial<FakeIpcOptions> = {}) {
+    const app = start({
+      pdfs: { [BOOK]: { pages: pages(20) }, [PAPER]: { pages: pages(3) } },
+      initialLastPages: { [BOOK]: 12 },
+      ...options,
+    });
+    await open(app.fake, BOOK);
+    await expectPage(12);
+    await app.user.keyboard("{Control>}{Shift>}m{/Shift}{/Control}");
+    await screen.findByRole("button", { name: "Close page manager" });
+    return app;
+  }
+
+  async function closeBook({ fake, user }: ReturnType<typeof start>) {
+    await user.click(screen.getByRole("button", { name: "Close textbook.pdf" }));
+    await waitFor(() =>
+      expect(fake.lastPageSaves.filter((save) => save.path === BOOK).at(-1)?.page).toBe(12),
+    );
+  }
+
+  it("stays the same when the user shows another tab and comes back", async () => {
+    const app = await managePages();
+    await open(app.fake, PAPER);
+    await app.user.click(screen.getByRole("tab", { name: /textbook\.pdf/ }));
+    await app.user.click(await screen.findByRole("button", { name: "Close page manager" }));
+    await expectPage(12);
+    await closeBook(app);
+  });
+
+  it("stays the same when the user zooms", async () => {
+    const app = await managePages();
+    await app.user.keyboard("{Control>}--{/Control}");
+    await app.user.click(screen.getByRole("button", { name: "Close page manager" }));
+    await expectPageNumber(12);
+    await closeBook(app);
+  });
+});
+
 describe("The last page and Reading Mode", () => {
   const toggle = "{Control>}{Shift>}r{/Shift}{/Control}";
 
@@ -162,6 +201,21 @@ describe("The last page and Reading Mode", () => {
     await waitFor(() => expect(fake.lastPageSaves.at(-1)).toEqual({ path: BOOK, page: 242 }), {
       timeout: 3000,
     });
+  });
+
+  it("counts a page that is still turning when the window closes", async () => {
+    const { fake, user } = start({ initialLastPages: { [BOOK]: 240 } });
+    await open(fake, BOOK);
+    await expectPage(240);
+    await user.keyboard(toggle);
+    await waitFor(() => expect(shownPages()).toEqual([240, 241]));
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() =>
+      expect(within(screen.getByTestId("reading-mode")).getByText(/242/)).toBeInTheDocument(),
+    );
+    await fake.triggerWindowCloseRequest();
+    await waitFor(() => expect(fake.windowActions).toContain("close"));
+    expect(fake.lastPageSaves.at(-1)).toEqual({ path: BOOK, page: 242 });
   });
 
   it("keeps the page of the normal view until the user turns a page", async () => {

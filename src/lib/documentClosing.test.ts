@@ -1,3 +1,4 @@
+import { flushSync } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
@@ -53,6 +54,15 @@ async function setUp(paths: string[], options: FakeIpcOptions = {}) {
 }
 
 describe("Closing a Document", () => {
+  it("stores the last page of a PDF Document before the window closes", async () => {
+    const { closing, documents, fake } = await setUp([PDF]);
+    flushSync();
+    documents.activePdf!.session.pageNumber = 7;
+    await closing.request(WINDOW);
+    await vi.waitFor(() => expect(fake.windowActions).toEqual(["close"]));
+    expect(fake.lastPageSaves).toEqual([{ path: PDF, page: 7 }]);
+  });
+
   it("closes at once without unsaved changes", async () => {
     const { closing, documents } = await setUp([A]);
     await closing.request({ kind: "tab", tabId: documents.activeId! });

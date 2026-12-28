@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   bookShift,
   firstPageOfSpread,
+  isSameSpread,
   lastSpread,
   pagesOfSpread,
   pagesToPrepare,
@@ -15,6 +16,12 @@ describe("The order of pages in Reading Mode", () => {
     expect(pagesOfSpread(1, 6)).toEqual({ left: 1, right: 2 });
     expect(pagesOfSpread(2, 6)).toEqual({ left: 3, right: 4 });
     expect(pagesOfSpread(3, 6)).toEqual({ left: 5, right: null });
+  });
+
+  it("knows which pages can be seen at once", () => {
+    expect(isSameSpread(1, 2)).toBe(true);
+    expect(isSameSpread(2, 3)).toBe(false);
+    expect(isSameSpread(0, 1)).toBe(false);
   });
 
   it.each([1, 2, 3, 6, 7, 600])("shows every page of %i exactly once", (pageCount) => {

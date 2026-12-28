@@ -13,6 +13,11 @@ export function spreadOfPage(pageIndex: number): number {
   return Math.floor((pageIndex + 1) / 2);
 }
 
+/** Whether both pages can be seen at once. */
+export function isSameSpread(pageIndex: number, otherPageIndex: number): boolean {
+  return spreadOfPage(pageIndex) === spreadOfPage(otherPageIndex);
+}
+
 export function lastSpread(pageCount: number): number {
   return Math.floor(Math.max(0, pageCount) / 2);
 }

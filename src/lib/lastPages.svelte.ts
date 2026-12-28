@@ -10,7 +10,10 @@ const STORE_DELAY_MS = 800;
 export class LastPages {
   private readonly host: AppHost;
   private readonly documents: OpenDocuments;
-  /** The stored page of each PDF Document that was shown, by tab id. Null has to be stored. */
+  /**
+   * The stored page of each PDF Document, by tab id: null until storing it has worked. Those that
+   * were never shown are missing, because the user was not on any page of them.
+   */
   private readonly stored = new Map<string, number | null>();
 
   constructor(host: AppHost, documents: OpenDocuments) {

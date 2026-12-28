@@ -104,7 +104,7 @@ export class PdfPageView {
     this.inset = inset;
     this.host = host;
     this.pageRequest = pageRequest;
-    $effect(() => this.observeSize());
+    $effect(() => this.preparePageArea());
     $effect(() => this.requestVisiblePages());
     onDestroy(() => {
       if (this.renderDebounceTimer) clearTimeout(this.renderDebounceTimer);
@@ -204,18 +204,22 @@ export class PdfPageView {
     const nextZoom = clampPdfZoom(nextZoomRaw);
     const prevLayout = this.layout;
     const container = this.scrollContainer;
-    const currentViewportWidth = container?.clientWidth ?? this.viewportWidth;
-    const currentScrollLeft = container?.scrollLeft ?? 0;
-    const currentScrollTop = container?.scrollTop ?? this.scrollTop;
+    if (!container) {
+      // Manage Pages is open. The user comes back to the same page, at the new zoom.
+      if (nextZoom === prevZoom) return;
+      const pageNumber = this.currentPageNumber;
+      this.zoom = nextZoom;
+      this.goToPage(pageNumber);
+      return;
+    }
+    const currentViewportWidth = container.clientWidth;
+    const currentScrollLeft = container.scrollLeft;
+    const currentScrollTop = container.scrollTop;
 
-    const effectiveAnchor =
-      anchor ??
-      (container
-        ? {
-            cursorX: currentViewportWidth / 2,
-            cursorY: (container.clientHeight || this.viewportHeight) / 2,
-          }
-        : undefined);
+    const effectiveAnchor = anchor ?? {
+      cursorX: currentViewportWidth / 2,
+      cursorY: (container.clientHeight || this.viewportHeight) / 2,
+    };
 
     // Flush the resized inner stage DOM synchronously before updating scroll offsets
     // so WebView2 does not clamp scrollLeft/scrollTop against pre-zoom dimensions.
@@ -223,7 +227,7 @@ export class PdfPageView {
       this.zoom = nextZoom;
     });
 
-    if (effectiveAnchor && container && nextZoom !== prevZoom) {
+    if (nextZoom !== prevZoom) {
       const nextScroll = computeCursorCenteredScroll({
         prevLayout,
         nextLayout: computePageLayout(this.host.session.pages, nextZoom),
@@ -257,10 +261,13 @@ export class PdfPageView {
     this.measure(this.scrollContainer);
   };
 
-  /** Scrolls to a position from the top of the document. Does nothing without one. */
+  /**
+   * Scrolls to a position from the top of the document. Does nothing without one. While there is
+   * no page area, the next one starts there.
+   */
   scrollTo(top: number | null): void {
-    if (!this.scrollContainer || top === null) return;
-    this.scrollContainer.scrollTop = top;
+    if (top === null) return;
+    if (this.scrollContainer) this.scrollContainer.scrollTop = top;
     this.scrollTop = top;
   }
 
@@ -321,10 +328,10 @@ export class PdfPageView {
     this.viewportWidth = container.clientWidth;
   }
 
-  private observeSize(): (() => void) | undefined {
+  /** Brings a new page area, such as the one after Manage Pages, to where the user was. */
+  private preparePageArea(): (() => void) | undefined {
     const el = this.scrollContainer;
     if (!el) return;
-    // The page area is a new one after Manage Pages, and starts at the top.
     el.scrollTop = untrack(() => this.scrollTop);
     this.measure(el);
     const observer = new ResizeObserver(() => this.measure(el));

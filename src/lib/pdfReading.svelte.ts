@@ -207,8 +207,9 @@ export class PdfReading {
     return this.covered;
   }
 
+  /** The first page of the spread the user is on, or is about to be on. */
   get firstPage(): number {
-    return firstPageOfSpread(this.restingSpread, this.pageCount);
+    return firstPageOfSpread(this.destination, this.pageCount);
   }
 
   /** How far the book lies to the side, in CSS pixels. */
