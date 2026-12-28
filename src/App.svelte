@@ -714,8 +714,18 @@
     return false;
   }
 
+  /**
+   * Runs before every other key listener. While the window closes, no key may change a Document, or
+   * reload the app and lose the writes that are still waiting.
+   */
+  function blockKeysWhileClosing(event: KeyboardEvent) {
+    if (!closing.isClosing) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+
   function handleKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || closing.isClosing) return;
+    if (event.defaultPrevented) return;
     if (event.key === "F1") {
       event.preventDefault();
       openMenu = null;
@@ -903,7 +913,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydowncapture={blockKeysWhileClosing} onkeydown={handleKeydown} />
 
 {#if closing.isClosing}
   <div

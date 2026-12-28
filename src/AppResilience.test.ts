@@ -125,6 +125,17 @@ describe("Closing on a slow disk", () => {
     await user.keyboard("{Control>}n{/Control}");
     expect(screen.queryByText("Untitled.md")).not.toBeInTheDocument();
 
+    // Reloading would lose the writes that the window still waits for.
+    for (const init of [
+      { key: "F5" },
+      { key: "r", ctrlKey: true },
+      { key: "R", ctrlKey: true, shiftKey: true },
+    ]) {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+
     disk.open();
     await waitFor(() => expect(fake.windowActions).toContain("close"));
     expect(steps).toEqual(["snapshot started", "snapshot saved", "clean shutdown"]);

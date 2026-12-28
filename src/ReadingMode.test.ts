@@ -442,6 +442,37 @@ describe("Reading Mode — leaving", () => {
     expect(isStopped({ key: "F5" })).toBe(true);
     expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
   });
+
+  it("takes no keys while the window finishes its saves before closing", async () => {
+    const { fake, user } = await openBook();
+    let finishWrites!: () => void;
+    const writes = new Promise<void>((resolve) => {
+      finishWrites = resolve;
+    });
+    fake.ipc.markCleanShutdown = () => writes;
+    await read(user);
+    await expectPages([1]);
+    expect(await fake.triggerWindowCloseRequest()).toBe(false);
+    await screen.findByText("Finishing saves before closing…");
+
+    const isStopped = (init: KeyboardEventInit) =>
+      !document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+      );
+    expect(isStopped({ key: "F5" })).toBe(true);
+    expect(isStopped({ key: "F5", ctrlKey: true })).toBe(true);
+    expect(isStopped({ key: "r", ctrlKey: true })).toBe(true);
+    expect(isStopped({ key: "R", ctrlKey: true, shiftKey: true })).toBe(true);
+
+    await user.keyboard("{ArrowRight}{Escape}{F1}");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expectPages([1]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(fake.windowActions).not.toContain("close");
+
+    finishWrites();
+    await waitFor(() => expect(fake.windowActions).toContain("close"));
+  });
 });
 
 describe("Reading Mode — highlighting", () => {
