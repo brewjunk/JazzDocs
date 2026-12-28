@@ -24,6 +24,7 @@ Thumbs.db
 /GLOSSARY.md
 /docs/
 /skills-lock.json
+/.handoff.md
 
 # Local compiled-app test suite
 /e2e/
