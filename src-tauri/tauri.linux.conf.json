@@ -5,6 +5,11 @@
     "resources": {
       "resources/pdfium.dll": null,
       "resources/libpdfium.so": "libpdfium.so"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["fonts-liberation", "fonts-noto-cjk", "fonts-dejavu-core"]
+      }
     }
   }
 }
