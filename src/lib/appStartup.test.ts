@@ -4,10 +4,8 @@ import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { createReadingModules } from "../test/readingModules.svelte";
 import { AppStartup } from "./appStartup.svelte";
-import { DocumentClosing } from "./documentClosing.svelte";
 import { DocumentRecovery } from "./documentRecovery.svelte";
 import type { AppPreferences, JazzDocsIpc, RecoverySnapshot } from "./ipc";
-import { LastPages } from "./lastPages.svelte";
 import { tabPath } from "./openDocuments.svelte";
 
 const A = "C:/Docs/a.md";
@@ -39,17 +37,8 @@ function setUp(options: FakeIpcOptions = {}, commands: Partial<JazzDocsIpc> = {}
   const { host } = app;
   const modules = withEffects(() => {
     const isRunning = () => false;
-    const { documents, preferences, recent, opening, copyQuestion, saving } =
+    const { documents, preferences, recent, opening, saving, closing } =
       createReadingModules(host, isRunning);
-    const lastPages = new LastPages(host, documents);
-    const closing = new DocumentClosing(host, {
-      documents,
-      preferences,
-      recent,
-      saving,
-      copyQuestion,
-      lastPages,
-    });
     const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
     const startup = new AppStartup(host, {
       documents,

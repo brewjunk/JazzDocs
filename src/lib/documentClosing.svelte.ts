@@ -31,13 +31,15 @@ interface ClosingModules {
 export class DocumentClosing {
   private readonly host: AppHost;
   private readonly modules: ClosingModules;
-  /** What the user is asked about. */
+  /** What the user is asked about, because it has unsaved changes. */
   private target = $state<CloseTarget | null>(null);
+  private confirmingWindow = $state(false);
   private busy = $state(false);
   private closingWindow = $state(false);
   private readyToClose = false;
 
-  readonly isAsking = $derived.by(() => this.target !== null);
+  /** Whether any question about closing waits for the user. */
+  readonly isAsking = $derived.by(() => this.confirmingWindow || this.target !== null);
   /** The Documents with unsaved changes that the user is asked about. */
   readonly unsavedTabs = $derived.by<CloseCandidateTab[]>(() => {
     if (!this.target) return [];
@@ -52,6 +54,11 @@ export class DocumentClosing {
     });
   }
 
+  /** Whether the user is asked if they really want to close JazzDocs. */
+  get isConfirmingWindow(): boolean {
+    return this.confirmingWindow;
+  }
+
   /** Whether the user's answer is being carried out. */
   get isBusy(): boolean {
     return this.busy;
@@ -61,6 +68,17 @@ export class DocumentClosing {
   get isClosing(): boolean {
     return this.closingWindow;
   }
+
+  /** Asks whether to close JazzDocs, before anything about unsaved changes. */
+  confirmWindow = (): void => {
+    this.host.closeMenu();
+    this.confirmingWindow = true;
+  };
+
+  closeConfirmedWindow = (): Promise<void> => {
+    this.confirmingWindow = false;
+    return this.request({ kind: "window" });
+  };
 
   /**
    * Closes a tab or the window, or asks the user about unsaved changes. Where Auto-Save waits for
@@ -109,8 +127,10 @@ export class DocumentClosing {
     return false;
   };
 
+  /** Takes back the question on top, and keeps everything open. */
   cancel = (): void => {
-    if (!this.busy) this.target = null;
+    if (this.confirmingWindow) this.confirmingWindow = false;
+    else if (!this.busy) this.target = null;
   };
 
   ignoreChanges = (): void => {

@@ -4,8 +4,6 @@ import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { createReadingModules } from "../test/readingModules.svelte";
-import { DocumentClosing } from "./documentClosing.svelte";
-import { LastPages } from "./lastPages.svelte";
 
 const A = "C:/Docs/a.md";
 const B = "C:/Docs/b.md";
@@ -19,20 +17,7 @@ async function setUp(paths: string[], options: FakeIpcOptions = {}) {
     pdfs: { [PDF]: { pages: [{ text: "Page 1" }] } },
     ...options,
   });
-  const modules = withEffects(() => {
-    const { documents, preferences, recent, reading, copyQuestion, saving } =
-      createReadingModules(app.host);
-    const lastPages = new LastPages(app.host, documents);
-    const closing = new DocumentClosing(app.host, {
-      documents,
-      preferences,
-      recent,
-      saving,
-      copyQuestion,
-      lastPages,
-    });
-    return { documents, preferences, closing, reading, copyQuestion };
-  });
+  const modules = withEffects(() => createReadingModules(app.host));
   const { documents } = modules;
   for (const path of paths) documents.activate((await documents.load(path))!.id);
   const edit = (path: string, content: string) => {
@@ -167,6 +152,50 @@ describe("Closing a PDF Document that was changed in Reading Mode", () => {
     expect(closing.isAsking).toBe(false);
     expect(documents.all).toHaveLength(2);
     expect(fake.embeddedPdfDocuments).toEqual([]);
+  });
+});
+
+describe("The Close JazzDocs question", () => {
+  it("leaves everything open when the user says no", async () => {
+    const { closing, documents, fake } = await setUp([A]);
+    closing.confirmWindow();
+    expect(closing.isConfirmingWindow).toBe(true);
+    expect(closing.isAsking).toBe(true);
+    closing.cancel();
+    expect(closing.isConfirmingWindow).toBe(false);
+    expect(closing.isAsking).toBe(false);
+    expect(documents.all).toHaveLength(1);
+    expect(fake.windowActions).toEqual([]);
+  });
+
+  it("closes the window when the user says yes", async () => {
+    const { closing, fake } = await setUp([A]);
+    closing.confirmWindow();
+    await closing.closeConfirmedWindow();
+    expect(closing.isConfirmingWindow).toBe(false);
+    await vi.waitFor(() => expect(fake.windowActions).toEqual(["close"]));
+  });
+
+  it("is followed by the one about unsaved changes", async () => {
+    const { closing, edit, fake } = await setUp([A]);
+    edit(A, "# Changed");
+    closing.confirmWindow();
+    expect(closing.unsavedTabs).toEqual([]);
+    await closing.closeConfirmedWindow();
+    expect(closing.isConfirmingWindow).toBe(false);
+    expect(closing.unsavedTabs.map((t) => t.title)).toEqual(["a.md"]);
+    expect(fake.windowActions).toEqual([]);
+  });
+
+  it("is on top of the one about unsaved changes, so No only answers this one", async () => {
+    const { closing, edit } = await setUp([A]);
+    closing.confirmWindow();
+    await closing.request(edit(A, "# Changed"));
+    closing.cancel();
+    expect(closing.isConfirmingWindow).toBe(false);
+    expect(closing.unsavedTabs).toHaveLength(1);
+    closing.cancel();
+    expect(closing.isAsking).toBe(false);
   });
 });
 

@@ -8,6 +8,8 @@ export interface AppHost {
   closeMenu(): void;
   /** Hands what the user is typing to the PDF Document that is shown. */
   commitPendingEdits(): Promise<void>;
+  /** Leaves Edit Mode of the PDF Document that is shown, and puts down its tool. */
+  leaveEditMode(): void;
 }
 
 export function formatError(err: unknown): string {

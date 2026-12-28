@@ -86,7 +86,6 @@
   let activeZoom = $state(100);
   let zoomSliderOpen = $state(true);
   let isFullscreen = $state(false);
-  let closeAppModalOpen = $state(false);
   let fullscreenTopHover = $state(false);
   let pdfFirstTimeTipOpen = $state(false);
   let pdfFirstTimeTipTimer: ReturnType<typeof setTimeout> | null = null;
@@ -130,6 +129,9 @@
     commitPendingEdits: async () => {
       await pdfViewerRef?.commitPendingEdits();
     },
+    leaveEditMode: () => {
+      pdfViewerRef?.leaveEditMode();
+    },
   };
   const defaultAppPrompt = new DefaultAppPrompt(host);
   const recent = new RecentDocuments(ipc);
@@ -139,10 +141,8 @@
   const reading = new ReadingMode(host, {
     documents,
     fullscreen: { isOn: () => isFullscreen, set: setFullscreenState },
-    needsAttention: () =>
-      closing.isAsking ||
-      errorMessage !== null ||
-      (documents.activePdf?.session.changedOnDisk ?? false),
+    isAskingToClose: () => closing.isAsking,
+    hasMessage: () => errorMessage !== null,
   });
   const opening = new DocumentOpening(host, {
     documents,
@@ -681,14 +681,6 @@
     }
   }
 
-  function handleToggleReadingMode() {
-    if (!reading.isOn && reading.canStart) {
-      void pdfViewerRef?.commitPendingEdits();
-      pdfViewerRef?.leaveEditMode();
-    }
-    reading.toggle();
-  }
-
   function handleTogglePageManager() {
     openMenu = null;
     if (!activePdfSession || activePdfSession.locked) return;
@@ -842,10 +834,6 @@
       return;
     }
     if (event.key === "Escape") {
-      if (closeAppModalOpen) {
-        closeAppModalOpen = false;
-        return;
-      }
       if (closing.isAsking) {
         closing.cancel();
         return;
@@ -896,7 +884,7 @@
     const key = event.key.toLowerCase();
     if (key === "r") {
       event.preventDefault();
-      if (event.shiftKey) handleToggleReadingMode();
+      if (event.shiftKey) reading.toggle();
     } else if (key === "s" && canSaveActive) {
       event.preventDefault();
       if (event.shiftKey && activeMarkdownTab) {
@@ -1109,10 +1097,7 @@
           aboutModalOpen = true;
         }}
         onCloseDocument={handleCloseDocument}
-        onCloseApp={() => {
-          openMenu = null;
-          closeAppModalOpen = true;
-        }}
+        onCloseApp={closing.confirmWindow}
         onToggleAutoSave={() => void preferences.toggleAutoSave()}
         onToggleReopenLastSession={() => void preferences.toggleReopenLastSession()}
         onUndo={handleUndo}
@@ -1131,7 +1116,7 @@
         onToggleFullscreen={handleToggleFullscreen}
         canUseReadingMode={reading.canStart}
         asksForReadingMode={reading.asks}
-        onStartReadingMode={handleToggleReadingMode}
+        onStartReadingMode={reading.start}
         onToggleAsksForReadingMode={reading.toggleAsks}
         onSelectTab={handleSelectTab}
         onCloseTab={handleCloseTab}
@@ -1385,7 +1370,7 @@
 
   {#if reading.isAsking}
     <ReadingModeBanner
-      onRead={handleToggleReadingMode}
+      onRead={reading.start}
       onDismiss={reading.decline}
       onDontAskAgain={reading.dontAskAgain}
     />
@@ -1675,14 +1660,8 @@
     />
   {/if}
 
-  {#if closeAppModalOpen}
-    <CloseAppModal
-      onYes={() => {
-        closeAppModalOpen = false;
-        void closing.request({ kind: "window" });
-      }}
-      onNo={() => (closeAppModalOpen = false)}
-    />
+  {#if closing.isConfirmingWindow}
+    <CloseAppModal onYes={() => void closing.closeConfirmedWindow()} onNo={closing.cancel} />
   {/if}
 
   {#if templatePickerOpen}

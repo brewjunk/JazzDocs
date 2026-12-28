@@ -1,6 +1,7 @@
 import { untrack } from "svelte";
 import type { AppHost } from "./appHost";
 import type { OpenDocuments } from "./openDocuments.svelte";
+import { PDF_CHANGED_ON_DISK_MESSAGE } from "./pdfSession.svelte";
 
 const HIDDEN_STORAGE_KEY = "jazzdocs.hideReadingModePrompt";
 const IN_WINDOW_STORAGE_KEY = "jazzdocs.readInWindow";
@@ -18,8 +19,10 @@ interface ReadingModeModules {
   documents: OpenDocuments;
   /** The full screen of the window, which Reading Mode uses. */
   fullscreen: { isOn: () => boolean; set: (next: boolean) => Promise<void> };
-  /** Whether JazzDocs has to ask or tell the user something that Reading Mode would hide. */
-  needsAttention: () => boolean;
+  /** Whether a question about closing waits for the user. */
+  isAskingToClose: () => boolean;
+  /** Whether the app shell shows a message, which Reading Mode would hide. */
+  hasMessage: () => boolean;
 }
 
 /**
@@ -56,6 +59,11 @@ export class ReadingMode {
     return tab.session.pages.length > 0 ? tab.id : null;
   }
 
+  /** Whether another program changed the PDF Document, and the user has to choose what to do. */
+  private get hasChangeOnDisk(): boolean {
+    return this.modules.documents.activePdf?.session.changedOnDisk ?? false;
+  }
+
   get canStart(): boolean {
     return this.readableTabId !== null;
   }
@@ -64,7 +72,9 @@ export class ReadingMode {
     return (
       this.tabId !== null &&
       this.tabId === this.readableTabId &&
-      !this.modules.needsAttention()
+      !this.modules.isAskingToClose() &&
+      !this.hasChangeOnDisk &&
+      !this.modules.hasMessage()
     );
   }
 
@@ -106,7 +116,13 @@ export class ReadingMode {
   start = (): void => {
     this.host.closeMenu();
     const tabId = this.readableTabId;
-    if (tabId === null || this.isOn) return;
+    if (tabId === null || this.isOn || this.modules.isAskingToClose()) return;
+    if (this.hasChangeOnDisk) {
+      this.host.showError(PDF_CHANGED_ON_DISK_MESSAGE);
+      return;
+    }
+    void this.host.commitPendingEdits();
+    this.host.leaveEditMode();
     // An old message must not end Reading Mode right away.
     this.host.showError(null);
     this.offeredTabId = null;

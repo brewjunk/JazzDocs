@@ -19,6 +19,8 @@ export function createFakeAppHost(
     commits: 0,
     /** What handing over the typed text does to the PDF Document. */
     onCommit: async (): Promise<void> => {},
+    /** What leaving Edit Mode does to the PDF Document. */
+    onLeaveEditMode: (): void => {},
   };
   const host: AppHost = {
     ipc: withOrderedWrites(fake.ipc),
@@ -30,6 +32,7 @@ export function createFakeAppHost(
       shell.commits += 1;
       return shell.onCommit();
     },
+    leaveEditMode: () => shell.onLeaveEditMode(),
   };
   return { fake, host, shell };
 }

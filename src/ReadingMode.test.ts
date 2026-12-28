@@ -204,6 +204,76 @@ describe("Reading Mode — going to a page", () => {
   });
 });
 
+describe("Reading Mode — while JazzDocs asks something", () => {
+  it("does not cover the Close JazzDocs question, by key, menu or banner", async () => {
+    const { fake, user } = await openBook(5);
+    const banner = await screen.findByTestId("reading-mode-banner");
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: "Close JazzDocs" }));
+    const question = await screen.findByTestId("close-app-modal");
+
+    await user.keyboard("{Control>}{Shift>}r{/Shift}{/Control}");
+    await user.click(within(banner).getByRole("button", { name: "Reading Mode" }));
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitem", { name: /^Reading Mode/ }));
+    expect(question).toBeInTheDocument();
+    expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
+    expect(fake.fullscreenStates).toEqual([]);
+
+    await user.click(within(question).getByRole("button", { name: "No" }));
+    await read(user);
+    await expectPages([1]);
+  });
+
+  it("says why it does not start after a change on disk, and starts once that is resolved", async () => {
+    const { fake, user } = await openBook(5);
+    const banner = await screen.findByTestId("reading-mode-banner");
+    fake.triggerExternalPdfChange(BOOK);
+    await screen.findByText(/was modified outside JazzDocs/);
+    await user.click(within(banner).getByRole("button", { name: "Reading Mode" }));
+    expect(screen.getByText(/Choose what to do in the banner first/)).toBeInTheDocument();
+    expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
+    expect(fake.fullscreenStates).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Reload PDF" }));
+    await waitFor(() =>
+      expect(screen.queryByText(/was modified outside JazzDocs/)).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Choose what to do in the banner first/)).not.toBeInTheDocument();
+    await user.click(
+      within(screen.getByTestId("reading-mode-banner")).getByRole("button", { name: "Reading Mode" }),
+    );
+    await expectPages([1]);
+    expect(fake.fullscreenStates).toEqual([true]);
+  });
+
+  it.each(["the key", "the question", "the View menu"])(
+    "keeps text being typed when it is started with %s",
+    async (way) => {
+      const { user } = await openBook(5);
+      const banner = await screen.findByTestId("reading-mode-banner");
+      await user.keyboard("{Control>}b{/Control}");
+      await user.click(screen.getAllByRole("button", { name: "Add Bookmark" })[0]!);
+      await user.dblClick(await screen.findByText("Page 1"));
+      const input = screen.getByRole("textbox", { name: /bookmark/i });
+      await user.clear(input);
+      await user.type(input, "Chapter One");
+      if (way === "the key") {
+        await user.keyboard("{Control>}{Shift>}r{/Shift}{/Control}");
+      } else if (way === "the question") {
+        // Without the focus change that a real click brings, which keeps the text by itself.
+        await fireEvent.click(within(banner).getByRole("button", { name: "Reading Mode" }));
+      } else {
+        await fireEvent.click(screen.getByRole("button", { name: "View" }));
+        await fireEvent.click(screen.getByRole("menuitem", { name: /^Reading Mode/ }));
+      }
+      await screen.findByTestId("reading-mode");
+      await user.keyboard("{Escape}");
+      expect(await screen.findByText("Chapter One")).toBeInTheDocument();
+    },
+  );
+});
+
 describe("Reading Mode — leaving", () => {
   it("returns to the normal view on the same page with Esc", async () => {
     const { fake, user } = await openBook();

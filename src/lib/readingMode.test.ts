@@ -6,6 +6,7 @@ import { createReadingModules } from "../test/readingModules.svelte";
 
 const BOOK = "C:/Docs/book.pdf";
 const OTHER = "C:/Docs/other.pdf";
+const TYPED = { id: "typed", title: "Typed", pageIndex: 0, yPt: null, children: [] };
 
 async function setUp() {
   const app = createFakeAppHost({
@@ -80,6 +81,87 @@ describe("The question about Reading Mode", () => {
   });
 });
 
+describe("Starting Reading Mode while JazzDocs asks something", () => {
+  it("does nothing until the Close JazzDocs question is answered", async () => {
+    const { reading, closing, appWindow, bookId } = await setUp();
+    reading.offer(bookId);
+    closing.confirmWindow();
+    reading.start();
+    flushSync();
+    expect(reading.isOn).toBe(false);
+    expect(closing.isConfirmingWindow).toBe(true);
+    expect(appWindow.fullscreenChanges).toEqual([]);
+
+    closing.cancel();
+    flushSync();
+    expect(reading.isOn).toBe(false);
+    expect(reading.isAsking).toBe(true);
+    reading.start();
+    expect(reading.isOn).toBe(true);
+  });
+
+  it("says why it does not start after a change on disk, until that is resolved", async () => {
+    const { reading, documents, shell, appWindow, bookId } = await setUp();
+    const { session } = documents.activePdf!;
+    reading.offer(bookId);
+    session.markExternalChange();
+    reading.start();
+    flushSync();
+    expect(reading.isOn).toBe(false);
+    expect(shell.error).toMatch(/changed outside JazzDocs/);
+    expect(appWindow.fullscreenChanges).toEqual([]);
+
+    await session.clearOverlay();
+    flushSync();
+    expect(reading.isOn).toBe(false);
+    expect(reading.isAsking).toBe(true);
+    reading.start();
+    flushSync();
+    expect(reading.isOn).toBe(true);
+    expect(appWindow.fullscreenChanges).toEqual([true]);
+  });
+
+  it("does not wait for an old message", async () => {
+    const { reading, host, shell } = await setUp();
+    host.showError("The printer is offline");
+    reading.start();
+    flushSync();
+    expect(reading.isOn).toBe(true);
+    expect(shell.error).toBeNull();
+  });
+});
+
+describe("What the user was doing when Reading Mode starts", () => {
+  it("keeps the text being typed, and leaves Edit Mode after that", async () => {
+    const { reading, documents, shell } = await setUp();
+    const { session } = documents.activePdf!;
+    session.annotationStripOpen = true;
+    shell.onCommit = async () => {
+      if (session.annotationStripOpen) session.setBookmarks([TYPED]);
+    };
+    shell.onLeaveEditMode = () => (session.annotationStripOpen = false);
+    reading.start();
+    flushSync();
+    expect(reading.isOn).toBe(true);
+    expect(session.bookmarks).toEqual([TYPED]);
+    expect(session.annotationStripOpen).toBe(false);
+  });
+
+  it("goes on when Reading Mode does not start", async () => {
+    const { reading, documents, closing, shell } = await setUp();
+    const { session } = documents.activePdf!;
+    session.annotationStripOpen = true;
+    const commits = shell.commits;
+    closing.confirmWindow();
+    reading.start();
+    closing.cancel();
+    session.markExternalChange();
+    reading.start();
+    expect(session.annotationStripOpen).toBe(true);
+    expect(shell.commits).toBe(commits);
+  });
+});
+
 describe("Leaving Reading Mode", () => {
   it("restores the window, or the full screen that was on before", async () => {
     const { reading, appWindow } = await setUp();
@@ -97,14 +179,16 @@ describe("Leaving Reading Mode", () => {
   });
 
   it("happens when JazzDocs needs an answer, and does not undo itself afterwards", async () => {
-    const { reading, attention, appWindow } = await setUp();
+    const { reading, closing, documents, appWindow } = await setUp();
+    documents.activePdf!.session.setBookmarks([TYPED]);
     reading.start();
-    attention.isNeeded = true;
+    await closing.request({ kind: "window" });
     flushSync();
+    expect(closing.isAsking).toBe(true);
     expect(reading.isOn).toBe(false);
     expect(appWindow.isFullscreen).toBe(false);
 
-    attention.isNeeded = false;
+    closing.cancel();
     flushSync();
     expect(reading.isOn).toBe(false);
     expect(appWindow.fullscreenChanges).toEqual([true, false]);
