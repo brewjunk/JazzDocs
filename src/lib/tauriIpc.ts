@@ -181,6 +181,7 @@ export function createTauriIpc(): JazzDocsIpc {
         width,
         height,
         dataUrl,
+        blob,
       };
     },
     searchPdfDocument(docId: string, query: string, caseSensitive: boolean) {

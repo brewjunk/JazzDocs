@@ -1,4 +1,4 @@
-import { flushSync, onDestroy } from "svelte";
+import { flushSync, onDestroy, untrack } from "svelte";
 import type { PdfNormalizedRect, PdfTextSpan } from "./ipc";
 import { extractSelectionFromPdfPages, type PdfTextSelectionResult } from "./pdfAnnotations";
 import type { PdfViewerHost } from "./pdfViewerHost";
@@ -53,6 +53,8 @@ export class PdfPageView {
   private readonly pageTextCache = new Map<number, PdfTextSpan[]>();
   private readonly inFlightText = new Set<string>();
   private initialViewportDispatched = false;
+  /** Where Reading Mode shows pages instead of this view, and which of them need their text. */
+  private lent = $state<{ container: HTMLElement; pageIndices: number[] } | null>(null);
   private renderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly layout = $derived.by(() => computePageLayout(this.host.session.pages, this.zoom));
@@ -80,7 +82,6 @@ export class PdfPageView {
   );
   readonly visiblePages = $derived.by(() => {
     void this.renderRevision;
-    void this.textRevision;
     const dpr = devicePixelRatio();
     return this.visibleLayouts.map((layout) => ({
       layout,
@@ -88,7 +89,6 @@ export class PdfPageView {
         layout.pageIndex,
         computeHiDpiPixelWidth(layout.width, dpr),
       ),
-      textSpans: this.pageTextCache.get(layout.pageIndex) ?? [],
     }));
   });
 
@@ -141,6 +141,49 @@ export class PdfPageView {
     this.pageTextCache.clear();
     this.inFlightText.clear();
     this.initialViewportDispatched = false;
+  }
+
+  /**
+   * Lets Reading Mode show the pages. This view then keeps no pictures, and finds selected text on
+   * those pages. Call it again when other pages are shown.
+   */
+  lendTo(container: HTMLElement, pageIndices: number[]): void {
+    const { docId, locked } = this.host.session;
+    if (!this.lent) this.pageCache.clear();
+    this.lent = { container, pageIndices };
+    if (!docId || locked) return;
+    this.requestTextSpans(docId, this.layoutsOf(pageIndices));
+  }
+
+  /** Shows the pages here again, from where the user was or from another page. */
+  takeBack(position: { scrollTop: number } | { pageIndex: number }): void {
+    this.lent = null;
+    this.initialViewportDispatched = false;
+    if ("scrollTop" in position) this.scrollTo(position.scrollTop);
+    else this.goToPage(position.pageIndex + 1);
+  }
+
+  /** Where the user is now, to come back to after Reading Mode. */
+  place(): { pageIndex: number; scrollTop: number } {
+    return untrack(() => ({
+      pageIndex: Math.max(0, this.currentPageNumber - 1),
+      scrollTop: this.scrollTop,
+    }));
+  }
+
+  /** The element that holds the pages the user sees. */
+  get pagesContainer(): HTMLElement | null {
+    return this.lent?.container ?? this.scrollContainer;
+  }
+
+  /** The text of a page, once it is loaded. */
+  textOf(pageIndex: number): PdfTextSpan[] {
+    void this.textRevision;
+    return this.pageTextCache.get(pageIndex) ?? [];
+  }
+
+  private layoutsOf(pageIndices: number[]): PdfPageLayout[] {
+    return this.layout.layouts.filter((layout) => pageIndices.includes(layout.pageIndex));
   }
 
   /** Room above the first page. Scroll positions count from below it, so targets stay in view. */
@@ -266,7 +309,7 @@ export class PdfPageView {
   selectedText(): PdfTextSelectionResult | null {
     return extractSelectionFromPdfPages(
       typeof window !== "undefined" ? window.getSelection() : null,
-      this.scrollContainer,
+      this.pagesContainer,
       this.pageTextCache,
     );
   }
@@ -298,7 +341,7 @@ export class PdfPageView {
     void this.zoom;
     void pagesVersion;
 
-    if (locked || pageManagerOpen || !docId || layouts.length === 0) return;
+    if (this.lent || locked || pageManagerOpen || !docId || layouts.length === 0) return;
 
     const prioritizedLayouts = orderLayoutsFromViewportCenter(
       layouts,
@@ -342,7 +385,8 @@ export class PdfPageView {
   ): void {
     const { docId, locked, pageManagerOpen } = this.host.session;
     if (!isSupersededError(err) || docId !== requestedDocId || locked || pageManagerOpen) return;
-    const layout = this.visibleLayouts.find((l) => l.pageIndex === pageIndex);
+    const shown = this.lent ? this.layoutsOf(this.lent.pageIndices) : this.visibleLayouts;
+    const layout = shown.find((l) => l.pageIndex === pageIndex);
     if (layout) request(requestedDocId, [layout]);
   }
 
