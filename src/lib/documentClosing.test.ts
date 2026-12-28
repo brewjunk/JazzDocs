@@ -5,11 +5,7 @@ import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { createReadingModules } from "../test/readingModules.svelte";
 import { DocumentClosing } from "./documentClosing.svelte";
-import { DocumentSaving } from "./documentSaving.svelte";
 import { LastPages } from "./lastPages.svelte";
-import { OpenDocuments } from "./openDocuments.svelte";
-import { Preferences } from "./preferences.svelte";
-import { RecentDocuments } from "./recentDocuments.svelte";
 
 const A = "C:/Docs/a.md";
 const B = "C:/Docs/b.md";
@@ -24,17 +20,8 @@ async function setUp(paths: string[], options: FakeIpcOptions = {}) {
     ...options,
   });
   const modules = withEffects(() => {
-    const documents = new OpenDocuments(app.host);
-    const preferences = new Preferences(app.host);
-    const recent = new RecentDocuments(app.host.ipc);
-    const { reading, copyQuestion } = createReadingModules(app.host, documents, recent);
-    const saving = new DocumentSaving(app.host, {
-      documents,
-      preferences,
-      recent,
-      copyQuestion,
-      isRunning: () => true,
-    });
+    const { documents, preferences, recent, reading, copyQuestion, saving } =
+      createReadingModules(app.host);
     const lastPages = new LastPages(app.host, documents);
     const closing = new DocumentClosing(app.host, {
       documents,
@@ -146,6 +133,7 @@ describe("Closing a PDF Document that was changed in Reading Mode", () => {
     app.preferences.use({ theme: "light", reopenLastSession: false, autoSave });
     const tab = app.documents.activePdf!;
     app.reading.start();
+    flushSync();
     tab.session.setBookmarks([
       { id: "b", title: "New", pageIndex: 0, yPt: null, children: [] },
     ]);

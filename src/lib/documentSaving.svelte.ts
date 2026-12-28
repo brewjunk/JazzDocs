@@ -52,9 +52,7 @@ export class DocumentSaving {
     if (tab.kind === "pdf") {
       const session = await this.committedPdf(tab);
       if (!session) return;
-      const { copyQuestion } = this.modules;
-      if (copyQuestion.isDue(tab)) copyQuestion.ask(tab);
-      else await session.save();
+      if (!this.modules.copyQuestion.askIfDue(tab)) await session.save();
     } else if (tab.path) {
       await this.saveMarkdown(tab);
     } else {

@@ -13,6 +13,7 @@ export function pageElementOf(event: Event): HTMLElement | null {
  */
 export class WindowDrag {
   private stopListening: (() => void) | null = null;
+  private drop: (() => void) | null = null;
 
   constructor() {
     onDestroy(() => this.cancel());
@@ -20,10 +21,8 @@ export class WindowDrag {
 
   start(onMove: (event: MouseEvent) => void, onUp: () => void): void {
     this.cancel();
-    const handleUp = () => {
-      this.cancel();
-      onUp();
-    };
+    const handleUp = () => this.finish();
+    this.drop = onUp;
     this.stopListening = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", handleUp);
@@ -32,9 +31,17 @@ export class WindowDrag {
     window.addEventListener("mouseup", handleUp);
   }
 
+  /** Ends the drag here, as if the user had released the button. */
+  finish(): void {
+    const { drop } = this;
+    this.cancel();
+    drop?.();
+  }
+
   cancel(): void {
     this.stopListening?.();
     this.stopListening = null;
+    this.drop = null;
   }
 }
 

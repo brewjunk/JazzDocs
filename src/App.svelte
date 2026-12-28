@@ -149,9 +149,14 @@
     recent,
     onPdfOpened: (tabId) => reading.offer(tabId),
   });
-  const copyQuestion = new EditCopyQuestion(host, { documents, opening, reading });
+  const copyQuestion = new EditCopyQuestion({
+    documents,
+    opening,
+    reading,
+    committedPdf: (tab) => saving.committedPdf(tab),
+  });
   const isRunning = () => startup.isReady && !closing.isClosing;
-  const saving = new DocumentSaving(host, {
+  const saving: DocumentSaving = new DocumentSaving(host, {
     documents,
     preferences,
     recent,

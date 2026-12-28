@@ -85,11 +85,8 @@ export class DocumentClosing {
     await saving.settled(this.tabsOf(target));
 
     if (preferences.autoSave) {
-      const waiting = this.tabsOf(target).find((tab) => copyQuestion.isDue(tab));
-      if (waiting) {
-        copyQuestion.ask(waiting);
-        return;
-      }
+      const unsaved = this.tabsOf(target).filter((t) => isTabDirty(t));
+      if (unsaved.some((t) => copyQuestion.askIfDue(t))) return;
     }
 
     const initial = evaluateCloseRequest(this.candidates(), target, preferences.autoSave);

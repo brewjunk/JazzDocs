@@ -3,8 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import { createReadingModules } from "../test/readingModules.svelte";
-import { OpenDocuments } from "./openDocuments.svelte";
-import { RecentDocuments } from "./recentDocuments.svelte";
 
 const BOOK = "C:/Docs/book.pdf";
 const OTHER = "C:/Docs/other.pdf";
@@ -13,11 +11,7 @@ async function setUp() {
   const app = createFakeAppHost({
     pdfs: { [BOOK]: { pages: [{ text: "One" }] }, [OTHER]: { pages: [{ text: "Two" }] } },
   });
-  const modules = withEffects(() => {
-    const documents = new OpenDocuments(app.host);
-    const recent = new RecentDocuments(app.host.ipc);
-    return { documents, ...createReadingModules(app.host, documents, recent) };
-  });
+  const modules = withEffects(() => createReadingModules(app.host));
   const open = async (path: string) => {
     const { id } = (await modules.documents.load(path))!;
     modules.documents.activate(id);
@@ -88,7 +82,7 @@ describe("The question about Reading Mode", () => {
 
 describe("Leaving Reading Mode", () => {
   it("restores the window, or the full screen that was on before", async () => {
-    const { reading, window: appWindow } = await setUp();
+    const { reading, appWindow } = await setUp();
     reading.start();
     expect(appWindow.isFullscreen).toBe(true);
     reading.leave();
@@ -103,7 +97,7 @@ describe("Leaving Reading Mode", () => {
   });
 
   it("happens when JazzDocs needs an answer, and does not undo itself afterwards", async () => {
-    const { reading, attention, window: appWindow } = await setUp();
+    const { reading, attention, appWindow } = await setUp();
     reading.start();
     attention.isNeeded = true;
     flushSync();
@@ -117,7 +111,7 @@ describe("Leaving Reading Mode", () => {
   });
 
   it("happens when the PDF Document closes or another one is shown", async () => {
-    const { reading, documents, bookId, open, window: appWindow } = await setUp();
+    const { reading, documents, bookId, open, appWindow } = await setUp();
     reading.start();
     await open(OTHER);
     expect(reading.isOn).toBe(false);
@@ -140,11 +134,11 @@ describe("Reading in the window instead of the full screen", () => {
 
     const next = await anotherWindow();
     next.reading.start();
-    expect(next.window.fullscreenChanges).toEqual([]);
+    expect(next.appWindow.fullscreenChanges).toEqual([]);
     next.reading.toggleFullscreen();
     next.reading.leave();
     next.reading.start();
-    expect(next.window.isFullscreen).toBe(true);
+    expect(next.appWindow.isFullscreen).toBe(true);
   });
 });
 
@@ -156,7 +150,7 @@ describe("Reading Mode without storage", () => {
     for (const method of ["getItem", "setItem", "removeItem"] as const) {
       vi.spyOn(Storage.prototype, method).mockImplementation(blocked);
     }
-    const { reading, bookId, window: appWindow } = await setUp();
+    const { reading, bookId, appWindow } = await setUp();
     reading.offer(bookId);
     expect(reading.isAsking).toBe(true);
     reading.start();

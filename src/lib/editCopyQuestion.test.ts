@@ -4,8 +4,6 @@ import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { createReadingModules } from "../test/readingModules.svelte";
-import { OpenDocuments } from "./openDocuments.svelte";
-import { RecentDocuments } from "./recentDocuments.svelte";
 
 const PDF = "C:/Docs/spec.pdf";
 const COPY = "C:/Docs/spec-copy.pdf";
@@ -16,18 +14,22 @@ async function setUp(options: FakeIpcOptions = {}) {
     nextSavePdfPath: COPY,
     ...options,
   });
-  const modules = withEffects(() => {
-    const documents = new OpenDocuments(app.host);
-    const recent = new RecentDocuments(app.host.ipc);
-    return { documents, ...createReadingModules(app.host, documents, recent) };
-  });
+  const modules = withEffects(() => createReadingModules(app.host));
   modules.documents.activate((await modules.documents.load(PDF))!.id);
   const tab = modules.documents.activePdf!;
   const change = (title = "New") => {
     tab.session.setBookmarks([{ id: "b", title, pageIndex: 0, yPt: null, children: [] }]);
     flushSync();
   };
-  return { ...app, ...modules, tab, change };
+  const read = () => {
+    modules.reading.start();
+    flushSync();
+  };
+  const leave = () => {
+    modules.reading.leave();
+    flushSync();
+  };
+  return { ...app, ...modules, tab, change, read, leave };
 }
 
 describe("The question about editing a copy", () => {
@@ -39,13 +41,13 @@ describe("The question about editing a copy", () => {
     expect(copyQuestion.isDue(tab)).toBe(false);
   });
 
-  it("has to be answered once Reading Mode has hidden it", async () => {
-    const { copyQuestion, reading, tab, change } = await setUp();
-    reading.start();
+  it("has to be answered after a change in Reading Mode", async () => {
+    const { copyQuestion, tab, change, read, leave } = await setUp();
+    read();
     expect(copyQuestion.isDue(tab)).toBe(false);
     change();
     expect(copyQuestion.isDue(tab)).toBe(true);
-    reading.leave();
+    leave();
     expect(copyQuestion.isDue(tab)).toBe(true);
     copyQuestion.editOriginal();
     expect(copyQuestion.shownTab).toBeNull();
@@ -55,33 +57,81 @@ describe("The question about editing a copy", () => {
   });
 
   it("is not needed in Overlay Mode", async () => {
-    const { copyQuestion, reading, tab, change } = await setUp();
+    const { copyQuestion, tab, change, read } = await setUp();
     await tab.session.toggleOverlayMode();
-    reading.start();
+    read();
     change();
     expect(copyQuestion.isDue(tab)).toBe(false);
     expect(copyQuestion.shownTab).toBeNull();
   });
 
   it("leaves a change by another program to its own question", async () => {
-    const { copyQuestion, documents, reading, tab, change } = await setUp();
-    reading.start();
+    const { copyQuestion, documents, tab, change, read } = await setUp();
+    read();
     change();
     documents.takeInPdfChange({ docId: tab.session.docId! });
     expect(copyQuestion.isDue(tab)).toBe(false);
   });
 
-  it("comes for recovered changes only after Reading Mode has hidden their banner", async () => {
-    const { copyQuestion, reading, tab, change } = await setUp();
+  it("holds nothing back afterwards when the user only read", async () => {
+    const { copyQuestion, read, leave, tab, change } = await setUp();
+    change();
+    read();
+    expect(copyQuestion.isDue(tab)).toBe(true);
+    leave();
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    expect(copyQuestion.isDue(tab)).toBe(false);
+  });
+
+  it("holds nothing back any more once the changes are undone", async () => {
+    const { copyQuestion, read, leave, tab, change } = await setUp();
+    read();
+    change();
+    await tab.session.applyHistoryStep("undo");
+    leave();
+    change("In the normal view");
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    expect(copyQuestion.isDue(tab)).toBe(false);
+  });
+
+  it("still has to be answered after the changes went to a PDF Overlay", async () => {
+    const { copyQuestion, fake, read, leave, saving, tab, change } = await setUp();
+    read();
+    change();
+    leave();
+    await tab.session.saveToOverlay();
+    flushSync();
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    await saving.save(tab);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+  });
+
+  it("comes before a PDF Overlay is saved into the original from Reading Mode", async () => {
+    const { copyQuestion, fake, read, reading, saving, tab, change } = await setUp();
+    change();
+    await tab.session.saveToOverlay();
+    flushSync();
+    expect(copyQuestion.shownTab).toBeNull();
+    read();
+    await saving.save(tab);
+    expect(reading.isOn).toBe(false);
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+  });
+
+  it("comes for recovered changes when the user saves them from Reading Mode", async () => {
+    const { copyQuestion, fake, read, leave, saving, tab, change } = await setUp();
     change();
     tab.session.recovered = true;
+    read();
+    leave();
     expect(copyQuestion.shownTab).toBeNull();
     expect(copyQuestion.isDue(tab)).toBe(false);
-    reading.start();
-    flushSync();
-    expect(copyQuestion.isDue(tab)).toBe(true);
-    reading.leave();
+
+    read();
+    await saving.save(tab);
     expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
   });
 
   it("goes on with the copy, which has what the user was still typing", async () => {
@@ -105,10 +155,10 @@ describe("The question about editing a copy", () => {
   });
 
   it("stays open when the copy cannot be opened", async () => {
-    const { copyQuestion, fake, reading, shell, tab, change } = await setUp();
-    reading.start();
+    const { copyQuestion, fake, shell, tab, change, read, leave } = await setUp();
+    read();
     change();
-    reading.leave();
+    leave();
     // Another program takes the copy away before JazzDocs can open it.
     fake.ipc.savePdfCopy = async () => {};
     await copyQuestion.editCopy();

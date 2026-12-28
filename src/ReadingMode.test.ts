@@ -509,6 +509,17 @@ describe("Reading Mode — the question about editing a copy", () => {
     expect(fake.embeddedPdfDocuments).toEqual([]);
   });
 
+  it("keeps the stroke that the user is still painting", async () => {
+    const { fake, user } = await paintInBook();
+    const page = mockPageSize();
+    await fireEvent.mouseDown(page, { button: 0, clientX: 60, clientY: 300 });
+    await fireEvent.mouseMove(window, { clientX: 300, clientY: 300 });
+    await save(user);
+    await user.click(await screen.findByRole("button", { name: "Use Overlay" }));
+    await waitFor(() => expect(fake.savedPdfOverlays).toHaveLength(1));
+    expect(fake.savedPdfOverlays[0]!.data.annotations).toHaveLength(2);
+  });
+
   it("comes before Save Now in the question about unsaved changes overwrites the original", async () => {
     const { fake, user } = await paintInBook();
     await user.keyboard("{Control>}w{/Control}");

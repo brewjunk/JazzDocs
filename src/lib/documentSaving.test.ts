@@ -3,11 +3,8 @@ import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { createReadingModules } from "../test/readingModules.svelte";
-import { DocumentSaving } from "./documentSaving.svelte";
 import type { JazzDocsIpc } from "./ipc";
-import { isTabDirty, OpenDocuments } from "./openDocuments.svelte";
-import { Preferences } from "./preferences.svelte";
-import { RecentDocuments } from "./recentDocuments.svelte";
+import { isTabDirty } from "./openDocuments.svelte";
 
 const A = "C:/Docs/a.md";
 const COPY = "C:/Docs/copy.md";
@@ -25,20 +22,7 @@ function setUp(options: FakeIpcOptions = {}, commands: Partial<JazzDocsIpc> = {}
     commands,
   );
   const window = { isRunning: true };
-  const modules = withEffects(() => {
-    const documents = new OpenDocuments(app.host);
-    const preferences = new Preferences(app.host);
-    const recent = new RecentDocuments(app.host.ipc);
-    const { reading, copyQuestion } = createReadingModules(app.host, documents, recent);
-    const saving = new DocumentSaving(app.host, {
-      documents,
-      preferences,
-      recent,
-      copyQuestion,
-      isRunning: () => window.isRunning,
-    });
-    return { documents, preferences, recent, saving, reading, copyQuestion };
-  });
+  const modules = withEffects(() => createReadingModules(app.host, () => window.isRunning));
   const openMarkdown = async () => {
     const loaded = await modules.documents.load(A);
     modules.documents.activate(loaded!.id);
@@ -255,6 +239,7 @@ describe("Auto-Save", () => {
     const { openPdf, reading, copyQuestion, fake } = await editWithAutoSave();
     const pdf = await openPdf();
     reading.start();
+    await vi.advanceTimersByTimeAsync(0);
     pdf.session.setBookmarks([TYPED]);
     await vi.advanceTimersByTimeAsync(2 * AUTO_SAVE_WAIT_MS);
     reading.leave();

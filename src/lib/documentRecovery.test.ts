@@ -4,11 +4,8 @@ import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { createReadingModules } from "../test/readingModules.svelte";
 import { DocumentRecovery } from "./documentRecovery.svelte";
-import { DocumentSaving } from "./documentSaving.svelte";
 import type { RecoveryMarkdownTab, RecoveryPdfTab, RecoveryTab } from "./ipc";
-import { isTabDirty, OpenDocuments } from "./openDocuments.svelte";
-import { Preferences } from "./preferences.svelte";
-import { RecentDocuments } from "./recentDocuments.svelte";
+import { isTabDirty } from "./openDocuments.svelte";
 
 const A = "C:/Docs/a.md";
 const PDF = "C:/Docs/spec.pdf";
@@ -22,17 +19,8 @@ function setUp(options: FakeIpcOptions = {}) {
   });
   const window = { isRunning: true };
   const modules = withEffects(() => {
-    const documents = new OpenDocuments(app.host);
-    const recent = new RecentDocuments(app.host.ipc);
-    const { copyQuestion } = createReadingModules(app.host, documents, recent);
     const isRunning = () => window.isRunning;
-    const saving = new DocumentSaving(app.host, {
-      documents,
-      preferences: new Preferences(app.host),
-      recent,
-      copyQuestion,
-      isRunning,
-    });
+    const { documents, saving } = createReadingModules(app.host, isRunning);
     return {
       documents,
       recovery: new DocumentRecovery(app.host, { documents, saving, isRunning }),

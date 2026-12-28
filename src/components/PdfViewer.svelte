@@ -254,6 +254,8 @@
         view.takeBack({ pageIndex: session.pageNumber - 1 });
         return;
       }
+      // Keep the stroke that the user is still painting.
+      windowDrag.finish();
       // Reading Mode only has the Highlight Brush, which the user did not choose here.
       if (session.annotationStripOpen) leaveEditMode();
       view.takeBack(isSameSpread(start.pageIndex, pageIndex) ? { scrollTop: start.scrollTop } : { pageIndex });
