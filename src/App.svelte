@@ -68,7 +68,7 @@
   // The adapter never changes while the app is running.
   const ipc = withOrderedWrites(untrack(() => props.ipc));
 
-  const APP_VERSION = "1.0.0";
+  const APP_VERSION = "1.1.0";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
 
   let openMenu = $state<MenuId>(null);
