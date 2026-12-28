@@ -238,6 +238,18 @@ describe("Reading Mode — leaving", () => {
     expect(fake.fullscreenStates).toEqual([true, false, true]);
   });
 
+  it("says in words how to go on in a window", async () => {
+    const { fake, user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    const button = screen.getByRole("button", { name: "Windowed Reading Mode" });
+    expect(button).toHaveTextContent("Windowed Reading Mode");
+    await user.click(button);
+    expect(fake.fullscreenStates).toEqual([true, false]);
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+    expect(button).not.toBeInTheDocument();
+  });
+
   it("fits the pages again when the window changes size", async () => {
     const { user } = await openBook();
     await read(user);

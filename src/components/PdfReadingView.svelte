@@ -432,7 +432,14 @@
     }`}
   >
     {#if readingWindow.isFullscreen}
-      {@render windowButton("Read in a window (F11)", "\u2750", readingWindow.toggleFullscreen)}
+      <button
+        type="button"
+        title="Read in a window (F11)"
+        onclick={readingWindow.toggleFullscreen}
+        class="h-7 rounded-md px-3 text-xs font-medium text-white/80 hover:bg-white/15 hover:text-white"
+      >
+        Windowed Reading Mode
+      </button>
     {:else}
       {@render windowButton("Read in full screen (F11)", "\u26F6", readingWindow.toggleFullscreen)}
       {@render windowButton("Minimize", "\u2212", readingWindow.minimize)}
