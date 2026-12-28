@@ -1,3 +1,4 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
@@ -18,9 +19,9 @@ const LAST = 300;
 const QUIET_MS = 600;
 
 const noMarks = {
-  annotations: { onPage: () => [] } as unknown as PdfAnnotationEditing,
-  images: { onPage: () => [] } as unknown as PdfImageEditing,
-  forms: { onPage: () => [] } as unknown as PdfFormFilling,
+  annotations: fromPartial<PdfAnnotationEditing>({ onPage: () => [] }),
+  images: fromPartial<PdfImageEditing>({ onPage: () => [] }),
+  forms: fromPartial<PdfFormFilling>({ onPage: () => [] }),
 };
 
 /** An open book of 600 pages that rests on a spread, with its pictures ready. */
@@ -186,7 +187,7 @@ describe("A turn with the curl", () => {
     const curl = { draw, setPicture: vi.fn(), forget: vi.fn(), dispose: vi.fn() };
     const create = vi
       .spyOn(PdfPageCurl, "create")
-      .mockReturnValue(curl as unknown as PdfPageCurl);
+      .mockReturnValue(fromPartial(curl));
     const { book } = await openBook();
     book.canvas = document.createElement("canvas");
     flushSync();

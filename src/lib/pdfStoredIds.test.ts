@@ -1,9 +1,10 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 import type { PdfAnnotation, PdfBookmarkItem, PdfFormFieldInfo } from "./ipc";
 import { storedIdsMoved } from "./pdfStoredIds";
 
-const annotation = (id: string) => ({ id }) as PdfAnnotation;
-const field = (id: string) => ({ id }) as PdfFormFieldInfo;
+const annotation = (id: string) => fromPartial<PdfAnnotation>({ id });
+const field = (id: string) => fromPartial<PdfFormFieldInfo>({ id });
 const bookmark = (id: string, children: PdfBookmarkItem[] = []): PdfBookmarkItem => ({
   id,
   title: id,

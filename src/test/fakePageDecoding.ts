@@ -1,3 +1,4 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { vi } from "vitest";
 import type { JazzDocsIpc } from "../lib/ipc";
 import { PdfPageCurl } from "../lib/pdfPageCurl";
@@ -18,8 +19,12 @@ export function fakePageDecoding() {
     class extends EventTarget {
       postMessage({ id, blob, resize }: DecodeRequest) {
         const size = resize ?? (blob as unknown as PictureSize);
-        const bitmap = { width: size.width, height: size.height, close() {} };
-        const data: DecodeResponse = { id, bitmap: bitmap as ImageBitmap };
+        const bitmap = fromPartial<ImageBitmap>({
+          width: size.width,
+          height: size.height,
+          close() {},
+        });
+        const data: DecodeResponse = { id, bitmap };
         queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
       }
       terminate() {}
@@ -33,13 +38,13 @@ export function fakePageDecoding() {
     turning.set(page, { width, height });
   });
   const forget = vi.fn((page: number) => void turning.delete(page));
-  const curl = { draw, setPicture, forget, dispose: vi.fn() } as unknown as PdfPageCurl;
+  const curl = fromPartial<PdfPageCurl>({ draw, setPicture, forget, dispose: vi.fn() });
 
   /** Makes the rendered pages ones that can be decoded. */
   function decodable(render: JazzDocsIpc["renderPdfPage"]): JazzDocsIpc["renderPdfPage"] {
     return async (...request) => {
       const page = await render(...request);
-      const blob = { width: page.width, height: page.height } as unknown as Blob;
+      const blob = fromPartial<Blob & PictureSize>({ width: page.width, height: page.height });
       return { ...page, blob };
     };
   }
