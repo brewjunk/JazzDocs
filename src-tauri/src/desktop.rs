@@ -15,7 +15,8 @@ pub trait DesktopAdapter: Send + Sync {
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
     fn open_default_apps_settings(&self) -> Result<(), CoreError>;
-    /// Whether Windows opens files with this extension, such as `.pdf`, with JazzDocs.
+    /// Whether Windows opens files with this extension, such as `.pdf`, with JazzDocs. It counts as no
+    /// when Windows cannot name the app.
     fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError>;
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError>;
     fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
