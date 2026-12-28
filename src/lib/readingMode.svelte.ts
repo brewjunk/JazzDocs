@@ -50,6 +50,14 @@ export class ReadingMode {
       const shown = this.modules.documents.activeId;
       if (this.offeredTabId !== null && this.offeredTabId !== shown) this.offeredTabId = null;
     });
+    $effect(() => {
+      if (!this.isAsking) return;
+      // The user may have turned the question off in another window before this one was unlocked.
+      untrack(() => {
+        this.readChoice();
+        if (this.hidden) this.offeredTabId = null;
+      });
+    });
   }
 
   /** The PDF Document that could be read now. */
@@ -87,7 +95,10 @@ export class ReadingMode {
     return !this.hidden;
   }
 
-  /** Call this when the user has opened a PDF Document. */
+  /**
+   * Call this when the user has opened a PDF Document. The question about a locked one waits
+   * until it is unlocked.
+   */
   offer(tabId: string): void {
     this.readChoice();
     if (!this.hidden) this.offeredTabId = tabId;

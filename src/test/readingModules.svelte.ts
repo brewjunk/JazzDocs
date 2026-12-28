@@ -43,7 +43,11 @@ export function createReadingModules(appHost: AppHost, isRunning: () => boolean 
     isAskingToClose: () => closing.isAsking,
     hasMessage: () => message.text !== null,
   });
-  const opening = new DocumentOpening(host, { documents, recent });
+  const opening = new DocumentOpening(host, {
+    documents,
+    recent,
+    onPdfOpened: (tabId) => reading.offer(tabId),
+  });
   const copyQuestion = new EditCopyQuestion({
     documents,
     opening,

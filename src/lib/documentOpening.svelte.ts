@@ -13,7 +13,7 @@ export interface OpeningDocument {
 interface OpeningModules {
   documents: OpenDocuments;
   recent: RecentDocuments;
-  /** The user has opened a PDF Document that was not open yet. */
+  /** The user has opened a PDF Document that was not open yet. It may still be locked. */
   onPdfOpened?: (tabId: string) => void;
 }
 
@@ -73,10 +73,8 @@ export class DocumentOpening {
       if (!loaded) return;
       documents.activate(loaded.id);
       documents.persistSession();
-      if (loaded.opened) {
-        if (isPdfPath(path)) this.modules.onPdfOpened?.(loaded.id);
-        await recent.refresh();
-      }
+      if (isPdfPath(path)) this.modules.onPdfOpened?.(loaded.id);
+      if (loaded.opened) await recent.refresh();
       if (requestSeq === this.requestSeq && this.opening) {
         this.stopTimer();
         this.opening = { ...this.opening, progress: 100 };

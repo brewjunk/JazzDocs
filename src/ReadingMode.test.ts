@@ -132,6 +132,44 @@ describe("Reading Mode — the question when a PDF Document opens", () => {
     await screen.findByTestId("pdf-scroll-container");
     expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
   });
+
+  it("asks about a locked PDF Document once it is unlocked", async () => {
+    const fake = createFakeIpc({
+      pdfs: { [BOOK]: { pages: pages(4), password: "secret" } },
+      nextOpenPath: BOOK,
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    const password = await screen.findByLabelText("PDF password");
+    expect(await screen.findByTestId("default-app-banner")).toBeInTheDocument();
+    expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
+
+    await user.type(password, "wrong{Enter}");
+    await screen.findByText(/Incorrect password/);
+    expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
+
+    await user.clear(password);
+    await user.type(password, "secret{Enter}");
+    const banner = await screen.findByTestId("reading-mode-banner");
+    expect(screen.queryByTestId("default-app-banner")).not.toBeInTheDocument();
+
+    await user.click(within(banner).getByRole("button", { name: "Default View" }));
+    expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
+    expect(screen.getByTestId("default-app-banner")).toBeInTheDocument();
+  });
+
+  it("does not ask after unlocking a PDF Document that comes back with the last Session", async () => {
+    const fake = createFakeIpc({
+      pdfs: { [BOOK]: { pages: pages(4), password: "secret" } },
+      initialReopenLastSession: true,
+      initialSession: { openPaths: [BOOK], activePath: BOOK },
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    await userEvent.setup().type(await screen.findByLabelText("PDF password"), "secret{Enter}");
+    await screen.findByTestId("pdf-scroll-container");
+    expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
+  });
 });
 
 describe("Reading Mode — turning pages", () => {

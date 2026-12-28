@@ -6,11 +6,16 @@ import { createReadingModules } from "../test/readingModules.svelte";
 
 const BOOK = "C:/Docs/book.pdf";
 const OTHER = "C:/Docs/other.pdf";
+const LOCKED = "C:/Docs/locked.pdf";
 const TYPED = { id: "typed", title: "Typed", pageIndex: 0, yPt: null, children: [] };
 
 async function setUp() {
   const app = createFakeAppHost({
-    pdfs: { [BOOK]: { pages: [{ text: "One" }] }, [OTHER]: { pages: [{ text: "Two" }] } },
+    pdfs: {
+      [BOOK]: { pages: [{ text: "One" }] },
+      [OTHER]: { pages: [{ text: "Two" }] },
+      [LOCKED]: { password: "secret", pages: [{ text: "Three" }] },
+    },
   });
   const modules = withEffects(() => createReadingModules(app.host));
   const open = async (path: string) => {
@@ -78,6 +83,68 @@ describe("The question about Reading Mode", () => {
     reading.offer(bookId);
     expect(reading.asks).toBe(true);
     expect(reading.isAsking).toBe(true);
+  });
+});
+
+describe("The question about a locked PDF Document", () => {
+  async function openLocked() {
+    const modules = await setUp();
+    await modules.opening.open(LOCKED);
+    flushSync();
+    const tab = modules.documents.activePdf!;
+    const unlock = async (password = "secret") => {
+      await modules.opening.unlock(tab, password);
+      flushSync();
+    };
+    return { ...modules, tab, unlock };
+  }
+
+  it("waits for the right password", async () => {
+    const { reading, unlock } = await openLocked();
+    expect(reading.isAsking).toBe(false);
+    await unlock("wrong");
+    expect(reading.isAsking).toBe(false);
+    await unlock();
+    expect(reading.isAsking).toBe(true);
+  });
+
+  it("stays away after Don't ask again", async () => {
+    const { reading, unlock } = await openLocked();
+    reading.dontAskAgain();
+    await unlock();
+    expect(reading.isAsking).toBe(false);
+  });
+
+  it("stays away after Don't ask again in another window while it is locked", async () => {
+    const { reading, unlock } = await openLocked();
+    const other = await anotherWindow();
+    other.reading.offer(other.bookId);
+    other.reading.dontAskAgain();
+    await unlock();
+    expect(reading.isAsking).toBe(false);
+  });
+
+  it("goes for good when the user shows another tab before it is unlocked", async () => {
+    const { reading, documents, bookId, tab, unlock } = await openLocked();
+    const unlocked = unlock();
+    documents.activate(bookId);
+    flushSync();
+    await unlocked;
+    expect(reading.isAsking).toBe(false);
+    documents.activate(tab.id);
+    flushSync();
+    expect(tab.session.locked).toBe(false);
+    expect(reading.isAsking).toBe(false);
+  });
+
+  it("goes when the user closes the tab before it is unlocked", async () => {
+    const { reading, documents, tab, unlock } = await openLocked();
+    const unlocked = unlock();
+    documents.close(tab.id);
+    flushSync();
+    await unlocked;
+    expect(documents.activePdf).not.toBeNull();
+    expect(reading.isAsking).toBe(false);
   });
 });
 
