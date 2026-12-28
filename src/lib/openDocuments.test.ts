@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { createFakeAppHost } from "../test/fakeAppHost";
-import { OpenDocuments, tabTitle } from "./openDocuments.svelte";
+import { type MarkdownTab, OpenDocuments, tabTitle } from "./openDocuments.svelte";
 
 const A = "C:/Docs/a.md";
 const B = "C:/Docs/b.md";
@@ -23,6 +23,8 @@ function openDocuments(options: FakeIpcOptions = {}) {
 }
 
 describe("Open Documents", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("shows the next Document when the one that is shown closes", async () => {
     const { documents, show } = openDocuments();
     const a = await show(A);
@@ -73,6 +75,20 @@ describe("Open Documents", () => {
     const a = await show(A);
     expect(documents.findByPath("c:\\docs\\A.md")?.id).toBe(a);
     expect(documents.findByPath(B)).toBeUndefined();
+  });
+
+  it("keeps two Documents on Linux apart whose names differ only in case", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    const { host, documents, show } = openDocuments({
+      files: { "/docs/notes.md": "# Lower", "/docs/Notes.md": "# Upper" },
+    });
+    const lower = documents.find(await show("/docs/notes.md")) as MarkdownTab;
+    lower.content = "# Unsaved";
+    expect(documents.findByPath("/docs/Notes.md")).toBeUndefined();
+
+    documents.showCreated(await host.ipc.openMarkdownDocument("/docs/Notes.md"));
+    expect(documents.all).toHaveLength(2);
+    expect(lower.content).toBe("# Unsaved");
   });
 
   it("asks for what the user is typing before it shows another Document", async () => {

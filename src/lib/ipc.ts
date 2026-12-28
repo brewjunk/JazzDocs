@@ -368,7 +368,7 @@ export interface JazzDocsIpc {
     draft: MarkdownTemplateDraft,
     allowReplace: boolean,
   ): Promise<SaveTemplateResult>;
-  /** Moves a template of the user's own to the Recycle Bin. */
+  /** Moves a template of the user's own to the Recycle Bin, or to the trash on Linux. */
   deleteMarkdownTemplate(templateId: string): Promise<void>;
   openCustomTemplatesDir(): Promise<string>;
   openMarkdownDocument(path: string): Promise<MarkdownDocument>;
@@ -461,7 +461,7 @@ export interface JazzDocsIpc {
   openExternalUrl(url: string): Promise<void>;
   /** Opens Default apps in Windows Settings, at JazzDocs if it was installed as a package. On Linux, JazzDocs becomes the default app at once. */
   openDefaultAppsSettings(): Promise<void>;
-  /** Whether Windows opens both .pdf and .md Documents with JazzDocs. */
+  /** Whether the system opens both .pdf and .md Documents with JazzDocs. */
   isDefaultApp(): Promise<boolean>;
   pickOpenDocumentPath(): Promise<string | null>;
   pickOpenPdfPath(): Promise<string | null>;
