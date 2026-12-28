@@ -29,7 +29,7 @@
       onclick={onDismiss}
       class="rounded border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
     >
-      Default View
+      Normal View
     </button>
     <button
       type="button"

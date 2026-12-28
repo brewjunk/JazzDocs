@@ -1395,7 +1395,7 @@ describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
     await screen.findByRole("img", { name: /Page 1 of 1/i });
     // The tip waits for the question about Reading Mode
     expect(screen.queryByTestId("pdf-first-time-tip")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Default View" }));
+    await user.click(screen.getByRole("button", { name: "Normal View" }));
     expect(screen.getByTestId("pdf-first-time-tip")).toHaveTextContent(/Ctrl\+Shift\+A/i);
     await user.click(screen.getByRole("button", { name: "Got it" }));
     expect(screen.queryByTestId("pdf-first-time-tip")).not.toBeInTheDocument();

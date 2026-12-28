@@ -129,7 +129,7 @@ export class PdfPageCurl {
   private readonly corners: WebGLBuffer | null;
   private readonly gridSize: number;
   private readonly blank: WebGLTexture;
-  private readonly pictures = new Map<number, { texture: WebGLTexture; bytes: number }>();
+  private readonly pictures = new Map<number, WebGLTexture>();
 
   /** Returns null when this PC cannot draw it. `onLost` is called if it stops working later. */
   static create(canvas: HTMLCanvasElement, onLost: () => void): PdfPageCurl | null {
@@ -183,27 +183,19 @@ export class PdfPageCurl {
     canvas.addEventListener("webglcontextlost", this.onLost);
   }
 
-  /** The memory that the pictures take on the graphics chip. */
-  get bytes(): number {
-    let total = 0;
-    for (const picture of this.pictures.values()) total += picture.bytes;
-    return total;
-  }
-
   setPicture(pageIndex: number, source: HTMLCanvasElement | ImageBitmap): void {
     const { gl } = this;
-    const { width, height } = source;
     this.forget(pageIndex);
     const texture = this.newTexture();
     // Without RGBA, the browser would convert every pixel first.
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    this.pictures.set(pageIndex, { texture, bytes: width * height * 4 });
+    this.pictures.set(pageIndex, texture);
   }
 
   forget(pageIndex: number): void {
-    const picture = this.pictures.get(pageIndex);
-    if (!picture) return;
-    this.gl.deleteTexture(picture.texture);
+    const texture = this.pictures.get(pageIndex);
+    if (!texture) return;
+    this.gl.deleteTexture(texture);
     this.pictures.delete(pageIndex);
   }
 
@@ -262,9 +254,9 @@ export class PdfPageCurl {
 
   private bind(unit: number, uniform: WebGLUniformLocation | null | undefined, page: number | null) {
     const { gl } = this;
-    const picture = page === null ? undefined : this.pictures.get(page);
+    const texture = page === null ? undefined : this.pictures.get(page);
     gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, picture?.texture ?? this.blank);
+    gl.bindTexture(gl.TEXTURE_2D, texture ?? this.blank);
     gl.uniform1i(uniform ?? null, unit);
   }
 

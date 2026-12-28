@@ -90,7 +90,7 @@ describe("Reading Mode — the question when a PDF Document opens", () => {
     expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
     expect(screen.queryByTestId("default-app-banner")).not.toBeInTheDocument();
 
-    await user.click(within(banner).getByRole("button", { name: "Default View" }));
+    await user.click(within(banner).getByRole("button", { name: "Normal View" }));
     expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
     expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
     expect(screen.getByTestId("default-app-banner")).toBeInTheDocument();
@@ -151,7 +151,7 @@ describe("Reading Mode — the question when a PDF Document opens", () => {
     const banner = await screen.findByTestId("reading-mode-banner");
     expect(screen.queryByTestId("default-app-banner")).not.toBeInTheDocument();
 
-    await user.click(within(banner).getByRole("button", { name: "Default View" }));
+    await user.click(within(banner).getByRole("button", { name: "Normal View" }));
     expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
     expect(screen.getByTestId("default-app-banner")).toBeInTheDocument();
   });
