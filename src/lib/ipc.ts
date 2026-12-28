@@ -288,6 +288,8 @@ export interface RenderedPdfPage {
   width: number;
   height: number;
   dataUrl: string;
+  /** The picture itself, to decode it without holding up the app. */
+  blob?: Blob;
 }
 
 export interface PdfNormalizedRect {

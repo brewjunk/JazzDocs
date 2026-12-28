@@ -93,10 +93,12 @@ export function clampHighlightBrushOpacity(opacity: number): number {
   );
 }
 
+export function isFluorescentColor(color: string): boolean {
+  return FLUORESCENT_PALETTE.some((swatch) => sameHexColor(swatch.hex, color));
+}
+
 function defaultBrushOpacity(color: string): number {
-  return FLUORESCENT_PALETTE.some((swatch) => sameHexColor(swatch.hex, color))
-    ? FLUORESCENT_BRUSH_OPACITY
-    : HIGHLIGHT_BRUSH_OPACITY;
+  return isFluorescentColor(color) ? FLUORESCENT_BRUSH_OPACITY : HIGHLIGHT_BRUSH_OPACITY;
 }
 
 /** The opacity follows the new color, unless the user has set one of their own. */

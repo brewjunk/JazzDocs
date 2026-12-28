@@ -1,0 +1,379 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import App from "./App.svelte";
+import { FLUORESCENT_BRUSH_OPACITY, FLUORESCENT_PALETTE } from "./lib/pdfAnnotations";
+import { createFakeIpc, type FakeIpcOptions } from "./test/fakeIpc";
+
+const BOOK = "C:/Docs/textbook.pdf";
+const SECOND = "C:/Docs/second.pdf";
+
+function pages(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    widthPt: 595,
+    heightPt: 842,
+    text: `Page ${i + 1} content`,
+  }));
+}
+
+async function openBook(count = 600, options: Partial<FakeIpcOptions> = {}) {
+  const fake = createFakeIpc({
+    pdfs: { [BOOK]: { pages: pages(count) }, [SECOND]: { pages: pages(3) } },
+    nextOpenPath: BOOK,
+    ...options,
+  });
+  render(App, { props: { ipc: fake.ipc } });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Open Document" }));
+  await screen.findByTestId("pdf-scroll-container");
+  return { fake, user };
+}
+
+async function read(user: ReturnType<typeof userEvent.setup>) {
+  await user.keyboard("{Control>}{Shift>}r{/Shift}{/Control}");
+  return screen.findByTestId("reading-mode");
+}
+
+function shownPages(): number[] {
+  return within(screen.getByTestId("reading-mode"))
+    .getAllByTestId("pdf-page")
+    .map((page) => Number(page.dataset.pageIndex) + 1);
+}
+
+async function expectPages(expected: number[]) {
+  await waitFor(() => {
+    expect(shownPages()).toEqual(expected);
+    // The turn is over once the pages have stopped moving.
+    for (const page of within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page")) {
+      expect(page.style.transform).toBe("");
+    }
+  });
+}
+
+function swipe(from: number, to: number) {
+  const book = screen.getByTestId("reading-mode");
+  const at = (type: string, x: number) =>
+    fireEvent(
+      book,
+      Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 400, button: 0 }), {
+        pointerId: 1,
+      }),
+    );
+  return (async () => {
+    await at("pointerdown", from);
+    await at("pointermove", from + (to - from) / 2);
+    await at("pointermove", to);
+    return () => at("pointerup", to);
+  })();
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.localStorage.setItem("jazzdocs.seenPdfAnnotateTip", "1");
+  window.localStorage.setItem("jazzdocs.hideEditModeGuide", "1");
+  window.localStorage.setItem("jazzdocs.seenReadingModeTip", "1");
+});
+
+describe("Reading Mode — the question when a PDF Document opens", () => {
+  it("opens in the normal view and asks, one question at a time", async () => {
+    const { user } = await openBook();
+    const banner = await screen.findByTestId("reading-mode-banner");
+    expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("default-app-banner")).not.toBeInTheDocument();
+
+    await user.click(within(banner).getByRole("button", { name: "Default View" }));
+    expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
+    expect(screen.getByTestId("default-app-banner")).toBeInTheDocument();
+  });
+
+  it("starts Reading Mode from the question, in full screen", async () => {
+    const { fake, user } = await openBook();
+    const banner = await screen.findByTestId("reading-mode-banner");
+    await user.click(within(banner).getByRole("button", { name: "Reading Mode" }));
+    await expectPages([1]);
+    expect(fake.fullscreenStates).toEqual([true]);
+    expect(screen.queryByRole("navigation", { name: "Application menu" })).not.toBeInTheDocument();
+  });
+
+  it("can be turned off, and on again in the View menu", async () => {
+    const { fake, user } = await openBook();
+    await user.click(await screen.findByRole("button", { name: "Don't ask again" }));
+    fake.setNextOpenPath(SECOND);
+    await user.keyboard("{Control>}o{/Control}");
+    await screen.findByRole("button", { name: "Close second.pdf" });
+    expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const offer = screen.getByRole("menuitemcheckbox", { name: "Offer Reading Mode" });
+    expect(offer).toHaveAttribute("aria-checked", "false");
+    await user.click(offer);
+    expect(window.localStorage.getItem("jazzdocs.hideReadingModePrompt")).toBeNull();
+  });
+
+  it("does not ask about a PDF Document that comes back with the last Session", async () => {
+    const fake = createFakeIpc({
+      pdfs: { [BOOK]: { pages: pages(4) } },
+      initialReopenLastSession: true,
+      initialSession: { openPaths: [BOOK], activePath: BOOK },
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    await screen.findByTestId("pdf-scroll-container");
+    expect(screen.queryByTestId("reading-mode-banner")).not.toBeInTheDocument();
+  });
+});
+
+describe("Reading Mode — turning pages", () => {
+  it("shows the cover alone, then two pages at a time, with the arrow keys", async () => {
+    const { user } = await openBook(5);
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+    await user.keyboard("{ArrowRight}");
+    await expectPages([4, 5]);
+    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{ArrowLeft}");
+    await expectPages([2, 3]);
+  });
+
+  it("does not lose quick key presses", async () => {
+    const { user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    await expectPages([6, 7]);
+  });
+
+  it("turns when dragged across, and falls back when let go early", async () => {
+    const { user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+
+    const letGoLate = await swipe(900, 200);
+    await letGoLate();
+    await expectPages([4, 5]);
+
+    const letGoEarly = await swipe(900, 850);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await letGoEarly();
+    await expectPages([4, 5]);
+  });
+
+  it("only loads the pages nearby", async () => {
+    const { fake, user } = await openBook();
+    await waitFor(() => expect(fake.renderedPdfPages.length).toBeGreaterThan(0));
+    const before = fake.renderedPdfPages.length;
+    await read(user);
+    await waitFor(() => {
+      const loaded = fake.renderedPdfPages.slice(before).map((r) => r.pageIndex);
+      expect(loaded).toEqual([0, 1, 2]);
+    });
+  });
+});
+
+describe("Reading Mode — going to a page", () => {
+  it.each([
+    ["350", [350, 351], "350–351 of 600"],
+    ["9999", [600], "600 of 600"],
+  ])("goes straight to page %s", async (typed, expected, label) => {
+    const { fake, user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    await user.click(screen.getByTestId("reading-page-label"));
+    const input = screen.getByLabelText("Go to page");
+    await user.clear(input);
+    await user.type(input, `${typed}{Enter}`);
+    await expectPages(expected);
+    expect(screen.getByTestId("reading-page-label")).toHaveTextContent(label);
+    const between = fake.renderedPdfPages.filter((r) => r.pageIndex > 10 && r.pageIndex < 340);
+    expect(between).toEqual([]);
+  });
+});
+
+describe("Reading Mode — leaving", () => {
+  it("returns to the normal view on the same page with Esc", async () => {
+    const { fake, user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{ArrowRight}{ArrowRight}");
+    await expectPages([4, 5]);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
+    expect(fake.fullscreenStates).toEqual([true, false]);
+    await waitFor(() => expect(screen.getByLabelText("Current page")).toHaveValue("4"));
+  });
+
+  it("can fill the window instead of the screen, and remembers it", async () => {
+    const { fake, user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    expect(screen.queryByTestId("reading-drag-strip")).not.toBeInTheDocument();
+    await user.keyboard("{F11}");
+    expect(fake.fullscreenStates).toEqual([true, false]);
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Application menu" })).not.toBeInTheDocument();
+    // Without the titlebar, the user still has to be able to move and minimize the window.
+    expect(screen.getByTestId("reading-drag-strip")).toHaveAttribute("data-tauri-drag-region");
+    expect(screen.getByRole("button", { name: "Minimize" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await read(user);
+    await expectPages([1]);
+    expect(fake.fullscreenStates).toEqual([true, false]);
+    await user.click(screen.getByRole("button", { name: "Read in full screen (F11)" }));
+    expect(fake.fullscreenStates).toEqual([true, false, true]);
+  });
+
+  it("fits the pages again when the window changes size", async () => {
+    const { user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+    const size = () => {
+      const [page] = within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page");
+      return { width: parseFloat(page!.style.width), height: parseFloat(page!.style.height) };
+    };
+    const before = size();
+    const [width, height] = [window.innerWidth, window.innerHeight];
+    try {
+      Object.assign(window, { innerWidth: 700, innerHeight: 500 });
+      await fireEvent(window, new Event("resize"));
+      const after = size();
+      expect(after.width * 2).toBeLessThanOrEqual(700);
+      expect(after.height).toBeLessThan(before.height);
+      expect(after.width / after.height).toBeCloseTo(before.width / before.height, 1);
+      expect(shownPages()).toEqual([2, 3]);
+    } finally {
+      Object.assign(window, { innerWidth: width, innerHeight: height });
+    }
+  });
+
+  it("explains itself once, and Esc closes the card first", async () => {
+    window.localStorage.removeItem("jazzdocs.seenReadingModeTip");
+    const { user } = await openBook();
+    await read(user);
+    expect(screen.getByTestId("reading-mode-tip")).toHaveTextContent("Ctrl+Shift+A");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("reading-mode-tip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await read(user);
+    expect(screen.queryByTestId("reading-mode-tip")).not.toBeInTheDocument();
+    expect(screen.getByText(/to exit full screen/)).toBeInTheDocument();
+  });
+
+  it("ends when the PDF Document has changed on disk", async () => {
+    const { fake, user } = await openBook();
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await read(user);
+    await expectPages([1]);
+    fake.triggerExternalPdfChange(BOOK);
+    await waitFor(() => expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument());
+  });
+
+  it("ends when the user closes the PDF Document", async () => {
+    const { fake, user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}w{/Control}");
+    await waitFor(() => expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument());
+    expect(fake.fullscreenStates.at(-1)).toBe(false);
+  });
+
+  it("shows the other PDF Document when the user closes the one they read", async () => {
+    const { fake, user } = await openBook();
+    fake.setNextOpenPath(SECOND);
+    await user.keyboard("{Control>}o{/Control}");
+    await screen.findByRole("button", { name: "Close second.pdf" });
+    await user.click(screen.getByText("textbook.pdf"));
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}w{/Control}");
+    await waitFor(() => expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument());
+    expect(await screen.findByRole("img", { name: "Page 1 of 3" })).toBeInTheDocument();
+  });
+
+  it("never lets a key reload the app, in any view", async () => {
+    const { user } = await openBook();
+    const isStopped = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(isStopped({ key: "r", ctrlKey: true })).toBe(true);
+    expect(isStopped({ key: "F5" })).toBe(true);
+    await read(user);
+    expect(isStopped({ key: "r", ctrlKey: true })).toBe(true);
+    expect(isStopped({ key: "F5" })).toBe(true);
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+  });
+});
+
+describe("Reading Mode — highlighting", () => {
+  function mockPageSize(): HTMLElement {
+    const page = within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page")[0]!;
+    page.getBoundingClientRect = () => new DOMRect(0, 0, 600, 850);
+    return page;
+  }
+
+  async function paint(page: HTMLElement, y: number) {
+    await fireEvent.mouseDown(page, { button: 0, clientX: 60, clientY: y });
+    await fireEvent.mouseMove(window, { clientX: 300, clientY: y });
+    await fireEvent.mouseUp(window, { clientX: 300, clientY: y });
+  }
+
+  it("paints in fluorescent colors, and saves the strokes to the PDF Document", async () => {
+    const { fake, user } = await openBook(5);
+    await read(user);
+    await expectPages([1]);
+    expect(screen.queryByTestId("reading-tools")).not.toBeInTheDocument();
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    const tools = within(screen.getByTestId("reading-tools"));
+    expect(tools.getAllByRole("button").map((button) => button.title)).toEqual([
+      ...FLUORESCENT_PALETTE.map((color) => color.name),
+      "",
+    ]);
+
+    const page = mockPageSize();
+    await paint(page, 100);
+    await user.click(tools.getByRole("button", { name: "Brush color Fluorescent Pink" }));
+    await paint(page, 200);
+    await paint(page, 300);
+    await user.keyboard("{Control>}z{/Control}");
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    const painted = fake.embeddedPdfDocuments[0]!.data.annotations;
+    expect(painted.map(({ kind, color, opacity }) => ({ kind, color, opacity }))).toEqual([
+      { kind: "ink", color: "#F5FF00", opacity: FLUORESCENT_BRUSH_OPACITY },
+      { kind: "ink", color: "#FF3EB5", opacity: FLUORESCENT_BRUSH_OPACITY },
+    ]);
+
+    // Saving does not take the brush away.
+    await paint(mockPageSize(), 400);
+    expect(document.querySelectorAll('[data-annotation-kind="ink"]')).toHaveLength(3);
+  });
+
+  it("has no text to select, and leaves Edit Mode with Reading Mode", async () => {
+    const { user } = await openBook(5);
+    expect(await screen.findByText("Page 1 content")).toBeInTheDocument();
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await paint(mockPageSize(), 100);
+    expect(screen.queryByTestId("pdf-text-layer")).not.toBeInTheDocument();
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+    await user.keyboard("{ArrowLeft}");
+    await expectPages([1]);
+
+    await user.keyboard("{Escape}");
+    expect(
+      await screen.findByRole("button", { name: "Highlight Brush on page 1" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Page 1 content")).toBeInTheDocument();
+    expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+  });
+});

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import type { JazzDocsIpc, PdfBookmarkItem } from "../lib/ipc";
   import { PdfAnnotationEditing } from "../lib/pdfAnnotationEditing.svelte";
   import {
@@ -22,7 +23,9 @@
   import { PdfTextEditing } from "../lib/pdfTextEditing.svelte";
   import { PdfTools, type PdfAnnotationTool } from "../lib/pdfTools.svelte";
   import type { PdfViewerHost } from "../lib/pdfViewerHost";
-  import { bookmarkDestinationToScrollTop } from "../lib/pdfViewport";
+  import { spreadOfPage } from "../lib/pdfSpreads";
+  import type { ReadingWindow } from "../lib/readingMode.svelte";
+  import { bookmarkDestinationToScrollTop, type PdfPageLayout } from "../lib/pdfViewport";
   import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
   import BookmarksDrawer from "./BookmarksDrawer.svelte";
   import FindReplaceBar from "./FindReplaceBar.svelte";
@@ -35,6 +38,7 @@
   import PdfPageManager from "./PdfPageManager.svelte";
   import PdfPageNavigator from "./PdfPageNavigator.svelte";
   import PdfPasswordPrompt from "./PdfPasswordPrompt.svelte";
+  import PdfReadingView from "./PdfReadingView.svelte";
   import PdfSearchLayer from "./PdfSearchLayer.svelte";
   import PdfTextBlockLayer from "./PdfTextBlockLayer.svelte";
   import PdfTextLayer from "./PdfTextLayer.svelte";
@@ -44,6 +48,11 @@
     session: PdfDocumentSession;
     findBarOpen: boolean;
     bookmarksDrawerOpen: boolean;
+    /** Shows the PDF Document in Reading Mode. */
+    isReading: boolean;
+    onToggleEditMode: () => void;
+    onLeaveReading: () => void;
+    readingWindow: ReadingWindow;
     onUnlock: (password: string) => Promise<void>;
     onCancelUnlock: () => void;
     onCloseFindBar: () => void;
@@ -57,6 +66,10 @@
     session,
     findBarOpen,
     bookmarksDrawerOpen,
+    isReading,
+    onToggleEditMode,
+    onLeaveReading,
+    readingWindow,
     onUnlock,
     onCancelUnlock,
     onCloseFindBar,
@@ -75,6 +88,12 @@
   let stripHeight = $state(0);
   let findBarRef = $state<FindReplaceBar | null>(null);
   let bookmarksDrawerRef = $state<BookmarksDrawer | null>(null);
+
+  /** Where the normal view was when Reading Mode began. */
+  interface ReadingStart {
+    pageIndex: number;
+    scrollTop: number;
+  }
 
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
@@ -221,6 +240,21 @@
     );
   }
 
+  /** Back to the normal view, on the page that the user read last. */
+  function handleReadingEnd(readDocId: string | null, start: ReadingStart, pageIndex: number) {
+    void tick().then(() => {
+      if (isReading) return;
+      if (docId !== readDocId) {
+        view.takeBack({ scrollTop: 0 });
+        return;
+      }
+      // Reading Mode only has the Highlight Brush, which the user did not choose here.
+      if (session.annotationStripOpen) leaveEditMode();
+      const isSamePlace = spreadOfPage(start.pageIndex) === spreadOfPage(pageIndex);
+      view.takeBack(isSamePlace ? { scrollTop: start.scrollTop } : { pageIndex });
+    });
+  }
+
   function clearPageSelection() {
     if (annotations.hasSelected) annotations.clearSelection();
     images.deselect();
@@ -339,6 +373,49 @@
 
 <svelte:window onkeydown={handleViewerKeydown} />
 
+{#snippet pageLayers(layout: PdfPageLayout)}
+  {#if !isReading}
+    <PdfTextLayer
+      spans={view.textOf(layout.pageIndex)}
+      pageWidth={layout.width}
+      pageHeight={layout.height}
+    />
+  {/if}
+
+  <PdfInkLayer
+    {annotations}
+    {ink}
+    {layout}
+    scale={view.scale(layout)}
+    clickThrough={isReading || tools.worksOnPage}
+  />
+  <PdfAnnotationLayer
+    {annotations}
+    pageIndex={layout.pageIndex}
+    scale={view.scale(layout)}
+    clickThrough={isReading || tools.worksOnPage}
+  />
+  <PdfAnnotationPopover {annotations} pageIndex={layout.pageIndex} />
+  <PdfSearchLayer {search} pageIndex={layout.pageIndex} />
+
+  <PdfTextBlockLayer {textEditing} pageIndex={layout.pageIndex} />
+
+  <PdfImageLayer
+    {images}
+    pageIndex={layout.pageIndex}
+    pageWidth={layout.width}
+    pageHeight={layout.height}
+    clickThrough={isReading || tools.worksOnPage}
+  />
+
+  <PdfFormLayer
+    {forms}
+    pageIndex={layout.pageIndex}
+    {docId}
+    clickThrough={isReading || tools.worksOnPage}
+  />
+{/snippet}
+
 <div
   data-testid="pdf-viewer-viewport"
   data-zoom={view.zoom}
@@ -363,6 +440,26 @@
       onExtractPages={(indices) => session.extractPages(indices)}
       onClose={() => (session.pageManagerOpen = false)}
     />
+  {:else if isReading && docId}
+    {#key docId}
+      {const readDocId = untrack(() => docId)}
+      {const start = view.place()}
+      <PdfReadingView
+        {host}
+        {view}
+        {annotations}
+        {ink}
+        {images}
+        {forms}
+        {pageLayers}
+        startPage={start.pageIndex}
+        onPageMouseDown={handlePageMouseDown}
+        {onToggleEditMode}
+        onLeave={onLeaveReading}
+        {readingWindow}
+        onEnd={(pageIndex) => handleReadingEnd(readDocId, start, pageIndex)}
+      />
+    {/key}
   {:else}
     {#if findBarOpen}
       <FindReplaceBar
@@ -504,44 +601,7 @@
               </div>
             {/if}
 
-            <PdfTextLayer
-              spans={item.textSpans}
-              pageWidth={item.layout.width}
-              pageHeight={item.layout.height}
-            />
-
-            <PdfInkLayer
-              {annotations}
-              {ink}
-              layout={item.layout}
-              scale={view.scale(item.layout)}
-              clickThrough={tools.worksOnPage}
-            />
-            <PdfAnnotationLayer
-              {annotations}
-              pageIndex={item.layout.pageIndex}
-              scale={view.scale(item.layout)}
-              clickThrough={tools.worksOnPage}
-            />
-            <PdfAnnotationPopover {annotations} pageIndex={item.layout.pageIndex} />
-            <PdfSearchLayer {search} pageIndex={item.layout.pageIndex} />
-
-            <PdfTextBlockLayer {textEditing} pageIndex={item.layout.pageIndex} />
-
-            <PdfImageLayer
-              {images}
-              pageIndex={item.layout.pageIndex}
-              pageWidth={item.layout.width}
-              pageHeight={item.layout.height}
-              clickThrough={tools.worksOnPage}
-            />
-
-            <PdfFormLayer
-              {forms}
-              pageIndex={item.layout.pageIndex}
-              {docId}
-              clickThrough={tools.worksOnPage}
-            />
+            {@render pageLayers(item.layout)}
           </div>
         {/each}
       </div>

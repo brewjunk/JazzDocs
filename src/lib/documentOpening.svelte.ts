@@ -13,6 +13,8 @@ export interface OpeningDocument {
 interface OpeningModules {
   documents: OpenDocuments;
   recent: RecentDocuments;
+  /** The user has opened a PDF Document that was not open yet. */
+  onPdfOpened?: (tabId: string) => void;
 }
 
 function fileNameFromPath(path: string): string {
@@ -72,6 +74,7 @@ export class DocumentOpening {
       documents.activate(loaded.id);
       documents.persistSession();
       if (loaded.opened) {
+        if (isPdfPath(path)) this.modules.onPdfOpened?.(loaded.id);
         await recent.refresh();
       }
       if (requestSeq === this.requestSeq && this.opening) {

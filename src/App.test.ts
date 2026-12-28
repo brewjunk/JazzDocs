@@ -1393,6 +1393,9 @@ describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
     // Open PDF: first-time tip appears once, floating zoom slider is visible
     await user.click(screen.getByRole("button", { name: "Open Document" }));
     await screen.findByRole("img", { name: /Page 1 of 1/i });
+    // The tip waits for the question about Reading Mode
+    expect(screen.queryByTestId("pdf-first-time-tip")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Default View" }));
     expect(screen.getByTestId("pdf-first-time-tip")).toHaveTextContent(/Ctrl\+Shift\+A/i);
     await user.click(screen.getByRole("button", { name: "Got it" }));
     expect(screen.queryByTestId("pdf-first-time-tip")).not.toBeInTheDocument();
@@ -1758,5 +1761,44 @@ describe("Unsaved Changes Close Prompt", () => {
     expect(fake.savedFiles["C:/Docs/instant-close.md"]).toBe(
       "# Auto-flushed on immediate close",
     );
+  });
+
+  it("closes JazzDocs from the File menu once the user says yes", async () => {
+    const fake = createFakeIpc({});
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    const ask = async () => {
+      await user.click(screen.getByRole("button", { name: "File" }));
+      await user.click(screen.getByRole("menuitem", { name: "Close JazzDocs" }));
+      return screen.findByRole("dialog", { name: "Are you sure you want to close JazzDocs?" });
+    };
+
+    await user.click(within(await ask()).getByRole("button", { name: "No" }));
+    await waitFor(() => expect(screen.queryByTestId("close-app-modal")).not.toBeInTheDocument());
+    await ask();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("close-app-modal")).not.toBeInTheDocument());
+    expect(fake.windowActions).not.toContain("close");
+
+    await user.click(within(await ask()).getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(fake.windowActions).toContain("close"));
+  });
+
+  it("still asks about unsaved changes after the user says yes to closing JazzDocs", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/unsaved.md": "# Before" },
+      nextOpenPath: "C:/Docs/unsaved.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await editViaSplitPane(user, "# Not saved yet");
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(screen.getByRole("menuitem", { name: "Close JazzDocs" }));
+    await user.click(await screen.findByRole("button", { name: "Yes" }));
+    expect(await screen.findByTestId("unsaved-changes-modal")).toBeInTheDocument();
+    expect(fake.windowActions).not.toContain("close");
   });
 });

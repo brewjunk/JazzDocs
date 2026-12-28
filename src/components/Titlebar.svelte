@@ -59,6 +59,7 @@
     onSetDefaultApp: () => void;
     onOpenAbout: () => void;
     onCloseDocument: () => void;
+    onCloseApp: () => void;
     onToggleAutoSave: () => void;
     onToggleReopenLastSession: () => void;
     onUndo: () => void;
@@ -75,6 +76,10 @@
     onResetZoom: () => void;
     onToggleZoomSlider: () => void;
     onToggleFullscreen: () => void;
+    canUseReadingMode: boolean;
+    asksForReadingMode: boolean;
+    onStartReadingMode: () => void;
+    onToggleAsksForReadingMode: () => void;
     onSelectTab: (id: string) => void;
     onCloseTab: (id: string) => void;
     onToggleTheme: () => void;
@@ -128,6 +133,7 @@
     onSetDefaultApp,
     onOpenAbout,
     onCloseDocument,
+    onCloseApp,
     onToggleAutoSave,
     onToggleReopenLastSession,
     onUndo,
@@ -144,6 +150,10 @@
     onResetZoom,
     onToggleZoomSlider,
     onToggleFullscreen,
+    canUseReadingMode,
+    asksForReadingMode,
+    onStartReadingMode,
+    onToggleAsksForReadingMode,
     onSelectTab,
     onCloseTab,
     onToggleTheme,
@@ -401,6 +411,15 @@
               <span class="text-zinc-400">Ctrl+W</span>
             </button>
           {/if}
+          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={onCloseApp}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Close JazzDocs</span>
+          </button>
         </div>
       {/if}
     </div>
@@ -636,6 +655,29 @@
           >
             <span>{isFullscreen ? "Exit Full Screen" : "Full Screen"}</span>
             <span class="text-zinc-400">F11</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canUseReadingMode}
+            onclick={onStartReadingMode}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Reading Mode</span>
+            <span class="text-zinc-400">Ctrl+Shift+R</span>
+          </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={asksForReadingMode}
+            title="Ask about Reading Mode each time you open a PDF Document"
+            onclick={onToggleAsksForReadingMode}
+            class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <span>Offer Reading Mode</span>
+            <span class="w-3 text-right text-zinc-500 dark:text-zinc-400">
+              {asksForReadingMode ? "✓" : ""}
+            </span>
           </button>
           <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
           <button

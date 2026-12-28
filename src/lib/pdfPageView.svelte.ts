@@ -1,4 +1,4 @@
-import { flushSync, onDestroy } from "svelte";
+import { flushSync, onDestroy, untrack } from "svelte";
 import type { PdfNormalizedRect, PdfTextSpan } from "./ipc";
 import { extractSelectionFromPdfPages, type PdfTextSelectionResult } from "./pdfAnnotations";
 import type { PdfViewerHost } from "./pdfViewerHost";
@@ -53,6 +53,8 @@ export class PdfPageView {
   private readonly pageTextCache = new Map<number, PdfTextSpan[]>();
   private readonly inFlightText = new Set<string>();
   private initialViewportDispatched = false;
+  /** Reading Mode shows the pages instead of this view. */
+  private isLent = $state(false);
   private renderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly layout = $derived.by(() => computePageLayout(this.host.session.pages, this.zoom));
@@ -80,7 +82,6 @@ export class PdfPageView {
   );
   readonly visiblePages = $derived.by(() => {
     void this.renderRevision;
-    void this.textRevision;
     const dpr = devicePixelRatio();
     return this.visibleLayouts.map((layout) => ({
       layout,
@@ -88,7 +89,6 @@ export class PdfPageView {
         layout.pageIndex,
         computeHiDpiPixelWidth(layout.width, dpr),
       ),
-      textSpans: this.pageTextCache.get(layout.pageIndex) ?? [],
     }));
   });
 
@@ -141,6 +141,34 @@ export class PdfPageView {
     this.pageTextCache.clear();
     this.inFlightText.clear();
     this.initialViewportDispatched = false;
+  }
+
+  /** Lets Reading Mode show the pages. This view then keeps no pictures. */
+  lend(): void {
+    this.pageCache.clear();
+    this.isLent = true;
+  }
+
+  /** Shows the pages here again, from where the user was or from another page. */
+  takeBack(position: { scrollTop: number } | { pageIndex: number }): void {
+    this.isLent = false;
+    this.initialViewportDispatched = false;
+    if ("scrollTop" in position) this.scrollTo(position.scrollTop);
+    else this.goToPage(position.pageIndex + 1);
+  }
+
+  /** Where the user is now, to come back to after Reading Mode. */
+  place(): { pageIndex: number; scrollTop: number } {
+    return untrack(() => ({
+      pageIndex: Math.max(0, this.currentPageNumber - 1),
+      scrollTop: this.scrollTop,
+    }));
+  }
+
+  /** The text of a page, once it is loaded. */
+  textOf(pageIndex: number): PdfTextSpan[] {
+    void this.textRevision;
+    return this.pageTextCache.get(pageIndex) ?? [];
   }
 
   /** Room above the first page. Scroll positions count from below it, so targets stay in view. */
@@ -298,7 +326,7 @@ export class PdfPageView {
     void this.zoom;
     void pagesVersion;
 
-    if (locked || pageManagerOpen || !docId || layouts.length === 0) return;
+    if (this.isLent || locked || pageManagerOpen || !docId || layouts.length === 0) return;
 
     const prioritizedLayouts = orderLayoutsFromViewportCenter(
       layouts,

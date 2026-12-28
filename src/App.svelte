@@ -11,11 +11,13 @@
     type FindBarMode,
   } from "./components/MarkdownEditor.svelte";
   import PdfViewer from "./components/PdfViewer.svelte";
+  import ReadingModeBanner from "./components/ReadingModeBanner.svelte";
   import StartView from "./components/StartView.svelte";
   import TemplatePickerModal, {
     type TemplateCollisionState,
   } from "./components/TemplatePickerModal.svelte";
   import Titlebar, { type MenuId, type TitlebarTab } from "./components/Titlebar.svelte";
+  import CloseAppModal from "./components/CloseAppModal.svelte";
   import UnsavedChangesModal from "./components/UnsavedChangesModal.svelte";
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
@@ -46,6 +48,7 @@
     ShareBlockedReason,
     ShareChannel,
   } from "./lib/ipc";
+  import { ReadingMode } from "./lib/readingMode.svelte";
   import { RecentDocuments } from "./lib/recentDocuments.svelte";
 
   interface DocumentViewportHandle {
@@ -81,6 +84,7 @@
   let activeZoom = $state(100);
   let zoomSliderOpen = $state(true);
   let isFullscreen = $state(false);
+  let closeAppModalOpen = $state(false);
   let fullscreenTopHover = $state(false);
   let pdfFirstTimeTipOpen = $state(false);
   let pdfFirstTimeTipTimer: ReturnType<typeof setTimeout> | null = null;
@@ -144,7 +148,19 @@
     saving,
   });
   const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
-  const opening = new DocumentOpening(host, { documents, recent });
+  const reading = new ReadingMode(host, {
+    documents,
+    fullscreen: { isOn: () => isFullscreen, set: setFullscreenState },
+    needsAttention: () =>
+      closing.isAsking ||
+      errorMessage !== null ||
+      (documents.activePdf?.session.changedOnDisk ?? false),
+  });
+  const opening = new DocumentOpening(host, {
+    documents,
+    recent,
+    onPdfOpened: (tabId) => reading.offer(tabId),
+  });
   const startup: AppStartup = new AppStartup(host, {
     documents,
     preferences,
@@ -703,8 +719,17 @@
     } else {
       activePdfSession.annotationStripOpen = true;
       dismissPdfFirstTimeTip();
-      editModeGuide.showWithEditMode();
+      // The guide shows tools that Reading Mode does not have.
+      if (!reading.isOn) editModeGuide.showWithEditMode();
     }
+  }
+
+  function handleToggleReadingMode() {
+    if (!reading.isOn && reading.canStart) {
+      void pdfViewerRef?.commitPendingEdits();
+      pdfViewerRef?.leaveEditMode();
+    }
+    reading.toggle();
   }
 
   function handleTogglePageManager() {
@@ -781,6 +806,8 @@
       }
       return;
     }
+    // One question at a time.
+    if (reading.isAsking || reading.isOn) return;
     try {
       if (window.localStorage.getItem(PDF_TIP_STORAGE_KEY) === "1") return;
       window.localStorage.setItem(PDF_TIP_STORAGE_KEY, "1");
@@ -845,6 +872,11 @@
       helpModalOpen = !helpModalOpen;
       return;
     }
+    // Reloading would throw away everything that is open.
+    if (event.key === "F5") {
+      event.preventDefault();
+      return;
+    }
     if (event.key === "F11") {
       event.preventDefault();
       if (isFullscreen || canEditPdf) {
@@ -853,6 +885,10 @@
       return;
     }
     if (event.key === "Escape") {
+      if (closeAppModalOpen) {
+        closeAppModalOpen = false;
+        return;
+      }
       if (closing.isAsking) {
         closing.cancel();
         return;
@@ -901,7 +937,10 @@
     }
     if (!event.ctrlKey && !event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (key === "s" && canSaveActive) {
+    if (key === "r") {
+      event.preventDefault();
+      if (event.shiftKey) handleToggleReadingMode();
+    } else if (key === "s" && canSaveActive) {
       event.preventDefault();
       if (event.shiftKey && activeMarkdownTab) {
         void handleSaveAs();
@@ -1040,7 +1079,7 @@
   }}
   role="presentation"
 >
-  {#if isFullscreen}
+  {#if isFullscreen && !reading.isOn}
     <div
       data-testid="fullscreen-top-hover-zone"
       role="presentation"
@@ -1049,7 +1088,7 @@
     ></div>
   {/if}
 
-  {#if !isFullscreen || fullscreenTopHover || openMenu !== null}
+  {#if !reading.isOn && (!isFullscreen || fullscreenTopHover || openMenu !== null)}
     <div
       role="presentation"
       onmouseleave={() => {
@@ -1113,6 +1152,10 @@
           aboutModalOpen = true;
         }}
         onCloseDocument={handleCloseDocument}
+        onCloseApp={() => {
+          openMenu = null;
+          closeAppModalOpen = true;
+        }}
         onToggleAutoSave={() => void preferences.toggleAutoSave()}
         onToggleReopenLastSession={() => void preferences.toggleReopenLastSession()}
         onUndo={handleUndo}
@@ -1129,6 +1172,10 @@
         onResetZoom={handleResetZoom}
         onToggleZoomSlider={handleToggleZoomSlider}
         onToggleFullscreen={handleToggleFullscreen}
+        canUseReadingMode={reading.canStart}
+        asksForReadingMode={reading.asks}
+        onStartReadingMode={handleToggleReadingMode}
+        onToggleAsksForReadingMode={reading.toggleAsks}
         onSelectTab={handleSelectTab}
         onCloseTab={handleCloseTab}
         onToggleTheme={() => void preferences.toggleTheme()}
@@ -1379,7 +1426,13 @@
     </div>
   {/if}
 
-  {#if defaultAppPrompt.isShown && !isFullscreen}
+  {#if reading.isAsking}
+    <ReadingModeBanner
+      onRead={handleToggleReadingMode}
+      onDismiss={reading.decline}
+      onDontAskAgain={reading.dontAskAgain}
+    />
+  {:else if defaultAppPrompt.isShown && !isFullscreen}
     <DefaultAppBanner
       onSetDefault={() => void defaultAppPrompt.openSettings()}
       onDismiss={defaultAppPrompt.dismiss}
@@ -1415,6 +1468,16 @@
         session={activePdfTab.session}
         findBarOpen={findBarMode !== "closed"}
         {bookmarksDrawerOpen}
+        isReading={reading.isOn}
+        onToggleEditMode={handleToggleAnnotationStrip}
+        onLeaveReading={reading.leave}
+        readingWindow={{
+          isFullscreen,
+          toggleFullscreen: reading.toggleFullscreen,
+          minimize: () => void ipc.minimizeWindow(),
+          toggleMaximize: () => void ipc.toggleMaximizeWindow(),
+          close: () => void closing.request({ kind: "window" }),
+        }}
         onUnlock={(password) => opening.unlock(activePdfTab, password)}
         onCancelUnlock={() => handleCloseTab(activePdfTab.id)}
         onCloseFindBar={() => (findBarMode = "closed")}
@@ -1495,7 +1558,7 @@
     class="pointer-events-none fixed bottom-4 left-4 z-10 h-44 w-44 select-none object-contain grayscale opacity-[0.045] dark:opacity-[0.06]"
   />
 
-  {#if zoomSliderOpen && canViewActive}
+  {#if zoomSliderOpen && canViewActive && !reading.isOn}
     <FloatingZoomSlider
       zoom={activeZoom}
       min={zoomMin}
@@ -1652,6 +1715,16 @@
       onSaveCopy={() => void closing.saveCopy()}
       onIgnoreChanges={closing.ignoreChanges}
       onCancel={closing.cancel}
+    />
+  {/if}
+
+  {#if closeAppModalOpen}
+    <CloseAppModal
+      onYes={() => {
+        closeAppModalOpen = false;
+        void closing.request({ kind: "window" });
+      }}
+      onNo={() => (closeAppModalOpen = false)}
     />
   {/if}
 
