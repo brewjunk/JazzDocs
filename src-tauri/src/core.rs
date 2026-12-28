@@ -1,4 +1,4 @@
-use crate::desktop::{DesktopAdapter, PrintOutcome, WindowsDesktopAdapter};
+use crate::desktop::{DesktopAdapter, PrintOutcome, SystemDesktopAdapter};
 use crate::fs_util::{self, read_file_stamp, FileStamp};
 use crate::ipc_validation::{
     self, DOCUMENT_EXTENSIONS, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS,
@@ -210,7 +210,7 @@ pub struct AppCore {
 
 impl AppCore {
     pub fn new(app_data_dir: PathBuf) -> Result<Self, CoreError> {
-        Self::with_desktop_adapter(app_data_dir, Arc::new(WindowsDesktopAdapter))
+        Self::with_desktop_adapter(app_data_dir, Arc::new(SystemDesktopAdapter))
     }
 
     pub fn with_desktop_adapter(

@@ -1,34 +1,9 @@
+//! Printing, sharing, default apps and Explorer on Windows.
+
+use super::{DesktopAdapter, PrintOutcome};
 use crate::core::CoreError;
 use crate::pdf::PrintJob;
 use std::path::Path;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrintOutcome {
-    Printed,
-    /// The user closed the print dialog.
-    Cancelled,
-}
-
-pub trait DesktopAdapter: Send + Sync {
-    fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError>;
-    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError>;
-    fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
-    fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
-    fn open_default_apps_settings(&self) -> Result<(), CoreError>;
-    /// Whether Windows opens files with this extension, such as `.pdf`, with JazzDocs. It counts as no
-    /// when Windows cannot name the app.
-    fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError>;
-    fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError>;
-    fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
-        self.reveal_in_explorer(path)
-    }
-    fn move_to_recycle_bin(&self, path: &Path) -> Result<(), CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Moving '{}' to the Recycle Bin is only supported on Windows",
-            path.display()
-        )))
-    }
-}
 
 /// The identity of the packaged app, which comes from `msix/AppxManifest.template.xml`.
 const PACKAGED_APP_ID: &str = "brewjunk.JazzDocs_nhpd9qa7wysaa!JazzDocs";
@@ -55,7 +30,6 @@ pub fn is_jazzdocs(app_id: Option<&str>, executable: Option<&str>) -> bool {
 
 pub struct WindowsDesktopAdapter;
 
-#[cfg(windows)]
 mod win {
     use super::PrintOutcome;
     use crate::core::CoreError;
@@ -887,108 +861,38 @@ mod win {
 }
 
 impl DesktopAdapter for WindowsDesktopAdapter {
-    #[cfg(windows)]
     fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError> {
         win::print_document(job)
     }
 
-    #[cfg(not(windows))]
-    fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Printing '{}' is only supported on Windows",
-            job.title()
-        )))
-    }
-
-    #[cfg(windows)]
     fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError> {
         win::share_via_default_mail(path, subject)
     }
 
-    #[cfg(not(windows))]
-    fn share_via_default_mail(&self, path: &Path, _subject: &str) -> Result<Option<String>, CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Sharing '{}' via default mail is only supported on Windows",
-            path.display()
-        )))
-    }
-
-    #[cfg(windows)]
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError> {
         win::copy_file_to_clipboard(path)
     }
 
-    #[cfg(not(windows))]
-    fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Copying '{}' to clipboard is only supported on Windows",
-            path.display()
-        )))
-    }
-
-    #[cfg(windows)]
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError> {
         win::open_url_in_browser(url)
     }
 
-    #[cfg(not(windows))]
-    fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Opening '{url}' in browser is only supported on Windows"
-        )))
-    }
-
-    #[cfg(windows)]
     fn open_default_apps_settings(&self) -> Result<(), CoreError> {
         win::open_default_apps_settings()
     }
 
-    #[cfg(not(windows))]
-    fn open_default_apps_settings(&self) -> Result<(), CoreError> {
-        Err(CoreError::Desktop(
-            "Setting the default app is only supported on Windows".to_string(),
-        ))
-    }
-
-    #[cfg(windows)]
     fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError> {
         Ok(win::opens_with_jazzdocs(extension))
     }
 
-    #[cfg(not(windows))]
-    fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Finding the default app for '{extension}' is only supported on Windows"
-        )))
-    }
-
-    #[cfg(windows)]
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         win::reveal_in_explorer(path)
     }
 
-    #[cfg(not(windows))]
-    fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Revealing '{}' in Explorer is only supported on Windows",
-            path.display()
-        )))
-    }
-
-    #[cfg(windows)]
     fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         win::open_folder_in_explorer(path)
     }
 
-    #[cfg(not(windows))]
-    fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
-        Err(CoreError::Desktop(format!(
-            "Opening folder '{}' in Explorer is only supported on Windows",
-            path.display()
-        )))
-    }
-
-    #[cfg(windows)]
     fn move_to_recycle_bin(&self, path: &Path) -> Result<(), CoreError> {
         win::move_to_recycle_bin(path)
     }
