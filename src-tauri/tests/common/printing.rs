@@ -63,6 +63,10 @@ impl DesktopAdapter for RecordingPrinter {
         Ok(())
     }
 
+    fn opens_with_jazzdocs(&self, _: &str) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
     fn reveal_in_explorer(&self, _: &Path) -> Result<(), CoreError> {
         Ok(())
     }

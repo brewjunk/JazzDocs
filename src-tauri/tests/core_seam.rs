@@ -440,6 +440,8 @@ struct RecordingDesktopAdapter {
     default_mail_shares: Mutex<Vec<(PathBuf, String)>>,
     clipboard_files: Mutex<Vec<PathBuf>>,
     opened_urls: Mutex<Vec<String>>,
+    /// The extensions that Windows opens with JazzDocs.
+    jazzdocs_extensions: Vec<&'static str>,
 }
 
 impl RecordingDesktopAdapter {
@@ -493,9 +495,32 @@ impl DesktopAdapter for RecordingDesktopAdapter {
         Ok(())
     }
 
+    fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError> {
+        Ok(self.jazzdocs_extensions.contains(&extension))
+    }
+
     fn reveal_in_explorer(&self, _path: &Path) -> Result<(), CoreError> {
         Ok(())
     }
+}
+
+#[test]
+fn is_the_default_app_only_for_both_pdf_and_markdown_documents() {
+    let is_default_for = |extensions: &[&'static str]| {
+        let data_dir = TempDir::new().expect("temp data dir");
+        let adapter = RecordingDesktopAdapter {
+            jazzdocs_extensions: extensions.to_vec(),
+            ..Default::default()
+        };
+        AppCore::with_desktop_adapter(data_dir.path().to_path_buf(), Arc::new(adapter))
+            .expect("init core")
+            .is_default_app()
+            .expect("ask Windows")
+    };
+    assert!(is_default_for(&[".pdf", ".md"]));
+    assert!(!is_default_for(&[".pdf"]));
+    assert!(!is_default_for(&[".md"]));
+    assert!(!is_default_for(&[]));
 }
 
 #[test]

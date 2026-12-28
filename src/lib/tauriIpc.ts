@@ -286,6 +286,9 @@ export function createTauriIpc(): JazzDocsIpc {
     openDefaultAppsSettings() {
       return invoke<void>("open_default_apps_settings");
     },
+    isDefaultApp() {
+      return invoke<boolean>("is_default_app");
+    },
     async pickOpenDocumentPath() {
       const selected = await open({
         multiple: false,

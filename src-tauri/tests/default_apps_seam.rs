@@ -1,4 +1,6 @@
-use jazzdocs_lib::desktop::default_apps_settings_uri;
+use jazzdocs_lib::desktop::{
+    default_apps_settings_uri, is_jazzdocs, DesktopAdapter, WindowsDesktopAdapter,
+};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -28,23 +30,51 @@ fn publisher_id(publisher: &str) -> String {
         .collect()
 }
 
-#[test]
-fn packaged_app_opens_its_own_entry_in_default_apps() {
+/// The identity that Windows gives the packaged app.
+fn packaged_app_id() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("msix/AppxManifest.template.xml");
     let manifest = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
-    let app_user_model_id = format!(
+    format!(
         "{}_{}!{}",
         attribute(&manifest, "Identity", "Name"),
         publisher_id(attribute(&manifest, "Identity", "Publisher")),
         attribute(&manifest, "Application", "Id"),
-    );
+    )
+}
+
+#[test]
+fn packaged_app_opens_its_own_entry_in_default_apps() {
     assert_eq!(
         default_apps_settings_uri(true),
-        format!("ms-settings:defaultapps?registeredAUMID={app_user_model_id}")
+        format!("ms-settings:defaultapps?registeredAUMID={}", packaged_app_id())
     );
 }
 
 #[test]
 fn unpackaged_app_opens_default_apps_without_an_entry() {
     assert_eq!(default_apps_settings_uri(false), "ms-settings:defaultapps");
+}
+
+#[test]
+fn recognizes_the_store_package_by_its_identity() {
+    // Windows names no executable for packaged apps.
+    assert!(is_jazzdocs(Some(&packaged_app_id()), None));
+    assert!(!is_jazzdocs(Some("Microsoft.Windows.Photos_8wekyb3d8bbwe!App"), None));
+}
+
+#[test]
+fn recognizes_the_installed_app_by_its_executable() {
+    let installed = r"C:\Users\Ada\AppData\Local\JazzDocs\jazzdocs.exe";
+    assert!(is_jazzdocs(None, Some(installed)));
+    assert!(is_jazzdocs(None, Some(r"C:\Program Files\JazzDocs\JazzDocs.exe")));
+    assert!(!is_jazzdocs(Some("Chrome"), Some(r"C:\Program Files\Google\Chrome\chrome.exe")));
+    assert!(!is_jazzdocs(None, Some(r"C:\JazzDocs\jazzdocs.exe\other.exe")));
+    assert!(!is_jazzdocs(None, None));
+}
+
+#[cfg(windows)]
+#[test]
+fn an_extension_without_an_app_does_not_open_with_jazzdocs() {
+    let answer = WindowsDesktopAdapter.opens_with_jazzdocs(".jazzdocs-no-such-extension");
+    assert!(!answer.expect("Windows answers"));
 }

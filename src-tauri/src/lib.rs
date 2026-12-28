@@ -614,6 +614,14 @@ async fn open_default_apps_settings(core: State<'_, Arc<AppCore>>) -> Result<(),
 }
 
 #[tauri::command]
+async fn is_default_app(core: State<'_, Arc<AppCore>>) -> Result<bool, String> {
+    run_blocking_core(core, "Find the default app", move |core| {
+        core.is_default_app().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("window-{id}");
@@ -744,6 +752,7 @@ pub fn run() {
             reveal_in_explorer,
             open_external_url,
             open_default_apps_settings,
+            is_default_app,
             take_launch_paths,
             set_context_menu_item,
             open_new_window,

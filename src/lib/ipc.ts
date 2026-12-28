@@ -435,6 +435,8 @@ export interface JazzDocsIpc {
   openExternalUrl(url: string): Promise<void>;
   /** Opens Default apps in Windows Settings, at JazzDocs if it was installed as a package. */
   openDefaultAppsSettings(): Promise<void>;
+  /** Whether Windows opens both .pdf and .md Documents with JazzDocs. */
+  isDefaultApp(): Promise<boolean>;
   pickOpenDocumentPath(): Promise<string | null>;
   pickOpenPdfPath(): Promise<string | null>;
   pickOpenImagePath(): Promise<string | null>;

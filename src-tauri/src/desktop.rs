@@ -15,20 +15,35 @@ pub trait DesktopAdapter: Send + Sync {
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
     fn open_default_apps_settings(&self) -> Result<(), CoreError>;
+    /// Whether Windows opens files with this extension, such as `.pdf`, with JazzDocs.
+    fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError>;
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError>;
     fn open_folder_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
         self.reveal_in_explorer(path)
     }
 }
 
+/// The identity of the packaged app, which comes from `msix/AppxManifest.template.xml`.
+const PACKAGED_APP_ID: &str = "brewjunk.JazzDocs_nhpd9qa7wysaa!JazzDocs";
+const EXECUTABLE_NAME: &str = "jazzdocs.exe";
+
 /// The Default apps page of Windows Settings. Only the packaged app has an identity by which
-/// Windows can show its own entry there. The identity comes from `msix/AppxManifest.template.xml`.
-pub fn default_apps_settings_uri(is_packaged: bool) -> &'static str {
+/// Windows can show its own entry there.
+pub fn default_apps_settings_uri(is_packaged: bool) -> String {
     if is_packaged {
-        "ms-settings:defaultapps?registeredAUMID=brewjunk.JazzDocs_nhpd9qa7wysaa!JazzDocs"
+        format!("ms-settings:defaultapps?registeredAUMID={PACKAGED_APP_ID}")
     } else {
-        "ms-settings:defaultapps"
+        "ms-settings:defaultapps".to_string()
     }
+}
+
+/// Whether an app that Windows describes is JazzDocs, however it was installed. Windows knows the
+/// packaged app by its identity and the one from an installer by its executable.
+pub fn is_jazzdocs(app_id: Option<&str>, executable: Option<&str>) -> bool {
+    app_id == Some(PACKAGED_APP_ID)
+        || executable
+            .and_then(|path| path.rsplit('\\').next())
+            .is_some_and(|name| name.eq_ignore_ascii_case(EXECUTABLE_NAME))
 }
 
 pub struct WindowsDesktopAdapter;
@@ -48,6 +63,12 @@ mod win {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const SW_SHOWNORMAL: i32 = 1;
+
+    const S_OK: i32 = 0;
+    const ASSOCF_NOTRUNCATE: u32 = 0x20;
+    const ASSOCSTR_EXECUTABLE: i32 = 2;
+    const ASSOCSTR_APPID: i32 = 21;
+    const MAX_ASSOC_LENGTH: usize = 1024;
 
     const PD_PAGENUMS: u32 = 0x0000_0002;
     const PD_NOSELECTION: u32 = 0x0000_0004;
@@ -90,6 +111,18 @@ mod win {
             lp_directory: *const u16,
             n_show_cmd: i32,
         ) -> isize;
+    }
+
+    #[link(name = "shlwapi")]
+    extern "system" {
+        fn AssocQueryStringW(
+            flags: u32,
+            str: i32,
+            psz_assoc: *const u16,
+            psz_extra: *const u16,
+            psz_out: *mut u16,
+            pcch_out: *mut u32,
+        ) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -746,9 +779,41 @@ mod win {
 
     pub fn open_default_apps_settings() -> Result<(), CoreError> {
         shell_open(
-            super::default_apps_settings_uri(is_packaged()),
+            &super::default_apps_settings_uri(is_packaged()),
             "Failed to open Default apps in Windows Settings",
         )
+    }
+
+    pub fn opens_with_jazzdocs(extension: &str) -> bool {
+        let _com_guard = ComStaGuard::init();
+        super::is_jazzdocs(
+            query_association(extension, ASSOCSTR_APPID).as_deref(),
+            query_association(extension, ASSOCSTR_EXECUTABLE).as_deref(),
+        )
+    }
+
+    /// What Windows knows about the default app of an extension, if it has that detail.
+    fn query_association(extension: &str, detail: i32) -> Option<String> {
+        let extension = to_wide_null(OsStr::new(extension));
+        let mut buffer = [0u16; MAX_ASSOC_LENGTH];
+        let mut length = MAX_ASSOC_LENGTH as u32;
+        // SAFETY: `extension` is null-terminated and alive across the call, and `length` holds the
+        // size of `buffer` in characters.
+        let result = unsafe {
+            AssocQueryStringW(
+                ASSOCF_NOTRUNCATE,
+                detail,
+                extension.as_ptr(),
+                ptr::null(),
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if result != S_OK {
+            return None;
+        }
+        let end = buffer.iter().position(|&unit| unit == 0)?;
+        Some(String::from_utf16_lossy(&buffer[..end]))
     }
 
     /// Whether the app runs from its MSIX package.
@@ -845,6 +910,18 @@ impl DesktopAdapter for WindowsDesktopAdapter {
         Err(CoreError::Desktop(
             "Setting the default app is only supported on Windows".to_string(),
         ))
+    }
+
+    #[cfg(windows)]
+    fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError> {
+        Ok(win::opens_with_jazzdocs(extension))
+    }
+
+    #[cfg(not(windows))]
+    fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError> {
+        Err(CoreError::Desktop(format!(
+            "Finding the default app for '{extension}' is only supported on Windows"
+        )))
     }
 
     #[cfg(windows)]

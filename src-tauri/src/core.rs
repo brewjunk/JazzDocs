@@ -610,6 +610,12 @@ impl AppCore {
         self.desktop_adapter.open_default_apps_settings()
     }
 
+    /// Whether JazzDocs is the default app for both PDF and Markdown Documents.
+    pub fn is_default_app(&self) -> Result<bool, CoreError> {
+        Ok(self.desktop_adapter.opens_with_jazzdocs(".pdf")?
+            && self.desktop_adapter.opens_with_jazzdocs(".md")?)
+    }
+
     pub fn export_markdown_to_pdf(
         &self,
         content: &str,
