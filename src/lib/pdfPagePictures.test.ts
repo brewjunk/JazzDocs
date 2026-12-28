@@ -1,3 +1,4 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
@@ -7,16 +8,15 @@ import type { PdfAnnotationEditing } from "./pdfAnnotationEditing.svelte";
 import { paperShape, paperSize } from "./pdfBook";
 import type { PdfFormFilling } from "./pdfFormFilling.svelte";
 import type { PdfImageEditing } from "./pdfImageEditing.svelte";
-import type { PdfPageCurl } from "./pdfPageCurl";
 import { type BookView, PdfPagePictures } from "./pdfPagePictures.svelte";
 
 const PDF = "C:/Docs/textbook.pdf";
 const PAGE_COUNT = 100;
 
 const noMarks = {
-  annotations: { onPage: () => [] } as unknown as PdfAnnotationEditing,
-  images: { onPage: () => [] } as unknown as PdfImageEditing,
-  forms: { onPage: () => [] } as unknown as PdfFormFilling,
+  annotations: fromPartial<PdfAnnotationEditing>({ onPage: () => [] }),
+  images: fromPartial<PdfImageEditing>({ onPage: () => [] }),
+  forms: fromPartial<PdfFormFilling>({ onPage: () => [] }),
 };
 
 afterEach(() => {
@@ -136,7 +136,7 @@ describe("The page pictures of Reading Mode", () => {
   it("are all given up when Reading Mode ends", async () => {
     const { pictures, released, kept } = await picturesAt(10);
     const forget = vi.fn();
-    pictures.useCurl({ forget, setPicture: vi.fn() } as unknown as PdfPageCurl);
+    pictures.useCurl(fromPartial({ forget, setPicture: vi.fn() }));
     await pictures.prepare();
     pictures.dispose();
     expect(kept()).toEqual([]);

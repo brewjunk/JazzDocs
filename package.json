@@ -49,6 +49,7 @@
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/svelte": "^5.2.8",
     "@testing-library/user-event": "^14.6.1",
+    "@total-typescript/shoehorn": "^0.1.2",
     "jsdom": "^26.1.0",
     "svelte": "^5.28.0",
     "svelte-check": "^4.1.6",
