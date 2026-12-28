@@ -328,7 +328,9 @@
 >
   <div
     bind:this={reading.book}
+    data-testid="reading-book"
     class="absolute left-1/2 top-1/2 h-0 w-0"
+    style:opacity={reading.fade.book}
     style:transform={`translate(${reading.pan.x + reading.shift}px, ${reading.pan.y}px)`}
   >
     {#each SIDES as side (side)}
@@ -371,10 +373,7 @@
               style:top={`${box.top}px`}
               style:width={`${box.width}px`}
               style:height={`${box.height}px`}
-              style:opacity={reading.fade.opacity}
-              style:transform={reading.isTurning && !reading.isCovered
-                ? `translateX(${reading.fade.offset}px)`
-                : undefined}
+              style:opacity={reading.fade.pages}
               class={`absolute ${
                 isHighlighting ? "cursor-highlighter" : "pointer-events-none"
               }`}

@@ -43,10 +43,7 @@ function shownPages(): number[] {
 async function expectPages(expected: number[]) {
   await waitFor(() => {
     expect(shownPages()).toEqual(expected);
-    // The turn is over once the pages have stopped moving.
-    for (const page of within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page")) {
-      expect(page.style.transform).toBe("");
-    }
+    expect(screen.getByTestId("reading-mode").dataset.turning).toBe("false");
   });
 }
 
@@ -184,6 +181,39 @@ describe("Reading Mode — turning pages", () => {
     await user.keyboard("{ArrowRight}");
     await user.keyboard("{ArrowLeft}");
     await expectPages([2, 3]);
+  });
+
+  it("fades without moving the pages, also to and from the cover", async () => {
+    const { user } = await openBook();
+    await read(user);
+    await expectPages([1]);
+    const root = screen.getByTestId("reading-mode");
+    const seen: Array<{ pages: string; position: string; opacity: number }> = [];
+    const look = () => {
+      const book = screen.getByTestId("reading-book");
+      const elements = within(book).getAllByTestId("pdf-page");
+      const position = [book, ...elements]
+        .map(({ style }) => `${style.transform} ${style.left} ${style.top}`)
+        .join();
+      const opacity = Number(book.style.opacity) * Number(elements[0]!.style.opacity);
+      seen.push({ pages: shownPages().join(), position, opacity });
+    };
+    const observer = new MutationObserver(look);
+    observer.observe(root, { attributes: true, childList: true, subtree: true });
+    for (const [key, expected] of [
+      ["{ArrowRight}", [2, 3]],
+      ["{ArrowRight}", [4, 5]],
+      ["{ArrowLeft}", [2, 3]],
+      ["{ArrowLeft}", [1]],
+    ] as const) {
+      await user.keyboard(key);
+      await expectPages([...expected]);
+    }
+    observer.disconnect();
+    expect(seen.some(({ opacity }) => opacity > 0 && opacity < 1)).toBe(true);
+    // Each spread was only ever seen in one place.
+    const places = new Set(seen.map(({ pages, position }) => `${pages}: ${position}`));
+    expect(places.size).toBe(3);
   });
 
   it("does not lose quick key presses", async () => {

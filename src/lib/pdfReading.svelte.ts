@@ -138,7 +138,8 @@ export class PdfReading {
     clampPan(this.currentPan, this.paper, this.screen, this.currentZoom),
   );
 
-  private curl: PdfPageCurl | null = null;
+  /** Without it, such as when the user has turned animations off, turns fade. */
+  private curl = $state.raw<PdfPageCurl | null>(null);
   private pageDecoder: PdfPageDecoder | null = null;
   private turn: PageTurn | null = null;
   private drag: Drag | null = null;
@@ -216,11 +217,11 @@ export class PdfReading {
     return firstPageOfSpread(this.destination, this.pageCount);
   }
 
-  /** How far the book lies to the side, in CSS pixels. */
+  /** How far the book lies to the side, in CSS pixels. It only slides along with the curl. */
   readonly shift = $derived.by(() => {
-    const from = bookShift(this.restingSpread, this.pageCount);
+    const from = bookShift(this.curl ? this.restingSpread : this.spread, this.pageCount);
     const { movement } = this;
-    if (!movement) return from * this.paper.width;
+    if (!movement || !this.curl) return from * this.paper.width;
     const to = bookShift(movement.to, this.pageCount);
     return (from + (to - from) * smoothstep(0, 1, movement.progress)) * this.paper.width;
   });
@@ -228,23 +229,27 @@ export class PdfReading {
   /** How much of a side of the book there is, from 0 for no page to 1. */
   presence(side: "left" | "right"): number {
     const has = (spread: number) => (pagesOfSpread(spread, this.pageCount)[side] === null ? 0 : 1);
-    const from = has(this.restingSpread);
+    const from = has(this.curl ? this.restingSpread : this.spread);
     const { movement } = this;
-    if (!movement) return from;
+    if (!movement || !this.curl) return from;
     const [start, end] = (side === "right") === (movement.direction > 0) ? [0.05, 0.5] : [0.45, 0.95];
     return from + (has(movement.to) - from) * smoothstep(start, end, movement.progress);
   }
 
-  /** How the fade shows the pages, for a user who has turned animations off. */
+  /**
+   * How visible the pages and the whole book are while a turn fades. Nothing moves in a fade: when
+   * the book has to lie elsewhere, it goes there while it cannot be seen.
+   */
   readonly fade = $derived.by(() => {
     const { movement } = this;
-    if (!movement || this.covered) return { opacity: 1, offset: 0 };
-    const { progress, direction } = movement;
-    const isLeaving = progress < FADE_TURNS_AT;
-    const opacity = isLeaving
+    if (!movement || this.covered) return { pages: 1, book: 1 };
+    const { progress, to } = movement;
+    const opacity = progress < FADE_TURNS_AT
       ? 1 - smoothstep(0, 0.4, progress)
       : smoothstep(FADE_TURNS_AT, 0.95, progress);
-    return { opacity, offset: (isLeaving ? -1 : 1) * direction * (1 - opacity) * 9 };
+    const staysInPlace =
+      bookShift(this.restingSpread, this.pageCount) === bookShift(to, this.pageCount);
+    return staysInPlace ? { pages: opacity, book: 1 } : { pages: 1, book: opacity };
   });
 
   pageBox(pageIndex: number): PageBox {
