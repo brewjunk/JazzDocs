@@ -655,7 +655,7 @@ async fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
-    if !webview_runtime::can_start(&webview_runtime::WindowsWebViewRuntime) {
+    if !webview_runtime::check_before_start(&webview_runtime::WindowsWebViewRuntime) {
         return;
     }
 

@@ -20,8 +20,9 @@ pub trait WebViewRuntimeAdapter {
     fn open_download(&self) -> Result<(), CoreError>;
 }
 
-/// Whether JazzDocs can start. If WebView2 is missing, the user has already been told.
-pub fn can_start(runtime: &dyn WebViewRuntimeAdapter) -> bool {
+/// Tells the user when WebView2 is missing, and starts the download if they want it. Returns whether
+/// JazzDocs should go on and start Tauri.
+pub fn check_before_start(runtime: &dyn WebViewRuntimeAdapter) -> bool {
     if runtime.is_installed() {
         return true;
     }

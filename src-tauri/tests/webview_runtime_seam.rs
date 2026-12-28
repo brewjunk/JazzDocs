@@ -1,5 +1,5 @@
 use jazzdocs_lib::core::CoreError;
-use jazzdocs_lib::webview_runtime::{can_start, MissingRuntimeAnswer, WebViewRuntimeAdapter};
+use jazzdocs_lib::webview_runtime::{check_before_start, MissingRuntimeAnswer, WebViewRuntimeAdapter};
 use std::cell::RefCell;
 
 /// A PC on which the user gives a fixed answer. Without an answer, Windows cannot show the message.
@@ -34,28 +34,28 @@ impl WebViewRuntimeAdapter for FakePc {
 #[test]
 fn starts_without_a_message_when_webview2_is_installed() {
     let pc = FakePc::new(true, Some(MissingRuntimeAnswer::Close));
-    assert!(can_start(&pc));
+    assert!(check_before_start(&pc));
     assert!(pc.seen.borrow().is_empty());
 }
 
 #[test]
 fn closing_the_message_ends_jazzdocs_without_a_download() {
     let pc = FakePc::new(false, Some(MissingRuntimeAnswer::Close));
-    assert!(!can_start(&pc));
+    assert!(!check_before_start(&pc));
     assert_eq!(*pc.seen.borrow(), ["message"]);
 }
 
 #[test]
 fn get_webview2_starts_the_download_and_ends_jazzdocs() {
     let pc = FakePc::new(false, Some(MissingRuntimeAnswer::GetWebView2));
-    assert!(!can_start(&pc));
+    assert!(!check_before_start(&pc));
     assert_eq!(*pc.seen.borrow(), ["message", "download"]);
 }
 
 #[test]
 fn leaves_the_message_to_tauri_when_windows_cannot_show_it() {
     let pc = FakePc::new(false, None);
-    assert!(can_start(&pc));
+    assert!(check_before_start(&pc));
     assert_eq!(*pc.seen.borrow(), ["message"]);
 }
 
