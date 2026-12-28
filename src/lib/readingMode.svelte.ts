@@ -52,7 +52,8 @@ export class ReadingMode {
     });
     $effect(() => {
       if (!this.isAsking) return;
-      // The user may have turned the question off in another window before this one was unlocked.
+      // A locked PDF Document can be unlocked long after `offer`. The user may have turned the
+      // question off in another window since.
       untrack(() => {
         this.readChoice();
         if (this.hidden) this.offeredTabId = null;

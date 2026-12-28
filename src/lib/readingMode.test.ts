@@ -108,9 +108,9 @@ describe("The question about a locked PDF Document", () => {
     expect(reading.isAsking).toBe(true);
   });
 
-  it("stays away after Don't ask again", async () => {
+  it("stays away when the user turns it off in the View menu while it is locked", async () => {
     const { reading, unlock } = await openLocked();
-    reading.dontAskAgain();
+    reading.toggleAsks();
     await unlock();
     expect(reading.isAsking).toBe(false);
   });
