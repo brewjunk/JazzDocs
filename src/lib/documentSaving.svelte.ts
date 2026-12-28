@@ -1,4 +1,5 @@
 import { type AppHost, formatError } from "./appHost";
+import type { EditCopyQuestion } from "./editCopyQuestion.svelte";
 import { applyDiskChange, applySave } from "./markdownTabState";
 import type {
   MarkdownTab,
@@ -18,6 +19,7 @@ interface SavingModules {
   documents: OpenDocuments;
   preferences: Preferences;
   recent: RecentDocuments;
+  copyQuestion: EditCopyQuestion;
   /** Whether the window has started and is not closing. Auto-Save only works in between. */
   isRunning: () => boolean;
 }
@@ -42,10 +44,17 @@ export class DocumentSaving {
     $effect(() => this.scheduleAutoSave());
   }
 
-  /** Saves a Document. Asks for a path first when it has none, which the user may cancel. */
+  /**
+   * Saves a Document. Asks for a path first when it has none, which the user may cancel, and
+   * leaves it unsaved while the question about editing a copy has to be answered first.
+   */
   async save(tab: OpenDocumentTab): Promise<void> {
     if (tab.kind === "pdf") {
-      await (await this.committedPdf(tab))?.save();
+      const session = await this.committedPdf(tab);
+      if (!session) return;
+      const { copyQuestion } = this.modules;
+      if (copyQuestion.isDue(tab)) copyQuestion.ask(tab);
+      else await session.save();
     } else if (tab.path) {
       await this.saveMarkdown(tab);
     } else {
@@ -119,7 +128,8 @@ export class DocumentSaving {
       !s.pageOperationBusy &&
       !s.changedOnDisk &&
       !s.recovered &&
-      s.isDirty
+      s.isDirty &&
+      !this.modules.copyQuestion.isDue(tab)
     );
   }
 

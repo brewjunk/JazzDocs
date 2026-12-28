@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
+import { createReadingModules } from "../test/readingModules.svelte";
 import { DocumentSaving } from "./documentSaving.svelte";
 import type { JazzDocsIpc } from "./ipc";
 import { isTabDirty, OpenDocuments } from "./openDocuments.svelte";
@@ -28,13 +29,15 @@ function setUp(options: FakeIpcOptions = {}, commands: Partial<JazzDocsIpc> = {}
     const documents = new OpenDocuments(app.host);
     const preferences = new Preferences(app.host);
     const recent = new RecentDocuments(app.host.ipc);
+    const { reading, copyQuestion } = createReadingModules(app.host, documents, recent);
     const saving = new DocumentSaving(app.host, {
       documents,
       preferences,
       recent,
+      copyQuestion,
       isRunning: () => window.isRunning,
     });
-    return { documents, preferences, recent, saving };
+    return { documents, preferences, recent, saving, reading, copyQuestion };
   });
   const openMarkdown = async () => {
     const loaded = await modules.documents.load(A);
@@ -122,6 +125,32 @@ describe("Saving a Document", () => {
     };
     await saving.save(tab);
     expect(fake.savedPdfOverlays.at(-1)?.data.bookmarks[0]?.title).toBe("Typed");
+  });
+
+  it("asks about a copy before it saves what the user typed or painted in Reading Mode", async () => {
+    const { saving, openPdf, reading, copyQuestion, shell, fake } = setUp();
+    const tab = await openPdf();
+    reading.start();
+    shell.onCommit = async () => tab.session.setBookmarks([TYPED]);
+    await saving.save(tab);
+    expect(reading.isOn).toBe(false);
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+
+    copyQuestion.editOriginal();
+    reading.start();
+    await saving.save(tab);
+    expect(reading.isOn).toBe(true);
+    expect(fake.embeddedPdfDocuments[0]?.data.bookmarks[0]?.title).toBe("Typed");
+  });
+
+  it("saves changes made in the normal view while the question can be seen", async () => {
+    const { saving, openPdf, copyQuestion, fake } = setUp();
+    const tab = await openPdf();
+    tab.session.setBookmarks([TYPED]);
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    await saving.save(tab);
+    expect(fake.embeddedPdfDocuments).toHaveLength(1);
   });
 
   it("does not save a PDF Document that closed while its text was handed over", async () => {
@@ -220,6 +249,21 @@ describe("Auto-Save", () => {
     await vi.advanceTimersByTimeAsync(AUTO_SAVE_WAIT_MS);
     expect(fake.savedPdfOverlays).toHaveLength(1);
     expect(fake.embeddedPdfDocuments).toHaveLength(0);
+  });
+
+  it("waits with changes made in Reading Mode until the user has answered", async () => {
+    const { openPdf, reading, copyQuestion, fake } = await editWithAutoSave();
+    const pdf = await openPdf();
+    reading.start();
+    pdf.session.setBookmarks([TYPED]);
+    await vi.advanceTimersByTimeAsync(2 * AUTO_SAVE_WAIT_MS);
+    reading.leave();
+    await vi.advanceTimersByTimeAsync(2 * AUTO_SAVE_WAIT_MS);
+    expect(fake.savedPdfOverlays).toEqual([]);
+
+    copyQuestion.editOriginal();
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_WAIT_MS);
+    expect(fake.savedPdfOverlays).toHaveLength(1);
   });
 
   it("does nothing while it is off or the window is closing", async () => {

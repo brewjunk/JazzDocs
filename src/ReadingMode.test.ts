@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App.svelte";
 import { FLUORESCENT_BRUSH_OPACITY, FLUORESCENT_PALETTE } from "./lib/pdfAnnotations";
-import { createFakeIpc, type FakeIpcOptions } from "./test/fakeIpc";
+import { createFakeIpc, type FakeIpcController, type FakeIpcOptions } from "./test/fakeIpc";
 
 const BOOK = "C:/Docs/textbook.pdf";
 const SECOND = "C:/Docs/second.pdf";
@@ -65,6 +65,18 @@ function swipe(from: number, to: number) {
     await at("pointermove", to);
     return () => at("pointerup", to);
   })();
+}
+
+function mockPageSize(): HTMLElement {
+  const page = within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page")[0]!;
+  page.getBoundingClientRect = () => new DOMRect(0, 0, 600, 850);
+  return page;
+}
+
+async function paint(page: HTMLElement, y: number) {
+  await fireEvent.mouseDown(page, { button: 0, clientX: 60, clientY: y });
+  await fireEvent.mouseMove(window, { clientX: 300, clientY: y });
+  await fireEvent.mouseUp(window, { clientX: 300, clientY: y });
 }
 
 beforeEach(() => {
@@ -313,18 +325,6 @@ describe("Reading Mode — leaving", () => {
 });
 
 describe("Reading Mode — highlighting", () => {
-  function mockPageSize(): HTMLElement {
-    const page = within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page")[0]!;
-    page.getBoundingClientRect = () => new DOMRect(0, 0, 600, 850);
-    return page;
-  }
-
-  async function paint(page: HTMLElement, y: number) {
-    await fireEvent.mouseDown(page, { button: 0, clientX: 60, clientY: y });
-    await fireEvent.mouseMove(window, { clientX: 300, clientY: y });
-    await fireEvent.mouseUp(window, { clientX: 300, clientY: y });
-  }
-
   it("paints in fluorescent colors, and saves the strokes to the PDF Document", async () => {
     const { fake, user } = await openBook(5);
     await read(user);
@@ -337,9 +337,15 @@ describe("Reading Mode — highlighting", () => {
       "",
     ]);
 
+    await paint(mockPageSize(), 100);
+    await user.keyboard("{Control>}s{/Control}");
+    await user.click(await screen.findByRole("button", { name: "Edit Original" }));
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+
     const page = mockPageSize();
-    await paint(page, 100);
-    await user.click(tools.getByRole("button", { name: "Brush color Fluorescent Pink" }));
+    await user.click(screen.getByRole("button", { name: "Brush color Fluorescent Pink" }));
     await paint(page, 200);
     await paint(page, 300);
     await user.keyboard("{Control>}z{/Control}");
@@ -375,5 +381,143 @@ describe("Reading Mode — highlighting", () => {
     ).toBeInTheDocument();
     expect(await screen.findByText("Page 1 content")).toBeInTheDocument();
     expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+  });
+});
+
+describe("Reading Mode — the question about editing a copy", () => {
+  const COPY = "C:/Docs/textbook-copy.pdf";
+
+  /** Paints one stroke on page 2. */
+  async function paintInBook(options: Partial<FakeIpcOptions> = {}) {
+    const { fake, user } = await openBook(5, { nextSavePdfPath: COPY, ...options });
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await paint(mockPageSize(), 100);
+    return { fake, user };
+  }
+
+  /** Longer than Auto-Save waits after the last edit. */
+  const autoSaveTime = () => new Promise((resolve) => setTimeout(resolve, 600));
+
+  const save = (user: ReturnType<typeof userEvent.setup>) =>
+    user.keyboard("{Control>}s{/Control}");
+
+  it("comes with the first Ctrl+S, on the same page, before anything is saved", async () => {
+    const { fake, user } = await paintInBook();
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+    await save(user);
+    expect(await screen.findByTestId("pdf-edit-copy-banner")).toBeInTheDocument();
+    expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
+    expect(fake.fullscreenStates).toEqual([true, false]);
+    await waitFor(() => expect(screen.getByLabelText("Current page")).toHaveValue("2"));
+
+    await save(user);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+    expect(fake.savedPdfOverlays).toEqual([]);
+  });
+
+  it("goes on with a copy that has the stroke, and leaves the original alone", async () => {
+    const { fake, user } = await paintInBook();
+    await save(user);
+    await user.click(await screen.findByRole("button", { name: "Save & Edit Copy" }));
+    await screen.findByRole("button", { name: "Close textbook-copy.pdf" });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Close textbook.pdf" })).not.toBeInTheDocument(),
+    );
+    expect(fake.savedPdfCopies).toHaveLength(1);
+    expect(fake.savedPdfCopies[0]!.data.annotations).toHaveLength(1);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+
+    // Saving the copy again needs no answer.
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await paint(mockPageSize(), 100);
+    await save(user);
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    expect(fake.embeddedPdfDocuments[0]!.path).toBe(COPY);
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+  });
+
+  it("goes on with the original, which then saves without asking or leaving", async () => {
+    const { fake, user } = await paintInBook();
+    await save(user);
+    await user.click(await screen.findByRole("button", { name: "Edit Original" }));
+    expect(screen.queryByTestId("pdf-edit-copy-banner")).not.toBeInTheDocument();
+    await read(user);
+    await expectPages([2, 3]);
+    await save(user);
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    expect(fake.embeddedPdfDocuments[0]!.data.annotations).toHaveLength(1);
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+  });
+
+  it("goes on with a PDF Overlay, which then saves without asking or leaving", async () => {
+    const { fake, user } = await paintInBook();
+    await save(user);
+    await user.click(await screen.findByRole("button", { name: "Use Overlay" }));
+    await waitFor(() => expect(fake.savedPdfOverlays).toHaveLength(1));
+    expect(fake.savedPdfOverlays[0]!.data.annotations).toHaveLength(1);
+
+    await read(user);
+    await expectPages([2, 3]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await paint(mockPageSize(), 300);
+    await save(user);
+    await waitFor(() => expect(fake.savedPdfOverlays).toHaveLength(2));
+    expect(fake.savedPdfOverlays[1]!.data.annotations).toHaveLength(2);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+  });
+
+  it("holds Auto-Save back, also after the user has left Reading Mode", async () => {
+    const { fake, user } = await paintInBook({ initialAutoSave: true });
+    await autoSaveTime();
+    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+    expect(fake.savedPdfOverlays).toEqual([]);
+
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("pdf-edit-copy-banner")).toBeInTheDocument();
+    await autoSaveTime();
+    expect(fake.savedPdfOverlays).toEqual([]);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Edit Original" }));
+    await waitFor(() => expect(fake.savedPdfOverlays).toHaveLength(1));
+    expect(fake.savedPdfOverlays[0]!.data.annotations).toHaveLength(1);
+  });
+
+  it.each([
+    ["tab", (_: FakeIpcController, user: ReturnType<typeof userEvent.setup>) =>
+      user.keyboard("{Control>}w{/Control}")],
+    ["window", (fake: FakeIpcController) => fake.triggerWindowCloseRequest()],
+  ])("comes before the %s closes while Auto-Save waits", async (_, close) => {
+    const { fake, user } = await paintInBook({ initialAutoSave: true });
+    await close(fake, user);
+    await waitFor(() => expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument());
+    expect(screen.getByTestId("pdf-edit-copy-banner")).toBeInTheDocument();
+    expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument();
+
+    await close(fake, user);
+    await autoSaveTime();
+    expect(screen.getByRole("button", { name: "Close textbook.pdf" })).toBeInTheDocument();
+    expect(fake.windowActions).toEqual([]);
+    expect(fake.savedPdfOverlays).toEqual([]);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
+  });
+
+  it("comes before Save Now in the question about unsaved changes overwrites the original", async () => {
+    const { fake, user } = await paintInBook();
+    await user.keyboard("{Control>}w{/Control}");
+    await user.click(await screen.findByRole("button", { name: "Save Now" }));
+    expect(await screen.findByTestId("pdf-edit-copy-banner")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByTestId("unsaved-changes-modal")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Close textbook.pdf" })).toBeInTheDocument();
+    expect(fake.embeddedPdfDocuments).toEqual([]);
   });
 });

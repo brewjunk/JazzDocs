@@ -1,5 +1,6 @@
 import type { AppHost } from "./appHost";
 import type { DocumentSaving } from "./documentSaving.svelte";
+import type { EditCopyQuestion } from "./editCopyQuestion.svelte";
 import type { LastPages } from "./lastPages.svelte";
 import {
   isTabDirty,
@@ -22,6 +23,7 @@ interface ClosingModules {
   preferences: Preferences;
   recent: RecentDocuments;
   saving: DocumentSaving;
+  copyQuestion: EditCopyQuestion;
   lastPages: LastPages;
 }
 
@@ -60,9 +62,12 @@ export class DocumentClosing {
     return this.closingWindow;
   }
 
-  /** Closes a tab or the window, or asks the user about unsaved changes. */
+  /**
+   * Closes a tab or the window, or asks the user about unsaved changes. Where Auto-Save waits for
+   * the question about editing a copy, that is asked instead, and everything stays open.
+   */
   async request(target: CloseTarget): Promise<void> {
-    const { documents, preferences, saving } = this.modules;
+    const { copyQuestion, documents, preferences, saving } = this.modules;
     this.host.closeMenu();
     if (this.busy || this.closingWindow) return;
 
@@ -78,6 +83,14 @@ export class DocumentClosing {
     // A Document that is being saved right now needs no question, but one with an edit that is
     // still being applied does.
     await saving.settled(this.tabsOf(target));
+
+    if (preferences.autoSave) {
+      const waiting = this.tabsOf(target).find((tab) => copyQuestion.isDue(tab));
+      if (waiting) {
+        copyQuestion.ask(waiting);
+        return;
+      }
+    }
 
     const initial = evaluateCloseRequest(this.candidates(), target, preferences.autoSave);
     for (const tabId of initial.tabsToAutoSave) {

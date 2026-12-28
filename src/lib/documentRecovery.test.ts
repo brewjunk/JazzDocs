@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
+import { createReadingModules } from "../test/readingModules.svelte";
 import { DocumentRecovery } from "./documentRecovery.svelte";
 import { DocumentSaving } from "./documentSaving.svelte";
 import type { RecoveryMarkdownTab, RecoveryPdfTab, RecoveryTab } from "./ipc";
@@ -22,11 +23,14 @@ function setUp(options: FakeIpcOptions = {}) {
   const window = { isRunning: true };
   const modules = withEffects(() => {
     const documents = new OpenDocuments(app.host);
+    const recent = new RecentDocuments(app.host.ipc);
+    const { copyQuestion } = createReadingModules(app.host, documents, recent);
     const isRunning = () => window.isRunning;
     const saving = new DocumentSaving(app.host, {
       documents,
       preferences: new Preferences(app.host),
-      recent: new RecentDocuments(app.host.ipc),
+      recent,
+      copyQuestion,
       isRunning,
     });
     return {

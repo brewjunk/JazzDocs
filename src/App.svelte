@@ -27,6 +27,7 @@
   import { DocumentOpening } from "./lib/documentOpening.svelte";
   import { DocumentRecovery } from "./lib/documentRecovery.svelte";
   import { DocumentSaving } from "./lib/documentSaving.svelte";
+  import { EditCopyQuestion } from "./lib/editCopyQuestion.svelte";
   import { EditModeGuide } from "./lib/editModeGuide.svelte";
   import { LastPages } from "./lib/lastPages.svelte";
   import { acceptDiskVersion, keepOwnVersion } from "./lib/markdownTabState";
@@ -89,7 +90,6 @@
   let fullscreenTopHover = $state(false);
   let pdfFirstTimeTipOpen = $state(false);
   let pdfFirstTimeTipTimer: ReturnType<typeof setTimeout> | null = null;
-  let pdfEditChoiceByTab = $state<Record<string, "original" | "copy">>({});
   let errorMessage = $state<string | null>(null);
   let shareBlockedPrompt = $state<{
     tabId: string;
@@ -136,21 +136,6 @@
   const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
   const lastPages = new LastPages(host, documents);
-  const isRunning = () => startup.isReady && !closing.isClosing;
-  const saving = new DocumentSaving(host, {
-    documents,
-    preferences,
-    recent,
-    isRunning,
-  });
-  const closing: DocumentClosing = new DocumentClosing(host, {
-    documents,
-    preferences,
-    recent,
-    saving,
-    lastPages,
-  });
-  const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
   const reading = new ReadingMode(host, {
     documents,
     fullscreen: { isOn: () => isFullscreen, set: setFullscreenState },
@@ -164,6 +149,24 @@
     recent,
     onPdfOpened: (tabId) => reading.offer(tabId),
   });
+  const copyQuestion = new EditCopyQuestion(host, { documents, opening, reading });
+  const isRunning = () => startup.isReady && !closing.isClosing;
+  const saving = new DocumentSaving(host, {
+    documents,
+    preferences,
+    recent,
+    copyQuestion,
+    isRunning,
+  });
+  const closing: DocumentClosing = new DocumentClosing(host, {
+    documents,
+    preferences,
+    recent,
+    saving,
+    copyQuestion,
+    lastPages,
+  });
+  const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
   const startup: AppStartup = new AppStartup(host, {
     documents,
     preferences,
@@ -173,7 +176,6 @@
     closing,
   });
   documents.onClosed((id) => {
-    delete pdfEditChoiceByTab[id];
     delete markdownEditors[id];
     if (documents.all.length === 0) {
       errorMessage = null;
@@ -280,25 +282,6 @@
       }
     }
     return shareBlockedPrompt;
-  });
-
-  const activePdfCopyPrompt = $derived.by(() => {
-    const tab = activePdfTab;
-    if (!tab) return null;
-    const session = tab.session;
-    if (
-      session.locked ||
-      !session.docId ||
-      !session.isDirty ||
-      session.overlayMode ||
-      session.recovered
-    ) {
-      return null;
-    }
-    if (pdfEditChoiceByTab[tab.id]) {
-      return null;
-    }
-    return tab;
   });
 
   const titlebarTabs = $derived<TitlebarTab[]>(
@@ -452,40 +435,6 @@
   async function handleSavePdfCopy() {
     openMenu = null;
     await (await saving.committedPdf())?.saveCopy();
-  }
-
-  async function handleSaveAndEditPdfCopy() {
-    const tab = activePdfCopyPrompt;
-    if (!tab || tab.session.locked || !tab.session.docId) return;
-    await pdfViewerRef?.commitPendingEdits();
-    const copyPath = await tab.session.saveCopy();
-    if (!copyPath) return;
-    const originalTabId = tab.id;
-    await opening.open(copyPath);
-    const openedCopyTab = documents.findByPath(copyPath);
-    if (openedCopyTab) {
-      pdfEditChoiceByTab[openedCopyTab.id] = "copy";
-    }
-    if (openedCopyTab && openedCopyTab.id !== originalTabId) {
-      documents.close(originalTabId);
-    } else {
-      pdfEditChoiceByTab[originalTabId] = "copy";
-    }
-  }
-
-  function handleChooseEditOriginalPdf() {
-    const tab = activePdfCopyPrompt;
-    if (!tab) return;
-    pdfEditChoiceByTab[tab.id] = "original";
-  }
-
-  async function handleChooseUsePdfOverlay() {
-    const tab = activePdfCopyPrompt;
-    if (!tab) return;
-    pdfEditChoiceByTab[tab.id] = "original";
-    if (!tab.session.overlayMode) {
-      await handleTogglePdfOverlayMode();
-    }
   }
 
   async function handleKeepPdfOverlay() {
@@ -1393,7 +1342,7 @@
     </div>
   {/if}
 
-  {#if activePdfCopyPrompt}
+  {#if copyQuestion.shownTab}
     <div
       data-testid="pdf-edit-copy-banner"
       role="region"
@@ -1401,26 +1350,26 @@
       class="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
     >
       <span>
-        Modifying <strong class="font-semibold">{activePdfCopyPrompt.session.title}</strong>. Would you like to save and edit a copy first so Save won't overwrite the original?
+        Modifying <strong class="font-semibold">{copyQuestion.shownTab.session.title}</strong>. Would you like to save and edit a copy first so Save won't overwrite the original?
       </span>
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          onclick={() => void handleSaveAndEditPdfCopy()}
+          onclick={() => void copyQuestion.editCopy()}
           class="rounded bg-zinc-900 px-2.5 py-1 font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
         >
           Save &amp; Edit Copy
         </button>
         <button
           type="button"
-          onclick={handleChooseEditOriginalPdf}
+          onclick={copyQuestion.editOriginal}
           class="rounded border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           Edit Original
         </button>
         <button
           type="button"
-          onclick={() => void handleChooseUsePdfOverlay()}
+          onclick={() => void copyQuestion.useOverlay()}
           class="rounded px-2 py-1 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
         >
           Use Overlay

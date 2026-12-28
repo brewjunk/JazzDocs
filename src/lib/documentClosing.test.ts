@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { withEffects } from "../test/effects.svelte";
 import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
+import { createReadingModules } from "../test/readingModules.svelte";
 import { DocumentClosing } from "./documentClosing.svelte";
 import { DocumentSaving } from "./documentSaving.svelte";
 import { LastPages } from "./lastPages.svelte";
@@ -26,10 +27,12 @@ async function setUp(paths: string[], options: FakeIpcOptions = {}) {
     const documents = new OpenDocuments(app.host);
     const preferences = new Preferences(app.host);
     const recent = new RecentDocuments(app.host.ipc);
+    const { reading, copyQuestion } = createReadingModules(app.host, documents, recent);
     const saving = new DocumentSaving(app.host, {
       documents,
       preferences,
       recent,
+      copyQuestion,
       isRunning: () => true,
     });
     const lastPages = new LastPages(app.host, documents);
@@ -38,9 +41,10 @@ async function setUp(paths: string[], options: FakeIpcOptions = {}) {
       preferences,
       recent,
       saving,
+      copyQuestion,
       lastPages,
     });
-    return { documents, preferences, closing };
+    return { documents, preferences, closing, reading, copyQuestion };
   });
   const { documents } = modules;
   for (const path of paths) documents.activate((await documents.load(path))!.id);
@@ -133,6 +137,48 @@ describe("Closing a Document", () => {
       session.setBookmarks([{ id: "b", title: "Typed", pageIndex: 0, yPt: null, children: [] }]);
     await closing.request({ kind: "tab", tabId: documents.activeId! });
     expect(closing.unsavedTabs).toHaveLength(1);
+  });
+});
+
+describe("Closing a PDF Document that was changed in Reading Mode", () => {
+  async function changeInReadingMode(autoSave: boolean) {
+    const app = await setUp([A, PDF]);
+    app.preferences.use({ theme: "light", reopenLastSession: false, autoSave });
+    const tab = app.documents.activePdf!;
+    app.reading.start();
+    tab.session.setBookmarks([
+      { id: "b", title: "New", pageIndex: 0, yPt: null, children: [] },
+    ]);
+    flushSync();
+    return { ...app, tab };
+  }
+
+  it("asks about a copy first while Auto-Save waits, also from another tab", async () => {
+    const { closing, copyQuestion, documents, fake, reading, tab } =
+      await changeInReadingMode(true);
+    documents.activate(documents.findByPath(A)!.id);
+    await closing.request(WINDOW);
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    expect(reading.isOn).toBe(false);
+    expect(closing.isAsking).toBe(false);
+    expect(closing.isClosing).toBe(false);
+    expect(fake.savedPdfOverlays).toEqual([]);
+
+    copyQuestion.editOriginal();
+    await closing.request({ kind: "tab", tabId: tab.id });
+    expect(fake.savedPdfOverlays).toHaveLength(1);
+    expect(documents.find(tab.id)).toBeUndefined();
+  });
+
+  it("asks about a copy when the user wants to save the unsaved changes", async () => {
+    const { closing, copyQuestion, documents, fake, tab } = await changeInReadingMode(false);
+    await closing.request(WINDOW);
+    expect(closing.unsavedTabs.map((t) => t.id)).toEqual([tab.id]);
+    await closing.saveNow();
+    expect(copyQuestion.shownTab?.id).toBe(tab.id);
+    expect(closing.isAsking).toBe(false);
+    expect(documents.all).toHaveLength(2);
+    expect(fake.embeddedPdfDocuments).toEqual([]);
   });
 });
 
