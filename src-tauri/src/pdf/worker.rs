@@ -213,13 +213,8 @@ fn candidate_pdfium_paths() -> Vec<PathBuf> {
         candidates.push(Pdfium::pdfium_platform_library_name_at_path(&lib_dir));
     }
 
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            candidates.push(Pdfium::pdfium_platform_library_name_at_path(exe_dir));
-            candidates.push(Pdfium::pdfium_platform_library_name_at_path(
-                &exe_dir.join("resources"),
-            ));
-        }
+    for dir in crate::fs_util::resource_dirs() {
+        candidates.push(Pdfium::pdfium_platform_library_name_at_path(&dir));
     }
 
     if let Some(build_dir) = option_env!("JAZZDOCS_PDFIUM_DIR") {

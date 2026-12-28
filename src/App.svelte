@@ -21,6 +21,7 @@
   import jazzIcon from "./assets/jazz.png";
   import { type AppHost, formatError } from "./lib/appHost";
   import { AppStartup } from "./lib/appStartup.svelte";
+  import { canPrintAndShare } from "./lib/platform";
   import { DefaultAppPrompt } from "./lib/defaultAppPrompt.svelte";
   import { DocumentClosing } from "./lib/documentClosing.svelte";
   import { DocumentOpening } from "./lib/documentOpening.svelte";
@@ -242,10 +243,11 @@
   );
 
   const canPrintActive = $derived(
-    activeMarkdownTab !== null ||
-      (activePdfSession !== null &&
-        !activePdfSession.locked &&
-        activePdfSession.docId !== null),
+    canPrintAndShare() &&
+      (activeMarkdownTab !== null ||
+        (activePdfSession !== null &&
+          !activePdfSession.locked &&
+          activePdfSession.docId !== null)),
   );
 
   const canShareActive = $derived(canPrintActive);
@@ -1294,6 +1296,7 @@
     />
   {:else if defaultAppPrompt.isShown && !isFullscreen}
     <DefaultAppBanner
+      isDefault={defaultAppPrompt.isDefault}
       onSetDefault={() => void defaultAppPrompt.openSettings()}
       onDismiss={defaultAppPrompt.dismiss}
       onDontShowAgain={defaultAppPrompt.dontShowAgain}

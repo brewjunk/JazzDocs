@@ -1893,6 +1893,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "ttf-parser",
+ "webkit2gtk",
  "webview2-com",
  "windows",
 ]

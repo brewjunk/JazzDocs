@@ -1,5 +1,6 @@
 <script lang="ts">
   import { modalBackdrop, modalPop } from "../lib/motion";
+  import { canPrintAndShare } from "../lib/platform";
 
   interface Props {
     onClose: () => void;
@@ -66,10 +67,12 @@
             <span>Save</span>
             <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+S</kbd>
           </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Print</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+P</kbd>
-          </div>
+          {#if canPrintAndShare()}
+            <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
+              <span>Print</span>
+              <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+P</kbd>
+            </div>
+          {/if}
           <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
             <span>Find / Replace</span>
             <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+F / H</kbd>

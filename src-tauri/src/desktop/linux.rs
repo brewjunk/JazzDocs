@@ -1,4 +1,5 @@
-//! Links, folders and the trash on Linux. Printing, sharing and default apps are not connected yet.
+//! Links, folders, the trash and the default app on Linux. Printing and sharing are left out for
+//! now, and the interface does not offer them.
 
 use super::{DesktopAdapter, PrintOutcome};
 use crate::core::CoreError;
@@ -8,6 +9,10 @@ use std::path::Path;
 
 /// Starting a file manager that is not running yet can take a while.
 const FILE_MANAGER_TIMEOUT_MS: i32 = 10_000;
+
+/// The menu entry that the `.deb` installs. Its name comes from `productName`.
+const DESKTOP_ENTRY: &str = "JazzDocs.desktop";
+const DOCUMENT_TYPES: [&str; 2] = ["application/pdf", "text/markdown"];
 
 pub struct LinuxDesktopAdapter;
 
@@ -59,11 +64,24 @@ impl DesktopAdapter for LinuxDesktopAdapter {
     }
 
     fn open_default_apps_settings(&self) -> Result<(), CoreError> {
-        not_supported("Setting the default app")
+        let jazzdocs = gio::AppInfo::all()
+            .into_iter()
+            .find(|app| app.id().as_deref() == Some(DESKTOP_ENTRY))
+            .ok_or_else(|| {
+                CoreError::Desktop("Install JazzDocs before you make it the default app.".into())
+            })?;
+        for document_type in DOCUMENT_TYPES {
+            jazzdocs.set_as_default_for_type(document_type).map_err(|e| {
+                CoreError::Desktop(format!("Failed to set the default app for {document_type}: {e}"))
+            })?;
+        }
+        Ok(())
     }
 
     fn opens_with_jazzdocs(&self, extension: &str) -> Result<bool, CoreError> {
-        not_supported(&format!("Finding the default app for '{extension}'"))
+        let (document_type, _) = gio::content_type_guess(Some(format!("a{extension}")), None::<&[u8]>);
+        let app = gio::AppInfo::default_for_type(&document_type, false);
+        Ok(app.and_then(|app| app.id()).as_deref() == Some(DESKTOP_ENTRY))
     }
 
     fn reveal_in_explorer(&self, path: &Path) -> Result<(), CoreError> {
