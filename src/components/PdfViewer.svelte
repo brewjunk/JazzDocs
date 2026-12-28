@@ -393,7 +393,9 @@
     clickThrough={isReading || tools.worksOnPage}
   />
   <PdfAnnotationPopover {annotations} pageIndex={layout.pageIndex} />
-  <PdfSearchLayer {search} pageIndex={layout.pageIndex} />
+  {#if !isReading}
+    <PdfSearchLayer {search} pageIndex={layout.pageIndex} />
+  {/if}
 
   <PdfTextBlockLayer {textEditing} pageIndex={layout.pageIndex} />
 

@@ -565,6 +565,76 @@ describe("Reading Mode — highlighting", () => {
   });
 });
 
+describe("Reading Mode — what the pages show", () => {
+  it("leaves out the search matches, and has them again in the normal view", async () => {
+    const image = "C:/Images/signature.png";
+    const rect = { left: 0.1, top: 0.1, width: 0.3, height: 0.04 };
+    const mark = { pageIndex: 0, rects: [rect], color: "#F4D06F", quotedText: "", note: "" };
+    const { user } = await openBook(5, {
+      pdfs: {
+        [BOOK]: {
+          pages: pages(5),
+          annotations: [
+            { ...mark, id: "annot-p0-0", kind: "highlight" },
+            { ...mark, id: "annot-p0-1", kind: "note", note: "Remember" },
+          ],
+          formFields: [
+            {
+              id: "form-p0-2",
+              name: "city",
+              pageIndex: 0,
+              kind: "text",
+              rect,
+              value: "",
+              checked: false,
+              options: [],
+              exportValue: "",
+              multiline: false,
+              readOnly: false,
+            },
+          ],
+        },
+      },
+      images: { [image]: "data:image/png;base64,iVBORw0KGgo=" },
+      nextOpenImagePath: image,
+    });
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Insert Image" }));
+    await screen.findByTestId("pdf-image-placement");
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+
+    await user.keyboard("{Control>}f{/Control}");
+    await user.type(await screen.findByRole("textbox", { name: "Find" }), "content");
+    await screen.findByText("1 of 5");
+    await user.click(screen.getByRole("button", { name: "Next match" }));
+    expect(screen.getByText("2 of 5")).toBeInTheDocument();
+    expect(screen.getAllByTestId("pdf-search-match").length).toBeGreaterThan(0);
+
+    await read(user);
+    await expectPages([2, 3]);
+    expect(screen.queryByTestId("pdf-search-match")).not.toBeInTheDocument();
+    await user.keyboard("{ArrowLeft}");
+    await expectPages([1]);
+    const book = within(screen.getByTestId("reading-mode"));
+    expect(screen.queryByTestId("pdf-search-match")).not.toBeInTheDocument();
+    expect(book.getAllByTestId("pdf-annotation").map((el) => el.dataset.annotationKind)).toEqual(
+      expect.arrayContaining(["highlight", "note"]),
+    );
+    expect(book.getByTestId("pdf-image-placement")).toBeInTheDocument();
+    expect(book.getByTestId("pdf-form-field")).toBeInTheDocument();
+
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("textbox", { name: "Find" })).toHaveValue("content");
+    expect(screen.getByText("2 of 5")).toBeInTheDocument();
+    await waitFor(() => {
+      const active = document.querySelector('[data-testid="pdf-search-match"][data-active="true"]');
+      expect(active?.closest<HTMLElement>('[data-testid="pdf-page"]')?.dataset.pageIndex).toBe("1");
+    });
+  });
+});
+
 describe("Reading Mode — the question about editing a copy", () => {
   const COPY = "C:/Docs/textbook-copy.pdf";
 
