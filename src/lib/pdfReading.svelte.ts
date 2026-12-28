@@ -1,7 +1,5 @@
 import { tick, untrack } from "svelte";
-import type { RenderedPdfPage } from "./ipc";
 import { prefersReducedMotion } from "./motion";
-import type { PdfAnnotationEditing } from "./pdfAnnotationEditing.svelte";
 import {
   type BookSize,
   clampPan,
@@ -11,13 +9,15 @@ import {
   pageBoxOn,
   paperShape,
   paperSize,
-  turningPictureScale,
 } from "./pdfBook";
-import type { PdfFormFilling } from "./pdfFormFilling.svelte";
-import type { PdfImageEditing } from "./pdfImageEditing.svelte";
 import { PdfPageCurl } from "./pdfPageCurl";
-import { PdfPageDecoder } from "./pdfPageDecoder";
-import { hasMarks, marksKey, type PageMarks, paintPage } from "./pdfPagePicture";
+import {
+  type BookView,
+  delay,
+  MAX_WAIT_MS,
+  PdfPagePictures,
+  type ReadingModules,
+} from "./pdfPagePictures.svelte";
 import {
   advanceTurn,
   clamp,
@@ -40,37 +40,17 @@ import {
   firstPageOfSpread,
   lastSpread,
   pagesOfSpread,
-  pagesToPrepare,
   spreadOfPage,
 } from "./pdfSpreads";
 import type { PdfViewerHost } from "./pdfViewerHost";
-import {
-  computeHiDpiPixelWidth,
-  isSupersededError,
-  MAX_RENDERED_PAGE_DECODED_BYTES,
-  releaseRenderedPage,
-} from "./pdfViewport";
 
 const SETTLE_MS = 140;
-const MAX_WAIT_MS = 500;
 /** With more turns waiting than this, one turn takes the others along. */
 const TURNED_ONE_BY_ONE = 2;
-const MAX_ATTEMPTS = 3;
 /** A drag shorter than this is still a click. */
 const DRAG_STARTS_AT = 5;
 /** The fade shows the other pages from here on. */
 const FADE_TURNS_AT = 0.42;
-
-interface ReadingModules {
-  annotations: PdfAnnotationEditing;
-  images: PdfImageEditing;
-  forms: PdfFormFilling;
-}
-
-interface PagePictureEntry {
-  pixelWidth: number;
-  rendered: RenderedPdfPage;
-}
 
 type Drag =
   | { kind: "pan"; x: number; y: number; from: { x: number; y: number } }
@@ -85,35 +65,13 @@ type Drag =
       samples: DragSample[];
     };
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function whenIdle(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof requestIdleCallback === "function") {
-      requestIdleCallback(() => resolve(), { timeout: 120 });
-    } else {
-      setTimeout(resolve, 0);
-    }
-  });
-}
-
-async function decoded(url: string): Promise<HTMLImageElement> {
-  const image = new Image();
-  image.src = url;
-  await image.decode();
-  return image;
-}
-
 /**
- * The open book of Reading Mode: which pages it shows, how they turn, and which pictures it keeps
- * ready. It only works while something moves or changes. Create it while the component that shows
+ * The open book of Reading Mode: which pages it shows, and how they turn. `PdfPagePictures`
+ * keeps their pictures ready. It only works while something moves or changes. Create it while the component that shows
  * the book initializes, or where effects can run; it ends with them.
  */
 export class PdfReading {
   private readonly host: PdfViewerHost;
-  private readonly modules: ReadingModules;
 
   canvas = $state<HTMLCanvasElement | null>(null);
   /** Holds the resting pages, to know when their pictures can be seen. */
@@ -129,7 +87,6 @@ export class PdfReading {
   );
   /** The canvas shows the pages, not the elements below it. */
   private covered = $state(false);
-  private pictureRevision = $state(0);
 
   readonly pageCount = $derived.by(() => this.host.session.pages.length);
   private readonly shape = $derived.by(() => paperShape(this.host.session.pages));
@@ -140,7 +97,6 @@ export class PdfReading {
 
   /** Without it, such as when the user has turned animations off, turns fade. */
   private curl = $state.raw<PdfPageCurl | null>(null);
-  private pageDecoder: PdfPageDecoder | null = null;
   private turn: PageTurn | null = null;
   private drag: Drag | null = null;
   /** The turns that wait for the page that is turning: forward above 0, back below 0. */
@@ -149,28 +105,25 @@ export class PdfReading {
   private goal: number | null = null;
   /** The spread of a turn that waits for its pictures before it starts. */
   private starting: number | null = null;
-  private isWorking = false;
   private isDisposed = false;
   private frameRequest = 0;
   private lastFrameAt = 0;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly pictures = new Map<number, PagePictureEntry>();
-  /** What the canvas has of each page, to notice when it is out of date. */
-  private readonly uploaded = new Map<number, string>();
-  private readonly attempts = new Map<string, number>();
-  private waiting: Array<() => void> = [];
-  private scratch: HTMLCanvasElement | null = null;
+  private readonly pictures: PdfPagePictures;
   private shownVersion: string;
 
   constructor(host: PdfViewerHost, modules: ReadingModules, startPage: number) {
     this.host = host;
-    this.modules = modules;
     this.restingSpread = clamp(
       spreadOfPage(startPage),
       0,
       lastSpread(host.session.pages.length),
     );
-    this.shownVersion = this.version();
+    this.pictures = new PdfPagePictures(host, modules, () => this.look(), () => {
+      // Nothing else draws a page that is held still.
+      if (this.turn?.motion.kind === "held") this.requestFrame();
+    });
+    this.shownVersion = this.pictures.version;
     $effect(() => {
       const { canvas } = this;
       if (canvas) untrack(() => this.prepareCurl(canvas));
@@ -257,8 +210,7 @@ export class PdfReading {
   }
 
   pictureUrl(pageIndex: number): string | null {
-    void this.pictureRevision;
-    return this.pictures.get(pageIndex)?.rendered.dataUrl ?? null;
+    return this.pictures.url(pageIndex);
   }
 
   // Turning
@@ -280,7 +232,7 @@ export class PdfReading {
       this.queued = clamp(landing + this.queued + direction, 0, last) - landing;
     }
     if (this.turn) hurryTurn(this.turn);
-    void this.work();
+    void this.pictures.prepare();
   }
 
   /** The spread that shows before the first waiting turn. */
@@ -329,10 +281,10 @@ export class PdfReading {
   private async play(to: number, pace: number): Promise<void> {
     if (to < 0 || to > lastSpread(this.pageCount) || to === this.restingSpread) return;
     this.starting = to;
-    void this.work();
+    void this.pictures.prepare();
     // The next spread is usually ready. One further away is not, and would turn blank.
     const isNext = Math.abs(to - this.restingSpread) === 1 && this.goal === null;
-    await this.whenReady(isNext ? [this.restingSpread] : [this.restingSpread, to]);
+    await this.pictures.whenReady(isNext ? [this.restingSpread] : [this.restingSpread, to]);
     this.starting = null;
     if (this.isDisposed || this.turn) return;
     const turn = this.begin(to, this.paper.height * 0.34, 0.2);
@@ -405,7 +357,7 @@ export class PdfReading {
     this.turn = null;
     this.movement = null;
     if (this.goOn()) return;
-    void this.work();
+    void this.pictures.prepare();
     if (this.covered) void this.uncover();
   }
 
@@ -465,7 +417,7 @@ export class PdfReading {
   private startDraggedTurn(drag: Extract<Drag, { kind: "turn" }>, dx: number): boolean {
     const { paper, screen } = this;
     if (Math.abs(dx) < DRAG_STARTS_AT || this.starting !== null) return false;
-    if (!this.isReady([this.restingSpread])) return false;
+    if (!this.pictures.isReady([this.restingSpread])) return false;
     const direction: TurnDirection = dx < 0 ? 1 : -1;
     const half = paper.height / 2;
     const grip = clamp(drag.y - screen.height / 2, -half, half);
@@ -529,285 +481,66 @@ export class PdfReading {
     }, SETTLE_MS);
   }
 
-  // Preparing pages
+  // Pictures
 
-  private version(): string {
-    const { docId, pagesVersion } = this.host.session;
-    return `${docId}:${pagesVersion}`;
+  /** What the pictures are prepared for. */
+  private look(): BookView {
+    const { turn, starting, restingSpread } = this;
+    return {
+      screen: this.screen,
+      shape: this.shape,
+      paper: this.paper,
+      pictureZoom: this.pictureZoom,
+      spread: restingSpread,
+      destination: this.destination,
+      turningTo: turn?.to ?? starting,
+      isMoving: turn !== null,
+      goal: this.goal,
+      waitingFor: this.queued === 0 ? null : this.nextStop,
+    };
   }
 
   /** Reads everything that changes how a page looks, so that the effect runs again. */
   private trackWhatPagesShow(): void {
-    this.version();
+    void this.pictures.version;
     void this.pictureZoom;
-    for (const pageIndex of pagesToPrepare(this.restingSpread, this.pageCount)) {
-      this.marksOf(pageIndex);
-    }
+    this.pictures.trackMarks(this.restingSpread);
   }
 
   private refresh(): void {
-    const version = this.version();
+    const { version } = this.pictures;
     if (version !== this.shownVersion) {
       this.shownVersion = version;
       this.stopTurn();
       this.goal = null;
       this.queued = 0;
       this.restingSpread = Math.min(this.restingSpread, lastSpread(this.pageCount));
-      this.attempts.clear();
-      this.keepOnly([]);
+      this.pictures.reset();
     }
-    void this.work();
+    void this.pictures.prepare();
   }
 
   private prepareCurl(canvas: HTMLCanvasElement): void {
     if (this.curl || prefersReducedMotion()) return;
     this.curl = PdfPageCurl.create(canvas, () => this.useFade());
-    void this.work();
+    this.pictures.useCurl(this.curl);
+    void this.pictures.prepare();
   }
 
   /** The graphics chip gave up, so go on without it. */
   private useFade(): void {
     this.curl = null;
-    this.uploaded.clear();
     this.covered = false;
-    this.wake();
-  }
-
-  /** Only the curl needs it. */
-  private get decoder(): PdfPageDecoder {
-    return (this.pageDecoder ??= new PdfPageDecoder());
-  }
-
-  private marksOf(pageIndex: number): PageMarks {
-    const { annotations, images, forms } = this.modules;
-    return {
-      annotations: annotations.onPage(pageIndex),
-      images: images.onPage(pageIndex),
-      fields: forms
-        .onPage(pageIndex)
-        .map((field) => ({ field, text: forms.shownText(field) })),
-    };
-  }
-
-  /** Most urgent first. */
-  private wantedPages(): number[] {
-    const spreads = [this.restingSpread, this.turn?.to ?? this.starting, this.goal].filter(
-      (spread) => spread !== undefined && spread !== null,
-    );
-    const now = spreads.flatMap((spread) => this.pagesOn(spread));
-    return [...new Set([...now, ...this.pagesForLater()])];
-  }
-
-  /** While turns wait, only the pages of the next one: those in between are never seen. */
-  private pagesForLater(): number[] {
-    if (this.goal !== null) return [];
-    if (this.queued !== 0) return this.pagesOn(this.nextStop);
-    const to = this.turn?.to ?? this.starting ?? this.restingSpread;
-    // The pages around a spread further away would come on top of those around this one.
-    if (Math.abs(to - this.restingSpread) > 1) return [];
-    return pagesToPrepare(this.destination, this.pageCount);
-  }
-
-  private pagesOn(spread: number): number[] {
-    const { left, right } = pagesOfSpread(spread, this.pageCount);
-    return [left, right].filter((page) => page !== null);
-  }
-
-  private isShown(pageIndex: number): boolean {
-    return spreadOfPage(pageIndex) === this.restingSpread;
-  }
-
-  /** Only the shown pages are rendered for the zoom. The others get sharper once they are shown. */
-  private pixelWidthOf(pageIndex: number): number {
-    const zoom = this.isShown(pageIndex) ? this.pictureZoom : MIN_BOOK_ZOOM;
-    const paper = paperSize(this.shape, this.screen, zoom);
-    const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
-    return computeHiDpiPixelWidth(box.width, window.devicePixelRatio);
-  }
-
-  private hasPicture(pageIndex: number): boolean {
-    const have = this.pictures.get(pageIndex)?.pixelWidth ?? 0;
-    const want = this.pixelWidthOf(pageIndex);
-    return this.isShown(pageIndex) ? have === want : have >= want;
-  }
-
-  /** The size of the picture that turns, and what is on it. */
-  private turningPicture(pageIndex: number): { width: number; height: number; key: string } {
-    const { paper } = this;
-    const ratio = window.devicePixelRatio || 1;
-    const area = (size: BookSize) => size.width * size.height * ratio * ratio * 4;
-    const scale =
-      ratio * turningPictureScale(area(paper), 2, 6, MAX_RENDERED_PAGE_DECODED_BYTES);
-    // No picture turns with more detail than was rendered.
-    const box = this.pageBox(pageIndex);
-    const rendered = this.pictures.get(pageIndex)?.pixelWidth ?? 0;
-    const fitting = Math.min(scale, rendered / Math.max(1, box.width));
-    const width = Math.max(2, Math.round(paper.width * fitting));
-    const height = Math.max(2, Math.round(paper.height * fitting));
-    return { width, height, key: `${width}x${height}:${marksKey(this.marksOf(pageIndex))}` };
-  }
-
-  private isUploaded(pageIndex: number): boolean {
-    if (!this.curl || !this.pictures.has(pageIndex)) return true;
-    return this.uploaded.get(pageIndex) === this.turningPicture(pageIndex).key;
-  }
-
-  /** Whether these spreads can turn without showing something out of date. */
-  private isReady(spreads: number[]): boolean {
-    return spreads.every((spread) => {
-      const { left, right } = pagesOfSpread(spread, this.pageCount);
-      return [left, right].every(
-        (page) =>
-          page === null ||
-          this.hasGivenUp(page) ||
-          (this.pictures.has(page) && this.isUploaded(page)),
-      );
-    });
-  }
-
-  /** Waits for these spreads, but never for long. */
-  private async whenReady(spreads: number[]): Promise<void> {
-    const deadline = performance.now() + MAX_WAIT_MS;
-    while (!this.isDisposed && !this.isReady(spreads)) {
-      const left = deadline - performance.now();
-      if (left <= 0) return;
-      await Promise.race([new Promise<void>((resolve) => this.waiting.push(resolve)), delay(left)]);
-    }
-  }
-
-  private wake(): void {
-    for (const resolve of this.waiting.splice(0)) resolve();
-  }
-
-  /** Prepares one page after another, until there is nothing left to do. */
-  private async work(): Promise<void> {
-    if (this.isWorking || this.isDisposed || this.screen.width === 0) return;
-    this.isWorking = true;
-    try {
-      this.keepOnly(this.wantedPages());
-      for (let job = this.nextJob(); job; job = this.nextJob()) {
-        await job();
-        this.wake();
-        if (this.isDisposed) return;
-        // Each step, or pages would pile up while the user turns one after another.
-        this.keepOnly(this.wantedPages());
-      }
-      if (this.scratch) this.scratch.width = this.scratch.height = 1;
-    } finally {
-      this.isWorking = false;
-    }
-  }
-
-  private nextJob(): (() => Promise<void>) | null {
-    const isMoving = this.turn !== null;
-    for (const pageIndex of this.wantedPages()) {
-      if (!this.hasPicture(pageIndex) && !this.hasGivenUp(pageIndex)) {
-        return () => this.render(pageIndex);
-      }
-      const isInTurn = this.isShown(pageIndex) || spreadOfPage(pageIndex) === this.turn?.to;
-      // While a page moves, only what it shows is worth interrupting it for.
-      if (!this.isUploaded(pageIndex) && (!isMoving || isInTurn)) {
-        return () => this.upload(pageIndex);
-      }
-    }
-    return null;
-  }
-
-  private attemptKey(pageIndex: number): string {
-    return `${pageIndex}@${this.pixelWidthOf(pageIndex)}`;
-  }
-
-  private hasGivenUp(pageIndex: number): boolean {
-    return (this.attempts.get(this.attemptKey(pageIndex)) ?? 0) >= MAX_ATTEMPTS;
-  }
-
-  private async render(pageIndex: number): Promise<void> {
-    const version = this.version();
-    const { docId } = this.host.session;
-    const pixelWidth = this.pixelWidthOf(pageIndex);
-    const attemptKey = this.attemptKey(pageIndex);
-    try {
-      if (!docId) throw new Error("No PDF Document is open");
-      const rendered = await this.host.ipc.renderPdfPage(docId, pageIndex, pixelWidth);
-      if (this.isDisposed || version !== this.version()) {
-        releaseRenderedPage(rendered);
-        return;
-      }
-      const previous = this.pictures.get(pageIndex);
-      this.pictures.set(pageIndex, { pixelWidth, rendered });
-      this.uploaded.delete(pageIndex);
-      this.attempts.delete(attemptKey);
-      this.pictureRevision += 1;
-      // The page still shows the previous picture until the new one is in place.
-      if (previous) setTimeout(() => releaseRenderedPage(previous.rendered), 60);
-    } catch (err) {
-      const failures = this.attempts.get(attemptKey) ?? 0;
-      // A skipped page can be asked for again. Anything else fails again.
-      this.attempts.set(attemptKey, isSupersededError(err) ? failures + 1 : MAX_ATTEMPTS);
-    }
-  }
-
-  /** Gives the canvas the picture of a page, with everything that is shown on it. */
-  private async upload(pageIndex: number): Promise<void> {
-    const picture = this.pictures.get(pageIndex);
-    if (!picture) return;
-    const marks = this.marksOf(pageIndex);
-    const { width, height, key } = this.turningPicture(pageIndex);
-    const { paper } = this;
-    const box = this.pageBox(pageIndex);
-    const scale = width / paper.width;
-    let page: ImageBitmap | null = null;
-    try {
-      page = await this.decoder.decode(picture.rendered, {
-        width: Math.max(1, Math.round(box.width * scale)),
-        height: Math.max(1, Math.round(box.height * scale)),
-      });
-      if (!page) throw new Error("The page could not be decoded");
-      const images = new Map<string, HTMLImageElement>();
-      for (const image of marks.images) images.set(image.id, await decoded(image.imageDataUrl));
-      if (!this.turn && this.starting === null) await whenIdle();
-      if (this.isDisposed || !this.curl || this.pictures.get(pageIndex) !== picture) return;
-
-      const isWholePaper = box.width === paper.width && box.height === paper.height;
-      if (isWholePaper && !hasMarks(marks)) {
-        this.curl.setPicture(pageIndex, page);
-      } else {
-        const scratch = (this.scratch ??= document.createElement("canvas"));
-        scratch.width = width;
-        scratch.height = height;
-        const widthPt = this.host.session.pages[pageIndex]?.widthPt || 612;
-        paintPage(scratch, { page, marks, images, pointScale: box.width / widthPt }, paper, box);
-        this.curl.setPicture(pageIndex, scratch);
-      }
-      this.uploaded.set(pageIndex, key);
-      if (this.turn?.motion.kind === "held") this.requestFrame();
-    } catch {
-      // Without a picture, the page turns blank.
-      this.uploaded.set(pageIndex, key);
-    } finally {
-      page?.close();
-    }
-  }
-
-  private keepOnly(pageIndices: number[]): void {
-    for (const [pageIndex, { rendered }] of [...this.pictures]) {
-      if (pageIndices.includes(pageIndex)) continue;
-      this.pictures.delete(pageIndex);
-      this.uploaded.delete(pageIndex);
-      this.curl?.forget(pageIndex);
-      releaseRenderedPage(rendered);
-    }
+    this.pictures.useCurl(null);
   }
 
   private dispose(): void {
     this.isDisposed = true;
     if (this.frameRequest) cancelAnimationFrame(this.frameRequest);
     if (this.settleTimer) clearTimeout(this.settleTimer);
-    this.wake();
-    this.keepOnly([]);
+    // They take their pictures from the curl, so they go first.
+    this.pictures.dispose();
     this.curl?.dispose();
     this.curl = null;
-    this.pageDecoder?.dispose();
-    this.scratch = null;
   }
 }
