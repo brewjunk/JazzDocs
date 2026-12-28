@@ -7,7 +7,9 @@ import {
   DEFAULT_INK_COLOR,
   DEFAULT_INK_STROKE_WIDTH,
   extendStroke,
+  FLUORESCENT_PALETTE,
   HIGHLIGHT_BRUSH_OPACITY,
+  isFluorescentColor,
   nextUniqueAnnotationId,
 } from "./pdfAnnotations";
 import type { WindowDrag } from "./pdfDrag.svelte";
@@ -45,6 +47,12 @@ export class PdfInkDrawing {
   pickBrushColor(color: string): void {
     this.brushOpacity = brushOpacityForColor(this.brushColor, color, this.brushOpacity);
     this.brushColor = color;
+  }
+
+  /** Picks up the brush for Reading Mode, which only has the fluorescent colors. */
+  takeFluorescentBrush(): void {
+    if (!isFluorescentColor(this.brushColor)) this.pickBrushColor(FLUORESCENT_PALETTE[0].hex);
+    this.tools.active = "highlightBrush";
   }
 
   get isDrawing(): boolean {

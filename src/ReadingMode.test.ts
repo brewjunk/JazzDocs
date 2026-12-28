@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/sve
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App.svelte";
+import { FLUORESCENT_BRUSH_OPACITY, FLUORESCENT_PALETTE } from "./lib/pdfAnnotations";
 import { createFakeIpc, type FakeIpcOptions } from "./test/fakeIpc";
 
 const BOOK = "C:/Docs/textbook.pdf";
@@ -282,6 +283,19 @@ describe("Reading Mode — leaving", () => {
     expect(fake.fullscreenStates.at(-1)).toBe(false);
   });
 
+  it("shows the other PDF Document when the user closes the one they read", async () => {
+    const { fake, user } = await openBook();
+    fake.setNextOpenPath(SECOND);
+    await user.keyboard("{Control>}o{/Control}");
+    await screen.findByRole("button", { name: "Close second.pdf" });
+    await user.click(screen.getByText("textbook.pdf"));
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}w{/Control}");
+    await waitFor(() => expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument());
+    expect(await screen.findByRole("img", { name: "Page 1 of 3" })).toBeInTheDocument();
+  });
+
   it("never lets a key reload the app, in any view", async () => {
     const { user } = await openBook();
     const isStopped = (init: KeyboardEventInit) => {
@@ -298,34 +312,68 @@ describe("Reading Mode — leaving", () => {
   });
 });
 
-describe("Reading Mode — Edit Mode", () => {
-  it("adds a Note that the normal view shows too, and keeps the arrow keys for typing", async () => {
-    const { user } = await openBook();
+describe("Reading Mode — highlighting", () => {
+  function mockPageSize(): HTMLElement {
+    const page = within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page")[0]!;
+    page.getBoundingClientRect = () => new DOMRect(0, 0, 600, 850);
+    return page;
+  }
+
+  async function paint(page: HTMLElement, y: number) {
+    await fireEvent.mouseDown(page, { button: 0, clientX: 60, clientY: y });
+    await fireEvent.mouseMove(window, { clientX: 300, clientY: y });
+    await fireEvent.mouseUp(window, { clientX: 300, clientY: y });
+  }
+
+  it("paints in fluorescent colors, and saves the strokes to the PDF Document", async () => {
+    const { fake, user } = await openBook(5);
     await read(user);
     await expectPages([1]);
-    await user.keyboard("{ArrowRight}");
-    await expectPages([2, 3]);
     expect(screen.queryByTestId("reading-tools")).not.toBeInTheDocument();
     await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
-    await user.click(
-      within(screen.getByTestId("reading-tools")).getByRole("button", { name: "Note" }),
-    );
-    const [page] = within(screen.getByTestId("reading-mode")).getAllByTestId("pdf-page");
-    if (!page) throw new Error("No page is shown");
-    page.getBoundingClientRect = () => new DOMRect(0, 0, 600, 850);
-    await fireEvent.click(page, { clientX: 300, clientY: 400 });
-    const text = await screen.findByLabelText("Annotation note");
-    await user.type(text, "For the exam{ArrowLeft}");
-    await expectPages([2, 3]);
+    const tools = within(screen.getByTestId("reading-tools"));
+    expect(tools.getAllByRole("button").map((button) => button.title)).toEqual([
+      ...FLUORESCENT_PALETTE.map((color) => color.name),
+      "",
+    ]);
 
-    // The first Esc keeps the Note and closes it, the second leaves.
-    await user.keyboard("{Escape}");
-    expect(screen.getByTestId("reading-mode")).toBeInTheDocument();
+    const page = mockPageSize();
+    await paint(page, 100);
+    await user.click(tools.getByRole("button", { name: "Brush color Fluorescent Pink" }));
+    await paint(page, 200);
+    await paint(page, 300);
+    await user.keyboard("{Control>}z{/Control}");
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(fake.embeddedPdfDocuments).toHaveLength(1));
+    const painted = fake.embeddedPdfDocuments[0]!.data.annotations;
+    expect(painted.map(({ kind, color, opacity }) => ({ kind, color, opacity }))).toEqual([
+      { kind: "ink", color: "#F5FF00", opacity: FLUORESCENT_BRUSH_OPACITY },
+      { kind: "ink", color: "#FF3EB5", opacity: FLUORESCENT_BRUSH_OPACITY },
+    ]);
+
+    // Saving does not take the brush away.
+    await paint(mockPageSize(), 400);
+    expect(document.querySelectorAll('[data-annotation-kind="ink"]')).toHaveLength(3);
+  });
+
+  it("has no text to select, and leaves Edit Mode with Reading Mode", async () => {
+    const { user } = await openBook(5);
+    expect(await screen.findByText("Page 1 content")).toBeInTheDocument();
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await paint(mockPageSize(), 100);
+    expect(screen.queryByTestId("pdf-text-layer")).not.toBeInTheDocument();
     await user.keyboard("{ArrowRight}");
-    await expectPages([4, 5]);
-    await user.keyboard("{ArrowLeft}");
     await expectPages([2, 3]);
+    await user.keyboard("{ArrowLeft}");
+    await expectPages([1]);
+
     await user.keyboard("{Escape}");
-    expect(await screen.findByRole("button", { name: "Note: For the exam" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Highlight Brush on page 1" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Page 1 content")).toBeInTheDocument();
+    expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
   });
 });

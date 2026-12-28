@@ -234,7 +234,7 @@
       "mouseup",
       (upEvent) => {
         const upTarget = upEvent.target as Node | null;
-        if (!upTarget || !view.pagesContainer?.contains(upTarget)) handlePageMouseUp();
+        if (!upTarget || !view.scrollContainer?.contains(upTarget)) handlePageMouseUp();
       },
       { once: true },
     );
@@ -243,7 +243,13 @@
   /** Back to the normal view, on the page that the user read last. */
   function handleReadingEnd(readDocId: string | null, start: ReadingStart, pageIndex: number) {
     void tick().then(() => {
-      if (docId !== readDocId) return;
+      if (isReading) return;
+      if (docId !== readDocId) {
+        view.takeBack({ scrollTop: 0 });
+        return;
+      }
+      // Reading Mode only has the Highlight Brush, which the user did not choose here.
+      if (session.annotationStripOpen) leaveEditMode();
       const isSamePlace = spreadOfPage(start.pageIndex) === spreadOfPage(pageIndex);
       view.takeBack(isSamePlace ? { scrollTop: start.scrollTop } : { pageIndex });
     });
@@ -368,24 +374,26 @@
 <svelte:window onkeydown={handleViewerKeydown} />
 
 {#snippet pageLayers(layout: PdfPageLayout)}
-  <PdfTextLayer
-    spans={view.textOf(layout.pageIndex)}
-    pageWidth={layout.width}
-    pageHeight={layout.height}
-  />
+  {#if !isReading}
+    <PdfTextLayer
+      spans={view.textOf(layout.pageIndex)}
+      pageWidth={layout.width}
+      pageHeight={layout.height}
+    />
+  {/if}
 
   <PdfInkLayer
     {annotations}
     {ink}
     {layout}
     scale={view.scale(layout)}
-    clickThrough={tools.worksOnPage}
+    clickThrough={isReading || tools.worksOnPage}
   />
   <PdfAnnotationLayer
     {annotations}
     pageIndex={layout.pageIndex}
     scale={view.scale(layout)}
-    clickThrough={tools.worksOnPage}
+    clickThrough={isReading || tools.worksOnPage}
   />
   <PdfAnnotationPopover {annotations} pageIndex={layout.pageIndex} />
   <PdfSearchLayer {search} pageIndex={layout.pageIndex} />
@@ -439,19 +447,13 @@
       <PdfReadingView
         {host}
         {view}
-        {tools}
         {annotations}
+        {ink}
         {images}
         {forms}
         {pageLayers}
         startPage={start.pageIndex}
         onPageMouseDown={handlePageMouseDown}
-        onPageClick={handlePageClick}
-        onMouseUp={handlePageMouseUp}
-        onBackdropClick={handleBackdropClick}
-        onSelectPointer={handleSelectPointer}
-        onSelectHighlight={() => handleSelectMarkup("highlight")}
-        onToggleNote={() => toggleTool("note")}
         {onToggleEditMode}
         onLeave={onLeaveReading}
         {readingWindow}

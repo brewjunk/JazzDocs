@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount, type Snippet, tick, untrack } from "svelte";
   import type { PdfAnnotationEditing } from "../lib/pdfAnnotationEditing.svelte";
+  import { FLUORESCENT_PALETTE, sameHexColor } from "../lib/pdfAnnotations";
   import { spineShadeCss } from "../lib/pdfBook";
   import type { PdfFormFilling } from "../lib/pdfFormFilling.svelte";
   import type { PdfImageEditing } from "../lib/pdfImageEditing.svelte";
+  import type { PdfInkDrawing } from "../lib/pdfInkDrawing.svelte";
   import type { PdfPageView } from "../lib/pdfPageView.svelte";
   import { PdfReading } from "../lib/pdfReading.svelte";
   import { lastSpread, pagesOfSpread, spreadLabel, type SpreadSide } from "../lib/pdfSpreads";
-  import type { PdfTools } from "../lib/pdfTools.svelte";
   import type { PdfViewerHost } from "../lib/pdfViewerHost";
   import type { PdfPageLayout } from "../lib/pdfViewport";
   import type { ReadingWindow } from "../lib/readingMode.svelte";
@@ -16,20 +17,14 @@
   interface Props {
     host: PdfViewerHost;
     view: PdfPageView;
-    tools: PdfTools;
     annotations: PdfAnnotationEditing;
+    ink: PdfInkDrawing;
     images: PdfImageEditing;
     forms: PdfFormFilling;
     /** What lies above the picture of a page. */
     pageLayers: Snippet<[PdfPageLayout]>;
     startPage: number;
     onPageMouseDown: (event: MouseEvent, pageIndex: number) => void;
-    onPageClick: (event: MouseEvent, pageIndex: number) => void;
-    onMouseUp: () => void;
-    onBackdropClick: (event: MouseEvent) => void;
-    onSelectPointer: () => void;
-    onSelectHighlight: () => void;
-    onToggleNote: () => void;
     onToggleEditMode: () => void;
     onLeave: () => void;
     readingWindow: ReadingWindow;
@@ -40,19 +35,13 @@
   let {
     host,
     view,
-    tools,
     annotations,
+    ink,
     images,
     forms,
     pageLayers,
     startPage,
     onPageMouseDown,
-    onPageClick,
-    onMouseUp,
-    onBackdropClick,
-    onSelectPointer,
-    onSelectHighlight,
-    onToggleNote,
     onToggleEditMode,
     onLeave,
     readingWindow,
@@ -78,7 +67,8 @@
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const isEditing = $derived(host.session.annotationStripOpen);
+  /** Edit Mode only has the Highlight Brush here. */
+  const isHighlighting = $derived(host.session.annotationStripOpen);
   const shownSpread = $derived(pagesOfSpread(reading.spread, reading.pageCount));
   const label = $derived(spreadLabel(reading.destination, reading.pageCount));
   const last = $derived(lastSpread(reading.pageCount));
@@ -95,15 +85,11 @@
   }
 
   $effect(() => {
-    if (!root) return;
-    const { left, right } = shownSpread;
-    const shown = isEditing ? [left, right].filter((page) => page !== null) : [];
-    const container = root;
-    void host.session.pagesVersion;
-    untrack(() => view.lendTo(container, shown));
+    if (isHighlighting && !ink.isBrush) untrack(() => ink.takeFluorescentBrush());
   });
 
   onMount(() => {
+    view.lend();
     const element = root;
     if (!element) return;
     const measure = () => reading.resize(window.innerWidth, window.innerHeight);
@@ -180,8 +166,8 @@
       pinch = { distance: started.distance, zoom: reading.zoom };
       return;
     }
-    // In Edit Mode, a drag belongs to the page.
-    if (isEditing) return;
+    // The brush paints with a drag.
+    if (isHighlighting) return;
     root?.setPointerCapture?.(event.pointerId);
     reading.startDrag(event.clientX, event.clientY);
   }
@@ -220,7 +206,6 @@
 
   function closeSomething(): boolean {
     if (isChoosingPage) isChoosingPage = false;
-    else if (annotations.hasSelected) annotations.clearSelection();
     else if (isTipOpen) closeTip();
     else return false;
     root?.focus({ preventScroll: true });
@@ -267,16 +252,11 @@
     const isOnButton = event.target instanceof HTMLButtonElement;
     if (key === "arrowright" || key === "pagedown" || (key === " " && !isOnButton)) {
       take();
-      turn(1);
+      reading.step(1);
     } else if (key === "arrowleft" || key === "pageup") {
       take();
-      turn(-1);
+      reading.step(-1);
     }
-  }
-
-  function turn(direction: 1 | -1) {
-    annotations.clearSelection();
-    reading.step(direction);
   }
 
   $effect(() => {
@@ -287,7 +267,6 @@
   // Going to a page
 
   async function choosePage() {
-    annotations.clearSelection();
     isChoosingPage = true;
     await tick();
     pageInput?.focus();
@@ -330,16 +309,14 @@
   onpointermove={handlePointerMove}
   onpointerup={handlePointerEnd}
   onpointercancel={handlePointerEnd}
-  onmouseup={() => {
-    if (isEditing) onMouseUp();
-  }}
-  onclick={(event) => {
-    if (isEditing && !isControl(event.target)) onBackdropClick(event);
-  }}
-  class={`fixed inset-0 z-[70] touch-none overflow-hidden text-[13px] text-zinc-100 outline-none ${
-    isEditing
+  class={`fixed inset-0 z-[70] touch-none select-none overflow-hidden text-[13px] text-zinc-100 outline-none ${
+    isHighlighting
       ? ""
-      : `select-none ${reading.isDragging ? "cursor-grabbing" : isQuiet ? "cursor-none" : "cursor-grab"}`
+      : reading.isDragging
+        ? "cursor-grabbing"
+        : isQuiet
+          ? "cursor-none"
+          : "cursor-grab"
   }`}
   style="background: radial-gradient(120% 90% at 50% 38%, #3a3b40 0%, #232428 52%, #151619 100%);"
 >
@@ -382,10 +359,7 @@
               data-page-index={pageIndex}
               role="presentation"
               onmousedown={(event) => {
-                if (isEditing) onPageMouseDown(event, pageIndex);
-              }}
-              onclick={(event) => {
-                if (isEditing) onPageClick(event, pageIndex);
+                if (isHighlighting) onPageMouseDown(event, pageIndex);
               }}
               style:left={`${box.left}px`}
               style:top={`${box.top}px`}
@@ -396,13 +370,7 @@
                 ? `translateX(${reading.fade.offset}px)`
                 : undefined}
               class={`absolute ${
-                isEditing
-                  ? tools.active === "highlight"
-                    ? "cursor-highlighter"
-                    : tools.active === "note"
-                      ? "cursor-crosshair select-none"
-                      : ""
-                  : "pointer-events-none"
+                isHighlighting ? "cursor-highlighter" : "pointer-events-none"
               }`}
             >
               {#if url}
@@ -414,7 +382,7 @@
                   class="block h-full w-full select-none"
                 />
               {/if}
-              <div class="contents" inert={!isEditing}>
+              <div class="contents" inert>
                 {@render pageLayers(layoutOf(pageIndex))}
               </div>
             </div>
@@ -502,32 +470,38 @@
     {/if}
   </div>
 
-  {#if isEditing}
+  {#if isHighlighting}
     <div
       data-reading-control
       data-testid="reading-tools"
       role="toolbar"
-      aria-label="Edit Mode"
-      class="absolute left-1/2 top-3.5 z-40 flex -translate-x-1/2 cursor-default select-none items-center gap-1 rounded-xl border border-white/10 bg-zinc-800/90 p-1 shadow-xl"
+      aria-label="Highlight Brush"
+      class="absolute left-1/2 top-3.5 z-40 flex -translate-x-1/2 cursor-default items-center gap-2 rounded-xl border border-white/10 bg-zinc-800/90 p-1 pl-3 shadow-xl"
     >
-      {#each [{ name: "Select", isActive: tools.active === "select", use: onSelectPointer }, { name: "Highlight", isActive: tools.active === "highlight", use: onSelectHighlight }, { name: "Note", isActive: tools.active === "note", use: onToggleNote }] as tool (tool.name)}
-        <button
-          type="button"
-          aria-pressed={tool.isActive}
-          onmousedown={(event) => event.preventDefault()}
-          onclick={tool.use}
-          class={`rounded-lg px-3 py-1.5 ${
-            tool.isActive ? "bg-zinc-100 font-semibold text-zinc-900" : "hover:bg-white/10"
-          }`}
-        >
-          {tool.name}
-        </button>
-      {/each}
+      <span>Highlight Brush</span>
+      <div role="group" aria-label="Brush colors" class="flex items-center gap-2 px-1">
+        {#each FLUORESCENT_PALETTE as swatch (swatch.id)}
+          {const isActive = $derived(sameHexColor(swatch.hex, ink.brushColor))}
+          <button
+            type="button"
+            aria-label={`Brush color ${swatch.name}`}
+            aria-pressed={isActive}
+            title={swatch.name}
+            onclick={() => ink.pickBrushColor(swatch.hex)}
+            style:background-color={swatch.hex}
+            class={`h-5 w-5 rounded-full ${
+              isActive
+                ? "ring-2 ring-white ring-offset-2 ring-offset-zinc-800"
+                : "ring-1 ring-black/30 hover:scale-110"
+            }`}
+          ></button>
+        {/each}
+      </div>
       <button
         type="button"
-        aria-label="Leave Edit Mode"
+        aria-label="Put down the Highlight Brush"
         onclick={onToggleEditMode}
-        class="ml-1 flex items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-white/10"
+        class="flex items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-white/10"
       >
         Done {@render key("Ctrl+Shift+A")}
       </button>
@@ -537,7 +511,7 @@
   <div
     role="status"
     class={`pointer-events-none absolute left-1/2 top-5 z-40 -translate-x-1/2 rounded-full border border-white/10 bg-zinc-800/90 px-4 py-2 shadow-xl transition-opacity duration-300 ${
-      isToastShown && !isEditing ? "" : "invisible opacity-0"
+      isToastShown && !isHighlighting ? "" : "invisible opacity-0"
     }`}
   >
     {#if isToastShown}
@@ -560,7 +534,7 @@
         <dt class="text-right">{@render key("Ctrl")} + wheel</dt>
         <dd class="text-zinc-300">Zoom, then drag to move</dd>
         <dt class="text-right">{@render key("Ctrl+Shift+A")}</dt>
-        <dd class="text-zinc-300">Edit Mode, to highlight and add Notes</dd>
+        <dd class="text-zinc-300">Highlight Brush, to paint over text</dd>
         <dt class="text-right">{@render key("F11")}</dt>
         <dd class="text-zinc-300">Full screen or window</dd>
         <dt class="text-right">{@render key("Esc")}</dt>
