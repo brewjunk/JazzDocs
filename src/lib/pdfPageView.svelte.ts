@@ -1,6 +1,7 @@
-import { flushSync, onDestroy, tick, untrack } from "svelte";
+import { flushSync, tick, untrack } from "svelte";
 import type { PdfNormalizedRect, PdfTextSpan } from "./ipc";
 import { extractSelectionFromPdfPages, type PdfTextSelectionResult } from "./pdfAnnotations";
+import { isSameSpread } from "./pdfSpreads";
 import type { PdfViewerHost } from "./pdfViewerHost";
 import {
   BoundedPageCache,
@@ -24,6 +25,13 @@ import {
 const ZOOM_RENDER_DEBOUNCE_MS = 90;
 const SCROLL_RENDER_SETTLE_MS = 85;
 
+/** Where the user was when Reading Mode began. */
+interface ReadingStart {
+  docId: string | null;
+  pageIndex: number;
+  scrollTop: number;
+}
+
 /** Asks for something else that a feature shows on these pages. */
 export type PdfPageRequest = (docId: string, layouts: PdfPageLayout[]) => void;
 
@@ -43,6 +51,13 @@ export class PdfPageView {
   scrollContainer = $state<HTMLDivElement | null>(null);
   zoom = $state(100);
   private scrollTop = $state(0);
+  /**
+   * Where this view was sent, until the user scrolls. The page area can stop short of it, at the
+   * end of the PDF Document or while the window is still small.
+   */
+  private target = $state<number | null>(null);
+  /** How far the page area got on the way to the target. */
+  private reached = 0;
   private viewportHeight = $state(0);
   private viewportWidth = $state(0);
   private renderRevision = $state(0);
@@ -53,15 +68,15 @@ export class PdfPageView {
   private readonly pageTextCache = new Map<number, PdfTextSpan[]>();
   private readonly inFlightText = new Set<string>();
   private initialViewportDispatched = false;
-  /** Reading Mode shows the pages instead of this view. */
-  private isLent = $state(false);
+  /** Set while Reading Mode shows the pages instead of this view. */
+  private readingStart = $state.raw<ReadingStart | null>(null);
   private renderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly layout = $derived.by(() => computePageLayout(this.host.session.pages, this.zoom));
   readonly currentPageNumber = $derived.by(() => {
     const { pages } = this.host.session;
     if (pages.length === 0) return 0;
-    const location = scrollTopToBookmarkLocation(this.layout.layouts, pages, this.scrollTop);
+    const location = scrollTopToBookmarkLocation(this.layout.layouts, pages, this.position);
     return (location?.pageIndex ?? 0) + 1;
   });
   readonly stageWidth = $derived.by(() =>
@@ -106,7 +121,7 @@ export class PdfPageView {
     this.pageRequest = pageRequest;
     $effect(() => this.preparePageArea());
     $effect(() => this.requestVisiblePages());
-    onDestroy(() => {
+    $effect(() => () => {
       if (this.renderDebounceTimer) clearTimeout(this.renderDebounceTimer);
       this.pageCache.clear();
     });
@@ -117,21 +132,16 @@ export class PdfPageView {
     this.clearPages();
     this.renderRevision = 0;
     this.textRevision = 0;
-    this.scrollTop = 0;
+    this.scrollTo(0);
     const container = this.scrollContainer;
     if (container) {
-      container.scrollTop = 0;
       container.scrollLeft = 0;
       this.viewportHeight = container.clientHeight;
       this.viewportWidth = container.clientWidth;
     }
     this.zoom = computeOpeningZoom(this.host.session.pages, container?.clientWidth ?? 0);
     const pageNumber = untrack(() => this.host.session.pageNumber);
-    if (pageNumber <= 1) return;
-    untrack(() => this.goToPage(pageNumber));
-    // The page area stops short of the page as long as it has the height of the PDF Document or
-    // the zoom from before.
-    void tick().then(() => this.scrollTo(this.scrollTop));
+    if (pageNumber > 1) untrack(() => this.goToPage(pageNumber));
   }
 
   /** Loads the pages again after their content changed. */
@@ -151,29 +161,44 @@ export class PdfPageView {
 
   /** The page the user is on in this view, from 1. Null while Reading Mode shows the pages. */
   get shownPageNumber(): number | null {
-    return this.isLent || this.currentPageNumber === 0 ? null : this.currentPageNumber;
+    return this.readingStart || this.currentPageNumber === 0 ? null : this.currentPageNumber;
   }
 
   /** Lets Reading Mode show the pages. This view then keeps no pictures. */
   lend(): void {
     this.pageCache.clear();
-    this.isLent = true;
-  }
-
-  /** Shows the pages here again, from where the user was or from another page. */
-  takeBack(position: { scrollTop: number } | { pageIndex: number }): void {
-    this.isLent = false;
-    this.initialViewportDispatched = false;
-    if ("scrollTop" in position) this.scrollTo(position.scrollTop);
-    else this.goToPage(position.pageIndex + 1);
-  }
-
-  /** Where the user is now, to come back to after Reading Mode. */
-  place(): { pageIndex: number; scrollTop: number } {
-    return untrack(() => ({
+    this.readingStart = untrack(() => ({
+      docId: this.host.session.docId,
       pageIndex: Math.max(0, this.currentPageNumber - 1),
-      scrollTop: this.scrollTop,
+      scrollTop: this.position,
     }));
+  }
+
+  /**
+   * Reading Mode shows this page now. The page that the user would come back to counts, so that
+   * opening the book moves nothing.
+   */
+  pageRead(pageIndex: number): void {
+    const { readingStart: start } = this;
+    const { session } = this.host;
+    if (!start || session.docId !== start.docId) return;
+    session.pageNumber =
+      (isSameSpread(start.pageIndex, pageIndex) ? start.pageIndex : pageIndex) + 1;
+  }
+
+  /**
+   * Shows the pages here again, on the page that the user read last, or exactly where they were if
+   * they are still on the pages where they started.
+   */
+  takeBack(pageIndex: number): void {
+    const { readingStart: start } = this;
+    if (!start) return;
+    const { docId, pageNumber } = this.host.session;
+    this.readingStart = null;
+    this.initialViewportDispatched = false;
+    if (docId !== start.docId) this.goToPage(pageNumber);
+    else if (isSameSpread(start.pageIndex, pageIndex)) this.scrollTo(start.scrollTop);
+    else this.goToPage(pageIndex + 1);
   }
 
   /** The text of a page, once it is loaded. */
@@ -239,6 +264,7 @@ export class PdfPageView {
       });
       container.scrollLeft = nextScroll.scrollLeft;
       container.scrollTop = nextScroll.scrollTop;
+      this.target = null;
       this.scrollTop = nextScroll.scrollTop;
     }
   }
@@ -256,9 +282,15 @@ export class PdfPageView {
   };
 
   handleScroll = (): void => {
-    if (!this.scrollContainer) return;
-    this.scrollTop = this.scrollContainer.scrollTop;
-    this.measure(this.scrollContainer);
+    const container = this.scrollContainer;
+    if (!container) return;
+    // A page area that becomes higher is pushed back from the end, which is not the user scrolling.
+    const isPushedBack =
+      container.clientHeight > this.viewportHeight && container.scrollTop < this.reached;
+    if (!isPushedBack && Math.abs(container.scrollTop - this.reached) >= 1) this.target = null;
+    this.scrollTop = container.scrollTop;
+    this.measure(container);
+    if (isPushedBack) this.settle();
   };
 
   /**
@@ -267,8 +299,28 @@ export class PdfPageView {
    */
   scrollTo(top: number | null): void {
     if (top === null) return;
-    if (this.scrollContainer) this.scrollContainer.scrollTop = top;
+    this.target = top;
     this.scrollTop = top;
+    const container = this.scrollContainer;
+    if (!container) return;
+    container.scrollTop = top;
+    this.reached = container.scrollTop;
+    // The page area can still have the height of the PDF Document or the zoom from before.
+    void tick().then(() => this.settle());
+  }
+
+  /** Brings the page area as close to the target as it can get now. */
+  private settle(): void {
+    const { scrollContainer: container, target } = this;
+    if (!container || target === null) return;
+    container.scrollTop = target;
+    this.reached = container.scrollTop;
+    this.scrollTop = this.reached;
+  }
+
+  /** The scroll position that tells where the user is. */
+  private get position(): number {
+    return this.target ?? this.scrollTop;
   }
 
   goToPage(pageNumber: number): void {
@@ -300,7 +352,7 @@ export class PdfPageView {
     return scrollTopToBookmarkLocation(
       this.layout.layouts,
       this.host.session.pages,
-      this.scrollContainer?.scrollTop ?? this.scrollTop,
+      this.target ?? this.scrollContainer?.scrollTop ?? this.scrollTop,
     );
   }
 
@@ -332,9 +384,12 @@ export class PdfPageView {
   private preparePageArea(): (() => void) | undefined {
     const el = this.scrollContainer;
     if (!el) return;
-    el.scrollTop = untrack(() => this.scrollTop);
+    untrack(() => this.scrollTo(this.position));
     this.measure(el);
-    const observer = new ResizeObserver(() => this.measure(el));
+    const observer = new ResizeObserver(() => {
+      this.measure(el);
+      this.settle();
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }
@@ -347,7 +402,7 @@ export class PdfPageView {
     void this.zoom;
     void pagesVersion;
 
-    if (this.isLent || locked || pageManagerOpen || !docId || layouts.length === 0) return;
+    if (this.readingStart || locked || pageManagerOpen || !docId || layouts.length === 0) return;
 
     const prioritizedLayouts = orderLayoutsFromViewportCenter(
       layouts,

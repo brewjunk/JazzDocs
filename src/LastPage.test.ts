@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App.svelte";
 import { createFakeIpc, type FakeIpcOptions } from "./test/fakeIpc";
+import { limitScrolling } from "./test/scrolling";
 
 const BOOK = "C:/Docs/textbook.pdf";
 const PAPER = "C:/Docs/paper.pdf";
@@ -227,6 +228,42 @@ describe("The last page and Reading Mode", () => {
     await fake.triggerWindowCloseRequest();
     await waitFor(() => expect(fake.windowActions).toContain("close"));
     expect(fake.lastPageSaves.at(-1)).toEqual({ path: BOOK, page: 241 });
+  });
+
+  it("keeps the last page when the normal view cannot scroll that far", async () => {
+    limitScrolling(950);
+    const slides = Array.from({ length: 40 }, () => ({ widthPt: 720, heightPt: 540, text: "" }));
+    const { fake, user } = start({
+      pdfs: { [BOOK]: { pages: slides } },
+      initialLastPages: { [BOOK]: 36 },
+    });
+    await open(fake, BOOK);
+    await expectPageNumber(36);
+    await user.keyboard(toggle);
+    await waitFor(() => expect(shownPages()).toEqual([36, 37]));
+    for (const pages of [[38, 39], [40]]) {
+      await user.keyboard("{ArrowRight}");
+      await waitFor(() => expect(shownPages()).toEqual(pages));
+    }
+    await user.keyboard("{Escape}");
+    await screen.findByTestId("pdf-scroll-container");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expectPageNumber(40);
+
+    await user.click(screen.getByRole("button", { name: "Close textbook.pdf" }));
+    await waitFor(() => expect(fake.lastPageSaves.at(-1)).toEqual({ path: BOOK, page: 40 }));
+    await open(fake, BOOK);
+    await screen.findByTestId("pdf-scroll-container");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expectPageNumber(40);
+    await user.keyboard(toggle);
+    await waitFor(() => expect(shownPages()).toEqual([40]));
+    await user.keyboard("{Escape}");
+
+    const container = await screen.findByTestId("pdf-scroll-container");
+    await expectPageNumber(40);
+    container.scrollTop -= 60;
+    await expectPageNumber(39);
   });
 
   it("shows the next PDF Document at its own page when the one being read closes", async () => {

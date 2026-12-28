@@ -23,7 +23,6 @@
   import { PdfTextEditing } from "../lib/pdfTextEditing.svelte";
   import { PdfTools, type PdfAnnotationTool } from "../lib/pdfTools.svelte";
   import type { PdfViewerHost } from "../lib/pdfViewerHost";
-  import { isSameSpread } from "../lib/pdfSpreads";
   import type { ReadingWindow } from "../lib/readingMode.svelte";
   import { bookmarkDestinationToScrollTop, type PdfPageLayout } from "../lib/pdfViewport";
   import type { PdfDocumentSession } from "../lib/pdfSession.svelte";
@@ -88,12 +87,6 @@
   let stripHeight = $state(0);
   let findBarRef = $state<FindReplaceBar | null>(null);
   let bookmarksDrawerRef = $state<BookmarksDrawer | null>(null);
-
-  /** Where the normal view was when Reading Mode began. */
-  interface ReadingStart {
-    pageIndex: number;
-    scrollTop: number;
-  }
 
   let lastDocId: string | null = null;
   let lastPagesVersion = 0;
@@ -240,25 +233,17 @@
     );
   }
 
-  /** The page that the user would come back to counts, so that opening the book moves nothing. */
-  function handlePageRead(readDocId: string | null, start: ReadingStart, pageIndex: number) {
-    if (docId !== readDocId) return;
-    session.pageNumber = (isSameSpread(start.pageIndex, pageIndex) ? start.pageIndex : pageIndex) + 1;
-  }
-
   /** Back to the normal view, on the page that the user read last. */
-  function handleReadingEnd(readDocId: string | null, start: ReadingStart, pageIndex: number) {
+  function handleReadingEnd(readDocId: string | null, pageIndex: number) {
     void tick().then(() => {
       if (isReading) return;
-      if (docId !== readDocId) {
-        view.takeBack({ pageIndex: session.pageNumber - 1 });
-        return;
+      if (docId === readDocId) {
+        // Keep the stroke that the user is still painting.
+        windowDrag.finish();
+        // Reading Mode only has the Highlight Brush, which the user did not choose here.
+        if (session.annotationStripOpen) leaveEditMode();
       }
-      // Keep the stroke that the user is still painting.
-      windowDrag.finish();
-      // Reading Mode only has the Highlight Brush, which the user did not choose here.
-      if (session.annotationStripOpen) leaveEditMode();
-      view.takeBack(isSameSpread(start.pageIndex, pageIndex) ? { scrollTop: start.scrollTop } : { pageIndex });
+      view.takeBack(pageIndex);
     });
   }
 
@@ -455,7 +440,6 @@
   {:else if isReading && docId}
     {#key docId}
       {const readDocId = untrack(() => docId)}
-      {const start = view.place()}
       <PdfReadingView
         {host}
         {view}
@@ -464,13 +448,11 @@
         {images}
         {forms}
         {pageLayers}
-        startPage={start.pageIndex}
         onPageMouseDown={handlePageMouseDown}
         {onToggleEditMode}
         onLeave={onLeaveReading}
         {readingWindow}
-        onRead={(pageIndex) => handlePageRead(readDocId, start, pageIndex)}
-        onEnd={(pageIndex) => handleReadingEnd(readDocId, start, pageIndex)}
+        onEnd={(pageIndex) => handleReadingEnd(readDocId, pageIndex)}
       />
     {/key}
   {:else}

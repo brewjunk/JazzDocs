@@ -23,13 +23,10 @@
     forms: PdfFormFilling;
     /** What lies above the picture of a page. */
     pageLayers: Snippet<[PdfPageLayout]>;
-    startPage: number;
     onPageMouseDown: (event: MouseEvent, pageIndex: number) => void;
     onToggleEditMode: () => void;
     onLeave: () => void;
     readingWindow: ReadingWindow;
-    /** The user is on this page now. */
-    onRead: (pageIndex: number) => void;
     /** Reading Mode is over, and the user was on this page. */
     onEnd: (pageIndex: number) => void;
   }
@@ -42,12 +39,10 @@
     images,
     forms,
     pageLayers,
-    startPage,
     onPageMouseDown,
     onToggleEditMode,
     onLeave,
     readingWindow,
-    onRead,
     onEnd,
   }: Props = $props();
 
@@ -59,7 +54,10 @@
   const PASSED_ON = ["s", "z", "y", "w", "c"];
   const TYPING = ["a", "c", "v", "x", "z", "y"];
 
-  const reading = untrack(() => new PdfReading(host, { annotations, images, forms }, startPage));
+  const reading = untrack(() => {
+    const startPage = Math.max(0, view.currentPageNumber - 1);
+    return new PdfReading(host, { annotations, images, forms }, startPage);
+  });
 
   let root = $state<HTMLElement | null>(null);
   let pageInput = $state<HTMLInputElement | null>(null);
@@ -113,7 +111,7 @@
 
   $effect(() => {
     const { firstPage } = reading;
-    untrack(() => onRead(firstPage));
+    untrack(() => view.pageRead(firstPage));
   });
 
   onDestroy(() => onEnd(reading.firstPage));
