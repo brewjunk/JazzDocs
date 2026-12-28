@@ -1,6 +1,6 @@
 # JazzDocs Privacy Policy
 
-**Effective date:** 27 December 2026
+**Effective date:** 28 December 2026
 
 This Privacy Policy explains how the JazzDocs desktop application for Windows ("JazzDocs", "the application") handles information. JazzDocs is published by brewjunk ("we", "us", "our"). The policy applies to every edition of the application, whether obtained from the Microsoft Store or from GitHub.
 
@@ -28,6 +28,7 @@ To provide its functions, the application stores the following on your device:
 | Preferences, such as the light or dark theme and Auto-Save | To remember your settings |
 | Names and locations of up to ten recently opened documents | To list them on the start screen |
 | Locations of the documents that were last open | To reopen them, if you turn on Reopen Last Session |
+| Locations of up to 200 recently used PDF documents, each with the number of the page you were on last | To return to that page when you open the document again |
 | PDF annotations, bookmarks and other edits that you save separately from the original document | To show those edits when you open the document again |
 | Copies of unsaved work | To restore it if the application closes unexpectedly |
 | Templates that you add | To create new documents from them |

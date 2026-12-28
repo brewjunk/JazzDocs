@@ -3,6 +3,7 @@ pub mod core;
 pub mod desktop;
 pub mod fs_util;
 pub mod ipc_validation;
+mod last_pages;
 pub mod launch;
 pub mod local_image;
 mod pdf_fonts;
@@ -156,6 +157,30 @@ async fn save_session(
 async fn list_recent_documents(core: State<'_, Arc<AppCore>>) -> Result<Vec<RecentDocument>, String> {
     run_blocking_core(core, "Read recent Documents", move |core| {
         core.list_recent_documents().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_last_page(
+    core: State<'_, Arc<AppCore>>,
+    path: String,
+) -> Result<Option<usize>, String> {
+    run_blocking_core(core, "Read last page", move |core| {
+        Ok(core.get_last_page(&PathBuf::from(path)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_last_page(
+    core: State<'_, Arc<AppCore>>,
+    path: String,
+    page: usize,
+) -> Result<(), String> {
+    run_blocking_core(core, "Save last page", move |core| {
+        core.save_last_page(&PathBuf::from(path), page)
+            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -727,6 +752,8 @@ pub fn run() {
             get_session,
             save_session,
             list_recent_documents,
+            get_last_page,
+            save_last_page,
             create_markdown_document,
             list_markdown_templates,
             create_markdown_from_template,

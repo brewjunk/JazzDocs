@@ -8,6 +8,7 @@ import { DocumentOpening } from "./documentOpening.svelte";
 import { DocumentRecovery } from "./documentRecovery.svelte";
 import { DocumentSaving } from "./documentSaving.svelte";
 import type { AppPreferences, JazzDocsIpc, RecoverySnapshot } from "./ipc";
+import { LastPages } from "./lastPages.svelte";
 import { OpenDocuments, tabPath } from "./openDocuments.svelte";
 import { Preferences } from "./preferences.svelte";
 import { RecentDocuments } from "./recentDocuments.svelte";
@@ -45,7 +46,14 @@ function setUp(options: FakeIpcOptions = {}, commands: Partial<JazzDocsIpc> = {}
     const recent = new RecentDocuments(host.ipc);
     const isRunning = () => false;
     const saving = new DocumentSaving(host, { documents, preferences, recent, isRunning });
-    const closing = new DocumentClosing(host, { documents, preferences, recent, saving });
+    const lastPages = new LastPages(host, documents);
+    const closing = new DocumentClosing(host, {
+      documents,
+      preferences,
+      recent,
+      saving,
+      lastPages,
+    });
     const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
     const opening = new DocumentOpening(host, { documents, recent });
     const startup = new AppStartup(host, {

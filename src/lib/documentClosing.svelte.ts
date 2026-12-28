@@ -1,5 +1,6 @@
 import type { AppHost } from "./appHost";
 import type { DocumentSaving } from "./documentSaving.svelte";
+import type { LastPages } from "./lastPages.svelte";
 import {
   isTabDirty,
   type OpenDocuments,
@@ -21,6 +22,7 @@ interface ClosingModules {
   preferences: Preferences;
   recent: RecentDocuments;
   saving: DocumentSaving;
+  lastPages: LastPages;
 }
 
 /** Closes tabs and the window, and asks first when that would lose unsaved changes. */
@@ -160,11 +162,12 @@ export class DocumentClosing {
   }
 
   private async closeWindow(): Promise<void> {
-    const { documents, saving } = this.modules;
+    const { documents, lastPages, saving } = this.modules;
     const { ipc } = this.host;
     if (this.closingWindow) return;
     this.closingWindow = true;
     documents.persistSession();
+    lastPages.storeNow();
     documents.releaseAll();
     await saving.settled(documents.all);
     await ipc.writesFinished();

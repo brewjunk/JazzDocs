@@ -116,6 +116,8 @@ export class PdfDocumentSession {
   docId = $state<string | null>(null);
   path = $state("");
   title = $state("");
+  /** The page the user is on, from 1. The viewer goes to it when it shows this PDF Document. */
+  pageNumber = $state(1);
   pages = $state<PdfPageDimension[]>([]);
   pageSpecs = $state<PdfPageSpec[]>([]);
   private savedPageSpecs = $state<PdfPageSpec[]>([]);

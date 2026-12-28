@@ -335,6 +335,9 @@ export interface JazzDocsIpc {
   getSession(): Promise<SessionState>;
   saveSession(session: SessionState): Promise<SessionState>;
   listRecentDocuments(): Promise<RecentDocument[]>;
+  /** The page of a PDF Document that the user was on last, from 1, or null if it is not known. */
+  getLastPage(path: string): Promise<number | null>;
+  saveLastPage(path: string, page: number): Promise<void>;
   createMarkdownDocument(): Promise<MarkdownDocument>;
   listMarkdownTemplates(): Promise<MarkdownTemplateCatalog>;
   createMarkdownFromTemplate(

@@ -3,6 +3,7 @@ use crate::fs_util::{self, read_file_stamp, FileStamp};
 use crate::ipc_validation::{
     self, DOCUMENT_EXTENSIONS, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS,
 };
+use crate::last_pages;
 use crate::launch::InstanceWindowAdapter;
 use crate::markdown_pdf;
 use crate::pdf::{PdfStore, PrintJob};
@@ -198,7 +199,8 @@ pub struct AppCore {
     /// in the order they were made. Never take it on the UI thread, which has to stay free to
     /// answer questions about windows in the meantime.
     markdown_io: Mutex<()>,
-    /// Held while preferences or the recent list are read, changed and written back.
+    /// Held while preferences, the recent list or the last pages are read, changed and written
+    /// back.
     support_files_io: Mutex<()>,
     /// Held while the **Recovery Cache** changes.
     recovery_io: Mutex<EarlierSnapshots>,
@@ -371,6 +373,17 @@ impl AppCore {
         );
         recent.truncate(MAX_RECENT_DOCUMENTS);
         self.write_json(&recent_path, &recent)
+    }
+
+    /// The page of a **PDF Document** that the user was on last, from 1.
+    pub fn get_last_page(&self, path: &Path) -> Option<usize> {
+        last_pages::find(&self.app_data_dir, &path.to_string_lossy())
+    }
+
+    pub fn save_last_page(&self, path: &Path, page: usize) -> Result<(), CoreError> {
+        ipc_validation::validate_path_syntax(path, PDF_EXTENSIONS)?;
+        let _io = lock(&self.support_files_io);
+        last_pages::store(&self.app_data_dir, path.to_string_lossy().to_string(), page)
     }
 
     pub fn create_markdown_document(&self) -> MarkdownDocument {

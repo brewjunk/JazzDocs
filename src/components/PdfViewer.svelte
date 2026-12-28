@@ -240,12 +240,19 @@
     );
   }
 
+  /** The page that the user would come back to counts, so that opening the book moves nothing. */
+  function handlePageRead(readDocId: string | null, start: ReadingStart, pageIndex: number) {
+    if (docId !== readDocId) return;
+    const isSamePlace = spreadOfPage(start.pageIndex) === spreadOfPage(pageIndex);
+    session.pageNumber = (isSamePlace ? start.pageIndex : pageIndex) + 1;
+  }
+
   /** Back to the normal view, on the page that the user read last. */
   function handleReadingEnd(readDocId: string | null, start: ReadingStart, pageIndex: number) {
     void tick().then(() => {
       if (isReading) return;
       if (docId !== readDocId) {
-        view.takeBack({ scrollTop: 0 });
+        view.takeBack({ pageIndex: session.pageNumber - 1 });
         return;
       }
       // Reading Mode only has the Highlight Brush, which the user did not choose here.
@@ -369,6 +376,11 @@
   });
   const forms = new PdfFormFilling(host);
   const search = new PdfSearch(host, view, () => findBarOpen);
+
+  // This comes after the reset above, so the page of one PDF Document never goes to another.
+  $effect(() => {
+    if (!locked && view.shownPageNumber !== null) session.pageNumber = view.shownPageNumber;
+  });
 </script>
 
 <svelte:window onkeydown={handleViewerKeydown} />
@@ -457,6 +469,7 @@
         {onToggleEditMode}
         onLeave={onLeaveReading}
         {readingWindow}
+        onRead={(pageIndex) => handlePageRead(readDocId, start, pageIndex)}
         onEnd={(pageIndex) => handleReadingEnd(readDocId, start, pageIndex)}
       />
     {/key}

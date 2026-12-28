@@ -98,6 +98,8 @@ export interface FakeIpcOptions {
   initialUncleanExit?: boolean;
   initialSession?: SessionState;
   initialRecent?: RecentDocument[];
+  /** The stored last pages by the path of the PDF Document. */
+  initialLastPages?: Record<string, number>;
   initialLaunchPaths?: string[];
   files?: Record<string, string>;
   pdfs?: Record<string, FakePdfFixture>;
@@ -150,6 +152,7 @@ export interface FakeIpcController {
   recoveryClears: number;
   cleanShutdowns: number;
   sessionSaves: SessionState[];
+  lastPageSaves: Array<{ path: string; page: number }>;
   unwatchedPaths: string[];
   renderedPdfPages: FakePdfRenderCall[];
   savedPdfOverlays: FakePdfOverlaySaveCall[];
@@ -299,6 +302,8 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
   const autoSaveChanges: boolean[] = [];
   const recoverySnapshots: RecoverySnapshot[] = [];
   const sessionSaves: SessionState[] = [];
+  const lastPages: Record<string, number> = { ...options.initialLastPages };
+  const lastPageSaves: FakeIpcController["lastPageSaves"] = [];
   const unwatchedPaths: string[] = [];
   const renderedPdfPages: FakePdfRenderCall[] = [];
   const savedPdfOverlays: FakePdfOverlaySaveCall[] = [];
@@ -476,6 +481,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     recoveryClears: 0,
     cleanShutdowns: 0,
     sessionSaves,
+    lastPageSaves,
     unwatchedPaths,
     renderedPdfPages,
     savedPdfOverlays,
@@ -634,6 +640,13 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     },
     async listRecentDocuments(): Promise<RecentDocument[]> {
       return [...recent];
+    },
+    async getLastPage(path: string): Promise<number | null> {
+      return lastPages[path] ?? null;
+    },
+    async saveLastPage(path: string, page: number): Promise<void> {
+      lastPages[path] = page;
+      lastPageSaves.push({ path, page });
     },
     async createMarkdownDocument(): Promise<MarkdownDocument> {
       return {

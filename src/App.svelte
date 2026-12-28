@@ -28,6 +28,7 @@
   import { DocumentRecovery } from "./lib/documentRecovery.svelte";
   import { DocumentSaving } from "./lib/documentSaving.svelte";
   import { EditModeGuide } from "./lib/editModeGuide.svelte";
+  import { LastPages } from "./lib/lastPages.svelte";
   import { acceptDiskVersion, keepOwnVersion } from "./lib/markdownTabState";
   import { unsupportedCharactersMessage } from "./lib/markdownPdfReport";
   import { buildDefaultTemplateSavePath } from "./lib/markdownTemplates";
@@ -134,6 +135,7 @@
   const recent = new RecentDocuments(ipc);
   const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
+  const lastPages = new LastPages(host, documents);
   const isRunning = () => startup.isReady && !closing.isClosing;
   const saving = new DocumentSaving(host, {
     documents,
@@ -146,6 +148,7 @@
     preferences,
     recent,
     saving,
+    lastPages,
   });
   const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
   const reading = new ReadingMode(host, {

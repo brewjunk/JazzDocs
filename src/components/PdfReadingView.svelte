@@ -28,6 +28,8 @@
     onToggleEditMode: () => void;
     onLeave: () => void;
     readingWindow: ReadingWindow;
+    /** The user is on this page now. */
+    onRead: (pageIndex: number) => void;
     /** Reading Mode is over, and the user was on this page. */
     onEnd: (pageIndex: number) => void;
   }
@@ -45,6 +47,7 @@
     onToggleEditMode,
     onLeave,
     readingWindow,
+    onRead,
     onEnd,
   }: Props = $props();
 
@@ -106,6 +109,11 @@
       if (quietTimer) clearTimeout(quietTimer);
       if (toastTimer) clearTimeout(toastTimer);
     };
+  });
+
+  $effect(() => {
+    const { firstPage } = reading;
+    untrack(() => onRead(firstPage));
   });
 
   onDestroy(() => onEnd(reading.firstPage));

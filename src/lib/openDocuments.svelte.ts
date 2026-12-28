@@ -56,7 +56,7 @@ export function isPdfPath(path: string): boolean {
 /** The Documents that are open in this window, and which one is shown. */
 export class OpenDocuments {
   private readonly host: AppHost;
-  private readonly closedListeners: Array<(id: string) => void> = [];
+  private readonly closedListeners: Array<(id: string, tab: OpenDocumentTab) => void> = [];
   private nextTabSeq = 1;
 
   private tabs = $state<OpenDocumentTab[]>([]);
@@ -122,6 +122,8 @@ export class OpenDocuments {
     const { ipc } = this.host;
     if (isPdfPath(path)) {
       const result = await ipc.openPdfDocument(path);
+      const openedPath = result.status === "opened" ? result.document.path : result.path;
+      const pageNumber = await this.lastPage(openedPath);
       if (isDisposed?.()) {
         if (result.status === "opened") {
           void ipc.closePdfDocument(result.document.docId);
@@ -129,11 +131,9 @@ export class OpenDocuments {
         return null;
       }
       if (result.status === "opened") {
-        return {
-          id: this.addPdf(this.openedSession(result.document)),
-          path: result.document.path,
-          opened: true,
-        };
+        const session = this.openedSession(result.document);
+        session.pageNumber = pageNumber;
+        return { id: this.addPdf(session), path: openedPath, opened: true };
       }
       const locked = PdfDocumentSession.fromLocked(
         result.path,
@@ -141,7 +141,8 @@ export class OpenDocuments {
         result.incorrectPassword,
         this.sessionOptions(),
       );
-      return { id: this.addPdf(locked), path: result.path, opened: false };
+      locked.pageNumber = pageNumber;
+      return { id: this.addPdf(locked), path: openedPath, opened: false };
     }
 
     const doc = await ipc.openMarkdownDocument(path);
@@ -193,12 +194,12 @@ export class OpenDocuments {
       const next = this.tabs[Math.min(idx, this.tabs.length - 1)] ?? null;
       this.shownId = next ? next.id : null;
     }
-    for (const listener of this.closedListeners) listener(id);
+    for (const listener of this.closedListeners) listener(id, closed);
     this.persistSession();
   }
 
-  /** Calls `listener` with the id of each tab that has closed. */
-  onClosed(listener: (id: string) => void): void {
+  /** Calls `listener` with each tab that has closed. */
+  onClosed(listener: (id: string, tab: OpenDocumentTab) => void): void {
     this.closedListeners.push(listener);
   }
 
@@ -244,6 +245,15 @@ export class OpenDocuments {
       if (tab.kind === "pdf" && tab.session.docId === change.docId) {
         tab.session.markExternalChange();
       }
+    }
+  }
+
+  /** Page 1 if there is no other one, or if it cannot be read. */
+  private async lastPage(path: string): Promise<number> {
+    try {
+      return (await this.host.ipc.getLastPage(path)) ?? 1;
+    } catch {
+      return 1;
     }
   }
 

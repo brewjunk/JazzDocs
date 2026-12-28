@@ -4,6 +4,7 @@ import { createFakeAppHost } from "../test/fakeAppHost";
 import type { FakeIpcOptions } from "../test/fakeIpc";
 import { DocumentClosing } from "./documentClosing.svelte";
 import { DocumentSaving } from "./documentSaving.svelte";
+import { LastPages } from "./lastPages.svelte";
 import { OpenDocuments } from "./openDocuments.svelte";
 import { Preferences } from "./preferences.svelte";
 import { RecentDocuments } from "./recentDocuments.svelte";
@@ -30,7 +31,14 @@ async function setUp(paths: string[], options: FakeIpcOptions = {}) {
       recent,
       isRunning: () => true,
     });
-    const closing = new DocumentClosing(app.host, { documents, preferences, recent, saving });
+    const lastPages = new LastPages(app.host, documents);
+    const closing = new DocumentClosing(app.host, {
+      documents,
+      preferences,
+      recent,
+      saving,
+      lastPages,
+    });
     return { documents, preferences, closing };
   });
   const { documents } = modules;

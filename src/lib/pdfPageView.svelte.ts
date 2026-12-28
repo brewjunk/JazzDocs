@@ -1,4 +1,4 @@
-import { flushSync, onDestroy, untrack } from "svelte";
+import { flushSync, onDestroy, tick, untrack } from "svelte";
 import type { PdfNormalizedRect, PdfTextSpan } from "./ipc";
 import { extractSelectionFromPdfPages, type PdfTextSelectionResult } from "./pdfAnnotations";
 import type { PdfViewerHost } from "./pdfViewerHost";
@@ -112,7 +112,7 @@ export class PdfPageView {
     });
   }
 
-  /** Starts at the top of another PDF Document, at its opening zoom. */
+  /** Shows another PDF Document at the page the user was on, at its opening zoom. */
   reset(): void {
     this.clearPages();
     this.renderRevision = 0;
@@ -126,6 +126,12 @@ export class PdfPageView {
       this.viewportWidth = container.clientWidth;
     }
     this.zoom = computeOpeningZoom(this.host.session.pages, container?.clientWidth ?? 0);
+    const pageNumber = untrack(() => this.host.session.pageNumber);
+    if (pageNumber <= 1) return;
+    untrack(() => this.goToPage(pageNumber));
+    // The page area stops short of the page as long as it has the height of the PDF Document or
+    // the zoom from before.
+    void tick().then(() => this.scrollTo(this.scrollTop));
   }
 
   /** Loads the pages again after their content changed. */
@@ -141,6 +147,11 @@ export class PdfPageView {
     this.pageTextCache.clear();
     this.inFlightText.clear();
     this.initialViewportDispatched = false;
+  }
+
+  /** The page the user is on in this view, from 1. Null while Reading Mode shows the pages. */
+  get shownPageNumber(): number | null {
+    return this.isLent || this.currentPageNumber === 0 ? null : this.currentPageNumber;
   }
 
   /** Lets Reading Mode show the pages. This view then keeps no pictures. */
@@ -313,6 +324,8 @@ export class PdfPageView {
   private observeSize(): (() => void) | undefined {
     const el = this.scrollContainer;
     if (!el) return;
+    // The page area is a new one after Manage Pages, and starts at the top.
+    el.scrollTop = untrack(() => this.scrollTop);
     this.measure(el);
     const observer = new ResizeObserver(() => this.measure(el));
     observer.observe(el);
