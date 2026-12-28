@@ -33,13 +33,13 @@ export class DocumentClosing {
   private readonly modules: ClosingModules;
   /** What the user is asked about, because it has unsaved changes. */
   private target = $state<CloseTarget | null>(null);
-  private confirmingWindow = $state(false);
+  private askingToCloseWindow = $state(false);
   private busy = $state(false);
   private closingWindow = $state(false);
   private readyToClose = false;
 
   /** Whether any question about closing waits for the user. */
-  readonly isAsking = $derived.by(() => this.confirmingWindow || this.target !== null);
+  readonly isAsking = $derived.by(() => this.askingToCloseWindow || this.target !== null);
   /** The Documents with unsaved changes that the user is asked about. */
   readonly unsavedTabs = $derived.by<CloseCandidateTab[]>(() => {
     if (!this.target) return [];
@@ -55,8 +55,8 @@ export class DocumentClosing {
   }
 
   /** Whether the user is asked if they really want to close JazzDocs. */
-  get isConfirmingWindow(): boolean {
-    return this.confirmingWindow;
+  get isAskingToCloseWindow(): boolean {
+    return this.askingToCloseWindow;
   }
 
   /** Whether the user's answer is being carried out. */
@@ -70,13 +70,13 @@ export class DocumentClosing {
   }
 
   /** Asks whether to close JazzDocs, before anything about unsaved changes. */
-  confirmWindow = (): void => {
+  askToCloseWindow = (): void => {
     this.host.closeMenu();
-    this.confirmingWindow = true;
+    this.askingToCloseWindow = true;
   };
 
-  closeConfirmedWindow = (): Promise<void> => {
-    this.confirmingWindow = false;
+  closeWindowAsConfirmed = (): Promise<void> => {
+    this.askingToCloseWindow = false;
     return this.request({ kind: "window" });
   };
 
@@ -129,7 +129,7 @@ export class DocumentClosing {
 
   /** Takes back the question on top, and keeps everything open. */
   cancel = (): void => {
-    if (this.confirmingWindow) this.confirmingWindow = false;
+    if (this.askingToCloseWindow) this.askingToCloseWindow = false;
     else if (!this.busy) this.target = null;
   };
 

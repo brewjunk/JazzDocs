@@ -34,11 +34,10 @@ function setUp(options: FakeIpcOptions = {}, commands: Partial<JazzDocsIpc> = {}
     { files: { [A]: "# A", [B]: "# B", [C]: "# C" }, ...options },
     commands,
   );
-  const { host } = app;
   const modules = withEffects(() => {
     const isRunning = () => false;
-    const { documents, preferences, recent, opening, saving, closing } =
-      createReadingModules(host, isRunning);
+    const { host, documents, preferences, recent, opening, saving, closing } =
+      createReadingModules(app.host, isRunning);
     const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
     const startup = new AppStartup(host, {
       documents,

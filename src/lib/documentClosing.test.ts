@@ -158,11 +158,11 @@ describe("Closing a PDF Document that was changed in Reading Mode", () => {
 describe("The Close JazzDocs question", () => {
   it("leaves everything open when the user says no", async () => {
     const { closing, documents, fake } = await setUp([A]);
-    closing.confirmWindow();
-    expect(closing.isConfirmingWindow).toBe(true);
+    closing.askToCloseWindow();
+    expect(closing.isAskingToCloseWindow).toBe(true);
     expect(closing.isAsking).toBe(true);
     closing.cancel();
-    expect(closing.isConfirmingWindow).toBe(false);
+    expect(closing.isAskingToCloseWindow).toBe(false);
     expect(closing.isAsking).toBe(false);
     expect(documents.all).toHaveLength(1);
     expect(fake.windowActions).toEqual([]);
@@ -170,29 +170,29 @@ describe("The Close JazzDocs question", () => {
 
   it("closes the window when the user says yes", async () => {
     const { closing, fake } = await setUp([A]);
-    closing.confirmWindow();
-    await closing.closeConfirmedWindow();
-    expect(closing.isConfirmingWindow).toBe(false);
+    closing.askToCloseWindow();
+    await closing.closeWindowAsConfirmed();
+    expect(closing.isAskingToCloseWindow).toBe(false);
     await vi.waitFor(() => expect(fake.windowActions).toEqual(["close"]));
   });
 
   it("is followed by the one about unsaved changes", async () => {
     const { closing, edit, fake } = await setUp([A]);
     edit(A, "# Changed");
-    closing.confirmWindow();
+    closing.askToCloseWindow();
     expect(closing.unsavedTabs).toEqual([]);
-    await closing.closeConfirmedWindow();
-    expect(closing.isConfirmingWindow).toBe(false);
+    await closing.closeWindowAsConfirmed();
+    expect(closing.isAskingToCloseWindow).toBe(false);
     expect(closing.unsavedTabs.map((t) => t.title)).toEqual(["a.md"]);
     expect(fake.windowActions).toEqual([]);
   });
 
   it("is on top of the one about unsaved changes, so No only answers this one", async () => {
     const { closing, edit } = await setUp([A]);
-    closing.confirmWindow();
+    closing.askToCloseWindow();
     await closing.request(edit(A, "# Changed"));
     closing.cancel();
-    expect(closing.isConfirmingWindow).toBe(false);
+    expect(closing.isAskingToCloseWindow).toBe(false);
     expect(closing.unsavedTabs).toHaveLength(1);
     closing.cancel();
     expect(closing.isAsking).toBe(false);

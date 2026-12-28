@@ -20,10 +20,10 @@ function setUp(options: FakeIpcOptions = {}) {
   const window = { isRunning: true };
   const modules = withEffects(() => {
     const isRunning = () => window.isRunning;
-    const { documents, saving } = createReadingModules(app.host, isRunning);
+    const { host, documents, saving } = createReadingModules(app.host, isRunning);
     return {
       documents,
-      recovery: new DocumentRecovery(app.host, { documents, saving, isRunning }),
+      recovery: new DocumentRecovery(host, { documents, saving, isRunning }),
     };
   });
   const restore = (tabs: RecoveryTab[], activeTabId: string | null = null) =>

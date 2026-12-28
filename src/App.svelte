@@ -1097,7 +1097,7 @@
           aboutModalOpen = true;
         }}
         onCloseDocument={handleCloseDocument}
-        onCloseApp={closing.confirmWindow}
+        onCloseApp={closing.askToCloseWindow}
         onToggleAutoSave={() => void preferences.toggleAutoSave()}
         onToggleReopenLastSession={() => void preferences.toggleReopenLastSession()}
         onUndo={handleUndo}
@@ -1660,8 +1660,8 @@
     />
   {/if}
 
-  {#if closing.isConfirmingWindow}
-    <CloseAppModal onYes={() => void closing.closeConfirmedWindow()} onNo={closing.cancel} />
+  {#if closing.isAskingToCloseWindow}
+    <CloseAppModal onYes={() => void closing.closeWindowAsConfirmed()} onNo={closing.cancel} />
   {/if}
 
   {#if templatePickerOpen}

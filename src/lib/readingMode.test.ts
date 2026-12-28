@@ -85,11 +85,11 @@ describe("Starting Reading Mode while JazzDocs asks something", () => {
   it("does nothing until the Close JazzDocs question is answered", async () => {
     const { reading, closing, appWindow, bookId } = await setUp();
     reading.offer(bookId);
-    closing.confirmWindow();
+    closing.askToCloseWindow();
     reading.start();
     flushSync();
     expect(reading.isOn).toBe(false);
-    expect(closing.isConfirmingWindow).toBe(true);
+    expect(closing.isAskingToCloseWindow).toBe(true);
     expect(appWindow.fullscreenChanges).toEqual([]);
 
     closing.cancel();
@@ -152,7 +152,7 @@ describe("What the user was doing when Reading Mode starts", () => {
     const { session } = documents.activePdf!;
     session.annotationStripOpen = true;
     const commits = shell.commits;
-    closing.confirmWindow();
+    closing.askToCloseWindow();
     reading.start();
     closing.cancel();
     session.markExternalChange();
