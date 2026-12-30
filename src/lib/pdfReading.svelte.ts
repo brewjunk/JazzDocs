@@ -188,6 +188,12 @@ export class PdfReading {
     return (from + (to - from) * smoothstep(0, 1, movement.progress)) * this.paper.width;
   });
 
+  /** Where the spine meets the top of the book on the screen, on whole pixels to keep text sharp. */
+  readonly origin = $derived.by(() => ({
+    x: Math.floor(this.screen.width / 2) + this.pan.x + this.shift,
+    y: Math.floor(this.screen.height / 2) + this.pan.y - Math.floor(this.paper.height / 2),
+  }));
+
   /** How much of a side of the book there is, from 0 for no page to 1. */
   presence(side: "left" | "right"): number {
     const has = (spread: number) => (pagesOfSpread(spread, this.pageCount)[side] === null ? 0 : 1);
@@ -348,16 +354,13 @@ export class PdfReading {
     const from = pagesOfSpread(this.restingSpread, this.pageCount);
     const next = pagesOfSpread(to, this.pageCount);
     const isForward = direction > 0;
-    const { paper, screen, pan } = this;
+    const { paper, screen, origin } = this;
     this.curl.draw({
       screen,
       paper,
       zoom: this.currentZoom,
       direction,
-      center: {
-        x: Math.floor(screen.width / 2) + pan.x + this.shift,
-        y: Math.floor(screen.height / 2) + pan.y,
-      },
+      center: { x: origin.x, y: origin.y + paper.height / 2 },
       fold: foldOf(turn, paper.width, paper.height),
       below: isForward
         ? { left: from.left, right: next.right }

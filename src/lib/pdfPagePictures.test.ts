@@ -113,13 +113,13 @@ describe("The page pictures of Reading Mode", () => {
     expect(asked).toEqual([19, 20, 21, 22, 59, 60]);
   });
 
-  it("are rendered for the zoom only when they are in view", async () => {
+  it("are rendered for the zoom, those in view first", async () => {
     const { ipc, pictures, view } = await picturesAt(10);
     await pictures.prepare();
     ipc.renderPdfPage.mockClear();
     view.pictureZoom = 2;
     await pictures.prepare();
-    expect(ipc.renderPdfPage.mock.calls.map(([, page]) => page)).toEqual([19, 20]);
+    expect(ipc.renderPdfPage.mock.calls.map(([, page]) => page)).toEqual([19, 20, 21, 22, 17, 18]);
   });
 
   it("are not asked for again and again when a page cannot be rendered", async () => {
@@ -253,9 +253,15 @@ describe("The memory for page pictures", () => {
     expect(turning.get(20)!.width).toBeGreaterThan(1000);
   });
 
-  // The sizes from before the limit was kept everywhere.
+  it.each([1, 1.2, 1.4])("turns pages as sharp as they rest at zoom %s", async (zoom) => {
+    const { inView, turning } = await (await zoomableBook(A4, { width: 3440, height: 1440 })).sizesAt(zoom);
+    const widths = [...turning.values()].map(({ width }) => width);
+    expect(new Set(widths)).toEqual(new Set([inView[0]!.width]));
+  });
+
+  // The sizes are exactly those of the screen, unless a limit asks for less.
   it.each([
-    ["A4 on Full HD", A4, FULL_HD, 1, 736, 736],
+    ["A4 on Full HD", A4, FULL_HD, 1, 732, 732],
     ["zoomed A4 on Full HD", A4, FULL_HD, 3.5, 2240, 881],
     ["zoomed A4 on 4K", A4, UHD, 2, 2240, 748],
     ["zoomed Letter on 4K", LETTER, UHD, 3, 2240, 1227],

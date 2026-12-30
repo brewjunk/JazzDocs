@@ -16,7 +16,7 @@ import { hasMarks, marksKey, type PageMarks, paintPage } from "./pdfPagePicture"
 import { pagesOfSpread, pagesToPrepare, spreadOfPage } from "./pdfSpreads";
 import type { PdfViewerHost } from "./pdfViewerHost";
 import {
-  computeHiDpiPixelWidth,
+  exactPixelWidth,
   isSupersededError,
   MAX_RENDERED_PAGE_DECODED_BYTES,
   releaseRenderedPage,
@@ -217,15 +217,33 @@ export class PdfPagePictures {
     return spreadOfPage(pageIndex) === this.look().spread;
   }
 
-  /** Only the shown pages are rendered for the zoom. The others get sharper once they are shown. */
+  /**
+   * The shown pages are rendered for the zoom. So are the others, as far as there is room to turn
+   * them, or their text would only get sharp once they rest.
+   */
   private pixelWidthOf(pageIndex: number): number {
     const { shape, screen, pictureZoom } = this.look();
-    const paper = paperSize(shape, screen, this.isShown(pageIndex) ? pictureZoom : MIN_BOOK_ZOOM);
-    const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);
-    const wanted = computeHiDpiPixelWidth(box.width, window.devicePixelRatio);
-    // Only a very tall page is ever too large.
-    const mostPixels = maxShownPageBytes(MAX_RENDERED_PAGE_DECODED_BYTES) / BYTES_PER_PIXEL;
-    return Math.min(wanted, Math.floor(Math.sqrt((mostPixels * box.width) / box.height)));
+    const ratio = window.devicePixelRatio || 1;
+    const widthAt = (zoom: number, scale = 1) => {
+      const box = pageBoxOn(paperSize(shape, screen, zoom), this.host.session.pages[pageIndex]);
+      // Only a very tall page is ever too large.
+      const mostPixels = maxShownPageBytes(MAX_RENDERED_PAGE_DECODED_BYTES) / BYTES_PER_PIXEL;
+      const most = Math.floor(Math.sqrt((mostPixels * box.width) / box.height));
+      return Math.min(exactPixelWidth(box.width * scale, ratio), most);
+    };
+    if (this.isShown(pageIndex)) return widthAt(pictureZoom);
+    const { scale } = this.roomForTurning(paperSize(shape, screen, pictureZoom));
+    return Math.max(widthAt(MIN_BOOK_ZOOM), widthAt(pictureZoom, scale));
+  }
+
+  /** How large the pictures for turning can be beside the shown pages. */
+  private roomForTurning(paper: BookSize): ReturnType<typeof turningPictureScale> {
+    const ratio = window.devicePixelRatio || 1;
+    return turningPictureScale(
+      paper.width * paper.height * ratio * ratio * BYTES_PER_PIXEL,
+      Math.max(0, ...this.pagesOn(this.look().spread).map((page) => this.shownBytesOf(page))),
+      MAX_RENDERED_PAGE_DECODED_BYTES,
+    );
   }
 
   /** The bytes that the picture of a page takes while it is shown. */
@@ -246,13 +264,9 @@ export class PdfPagePictures {
    * paper that there is room for.
    */
   private turningPicture(pageIndex: number) {
-    const { paper, spread, turningScale } = this.look();
+    const { paper, turningScale } = this.look();
     const ratio = window.devicePixelRatio || 1;
-    const room = turningPictureScale(
-      paper.width * paper.height * ratio * ratio * BYTES_PER_PIXEL,
-      Math.max(0, ...this.pagesOn(spread).map((page) => this.shownBytesOf(page))),
-      MAX_RENDERED_PAGE_DECODED_BYTES,
-    );
+    const room = this.roomForTurning(paper);
     const scale = ratio * Math.min(turningScale, room.scale);
     // No picture turns with more detail than was rendered.
     const box = pageBoxOn(paper, this.host.session.pages[pageIndex]);

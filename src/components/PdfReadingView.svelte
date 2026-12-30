@@ -329,9 +329,9 @@
   <div
     bind:this={reading.book}
     data-testid="reading-book"
-    class="absolute left-1/2 top-1/2 h-0 w-0"
+    class="absolute left-0 top-0 h-0 w-0"
     style:opacity={reading.fade.book}
-    style:transform={`translate(${reading.pan.x + reading.shift}px, ${reading.pan.y}px)`}
+    style:transform={`translate(${reading.origin.x}px, ${reading.origin.y}px)`}
   >
     {#each SIDES as side (side)}
       {const pageIndex = $derived(shownSpread[side])}
@@ -339,7 +339,7 @@
       {const edge = $derived(thickness(side))}
       <div
         style:left={`${isRight ? 0 : -reading.paper.width}px`}
-        style:top={`${-reading.paper.height / 2}px`}
+        style:top="0"
         style:width={`${reading.paper.width}px`}
         style:height={`${reading.paper.height}px`}
         class="absolute"

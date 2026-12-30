@@ -187,12 +187,22 @@ export function computeCursorCenteredScroll(params: {
   };
 }
 
+function devicePixels(cssWidth: number, devicePixelRatio: number): number {
+  const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  return Math.round(cssWidth * dpr);
+}
+
+/** One pixel of the picture for each pixel of the screen, so that nothing has to be resized. */
+export function exactPixelWidth(cssWidth: number, devicePixelRatio: number): number {
+  const width = devicePixels(cssWidth, devicePixelRatio);
+  return Math.max(MIN_RENDER_WIDTH_PX, Math.min(MAX_RENDER_WIDTH_PX, width));
+}
+
 export function computeHiDpiPixelWidth(
   cssWidth: number,
   devicePixelRatio: number,
 ): number {
-  const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const raw = Math.round(cssWidth * dpr);
+  const raw = devicePixels(cssWidth, devicePixelRatio);
   const step = raw > 1024 ? 64 : 16;
   const quantized = Math.ceil(raw / step) * step;
   return Math.max(MIN_RENDER_WIDTH_PX, Math.min(MAX_RENDER_WIDTH_PX, quantized));

@@ -31,14 +31,17 @@ export function paperShape(pages: Pick<PdfPageDimension, "widthPt" | "heightPt">
   return common.shape;
 }
 
-/** The size of one page, so that two of them fit on the screen side by side. */
+/**
+ * The size of one page, so that two of them fit on the screen side by side. The height follows from
+ * the width as it does in a rendered page, so that its picture is not stretched by a pixel.
+ */
 export function paperSize(shape: number, screen: BookSize, zoom: number): BookSize {
   const height = Math.max(
     2,
     Math.min(screen.height - ROOM_ABOVE, (screen.width - ROOM_BESIDE) / 2 / shape),
   );
-  const even = (length: number) => Math.max(2, Math.round((length * zoom) / 2) * 2);
-  return { width: even(height * shape), height: even(height) };
+  const width = Math.max(2, Math.round((height * shape * zoom) / 2) * 2);
+  return { width, height: Math.max(2, Math.round(width / shape)) };
 }
 
 export interface PageBox extends BookSize {

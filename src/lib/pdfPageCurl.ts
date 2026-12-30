@@ -43,6 +43,24 @@ float shadeAt(float x) { ${parts.join("\n")} return 0.; }
 vec3 atSpine(vec3 c, float x) { return mix(c, vec3(${color.map((c) => glslNumber(c / 255)).join(",")}), shadeAt(x)); }`;
 })();
 
+/**
+ * Text stays sharp while it moves between the pixels of the screen, which the blending of WebGL
+ * would blur (Catmull-Rom, without the corners). At rest it gives the exact pixels of the picture.
+ */
+const SHARP = `
+vec3 sharp(sampler2D picture, vec2 size, vec2 uv) {
+  vec2 at = uv*size; vec2 middle = floor(at - .5) + .5; vec2 f = at - middle;
+  vec2 w0 = f*(-.5 + f*(1. - .5*f)); vec2 w1 = 1. + f*f*(-2.5 + 1.5*f);
+  vec2 w2 = f*(.5 + f*(2. - 1.5*f)); vec2 w3 = f*f*(-.5 + .5*f);
+  vec2 w12 = w1 + w2; vec2 p0 = (middle - 1.)/size; vec2 p3 = (middle + 2.)/size;
+  vec2 p12 = (middle + w2/w12)/size;
+  float top = w12.x*w0.y, left = w0.x*w12.y, center = w12.x*w12.y, right = w3.x*w12.y, bottom = w12.x*w3.y;
+  vec3 sum = texture2D(picture, vec2(p12.x, p0.y)).rgb*top + texture2D(picture, vec2(p0.x, p12.y)).rgb*left
+    + texture2D(picture, p12).rgb*center + texture2D(picture, vec2(p3.x, p12.y)).rgb*right
+    + texture2D(picture, vec2(p12.x, p3.y)).rgb*bottom;
+  return clamp(sum/(top + left + center + right + bottom), 0., 1.);
+}`;
+
 const FOLD = `
 uniform vec2 uPage, uNormal; uniform float uFold, uRadius, uLift;
 float outside(vec2 p) {
@@ -74,16 +92,16 @@ attribute vec2 a; varying vec2 q; uniform vec2 uArea; ${PLACE}
 void main() { q = (a - .5)*uArea; gl_Position = place(vec3(q, 0.)); }`;
 
 const BELOW_FRAGMENT = `
-varying vec2 q; uniform sampler2D uLeft, uRight; uniform float uHasLeft, uHasRight, uDirection;
-${FOLD} ${SHADE}
+varying vec2 q; uniform sampler2D uLeft, uRight; uniform vec2 uLeftSize, uRightSize; uniform float uHasLeft, uHasRight, uDirection;
+${FOLD} ${SHADE} ${SHARP}
 void main() {
   float x = q.x*uDirection; float shadow = shadowAt(q);
   bool isBeside = abs(q.y) < uPage.y*.5 && abs(x) < uPage.x;
   float t = x/uPage.x; float y = q.y/uPage.y + .5;
   if (isBeside && x < 0. && uHasLeft > .5)
-    gl_FragColor = vec4(atSpine(texture2D(uLeft, vec2(t + 1., y)).rgb, -t)*(1. - shadow), 1.);
+    gl_FragColor = vec4(atSpine(sharp(uLeft, uLeftSize, vec2(t + 1., y)), -t)*(1. - shadow), 1.);
   else if (isBeside && x >= 0. && uHasRight > .5)
-    gl_FragColor = vec4(atSpine(texture2D(uRight, vec2(t, y)).rgb, t)*(1. - shadow), 1.);
+    gl_FragColor = vec4(atSpine(sharp(uRight, uRightSize, vec2(t, y)), t)*(1. - shadow), 1.);
   else gl_FragColor = vec4(0., 0., 0., shadow*.8);
 }`;
 
@@ -102,18 +120,19 @@ void main() {
 }`;
 
 const PAGE_FRAGMENT = `
-varying vec2 uv, flatPoint; varying float beyond; uniform sampler2D uFront, uBack; uniform float uDirection;
-${FOLD} ${SHADE}
+varying vec2 uv, flatPoint; varying float beyond; uniform sampler2D uFront, uBack; uniform vec2 uFrontSize, uBackSize; uniform float uDirection;
+${FOLD} ${SHADE} ${SHARP}
 void main() {
   float angle = max(beyond, 0.)/uRadius; float u = uDirection > 0. ? uv.x : 1. - uv.x;
-  vec3 front = atSpine(texture2D(uFront, vec2(u, uv.y)).rgb, uv.x); vec3 c; float light;
+  vec3 c; float light;
   if (angle < 1.5708) {
-    float s = sin(angle); c = front; light = 1. - .36*s*s;
+    float s = sin(angle); c = atSpine(sharp(uFront, uFrontSize, vec2(u, uv.y)), uv.x); light = 1. - .36*s*s;
     light *= 1. - shadowAt(flatPoint)*.9*(1. - smoothstep(0., 1.35, angle));
   } else {
     float t = clamp((angle - 1.5708)/1.5708, 0., 1.);
-    // A little of the front shines through the paper.
-    c = mix(atSpine(texture2D(uBack, vec2(1. - u, uv.y)).rgb, uv.x), front, .035);
+    // A little of the front shines through the paper, until it lies flat.
+    vec3 front = texture2D(uFront, vec2(u, uv.y)).rgb;
+    c = atSpine(mix(sharp(uBack, uBackSize, vec2(1. - u, uv.y)), front, .035*uLift), uv.x);
     light = mix(.64, 1., smoothstep(0., 1., t)) + .05*exp(-pow((t - .62)/.17, 2.));
     light *= 1. - .05*uLift*exp(-max(angle - 3.14159, 0.)*.9);
   }
@@ -131,7 +150,7 @@ export class PdfPageCurl {
   private readonly corners: WebGLBuffer | null;
   private readonly gridSize: number;
   private readonly blank: WebGLTexture;
-  private readonly pictures = new Map<number, WebGLTexture>();
+  private readonly pictures = new Map<number, BookSize & { texture: WebGLTexture }>();
 
   /** Returns null when this PC cannot draw it. `onLost` is called if it stops working later. */
   static create(canvas: HTMLCanvasElement, onLost: () => void): PdfPageCurl | null {
@@ -191,13 +210,13 @@ export class PdfPageCurl {
     const texture = this.newTexture();
     // Without RGBA, the browser would convert every pixel first.
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    this.pictures.set(pageIndex, texture);
+    this.pictures.set(pageIndex, { texture, width: source.width, height: source.height });
   }
 
   forget(pageIndex: number): void {
-    const texture = this.pictures.get(pageIndex);
-    if (!texture) return;
-    this.gl.deleteTexture(texture);
+    const picture = this.pictures.get(pageIndex);
+    if (!picture) return;
+    this.gl.deleteTexture(picture.texture);
     this.pictures.delete(pageIndex);
   }
 
@@ -220,15 +239,15 @@ export class PdfPageCurl {
     gl.uniform2f(below.uArea ?? null, scene.paper.width * 2.8, scene.paper.height * 1.3);
     gl.uniform1f(below.uHasLeft ?? null, scene.below.left === null ? 0 : 1);
     gl.uniform1f(below.uHasRight ?? null, scene.below.right === null ? 0 : 1);
-    this.bind(0, below.uLeft, scene.below.left);
-    this.bind(1, below.uRight, scene.below.right);
+    this.bind(0, below, "uLeft", scene.below.left);
+    this.bind(1, below, "uRight", scene.below.right);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.corners);
     gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
 
     gl.enable(gl.DEPTH_TEST);
     this.use(this.page, scene);
-    this.bind(0, this.page.uniforms.uFront, scene.front);
-    this.bind(1, this.page.uniforms.uBack, scene.back);
+    this.bind(0, this.page.uniforms, "uFront", scene.front);
+    this.bind(1, this.page.uniforms, "uBack", scene.back);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.grid);
     gl.drawElements(gl.TRIANGLES, this.gridSize, gl.UNSIGNED_SHORT, 0);
   }
@@ -255,12 +274,13 @@ export class PdfPageCurl {
     gl.uniform1f(uniforms.uLift ?? null, fold.lift);
   }
 
-  private bind(unit: number, uniform: WebGLUniformLocation | null | undefined, page: number | null) {
+  private bind(unit: number, uniforms: Program["uniforms"], name: string, page: number | null): void {
     const { gl } = this;
-    const texture = page === null ? undefined : this.pictures.get(page);
+    const picture = page === null ? undefined : this.pictures.get(page);
     gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, texture ?? this.blank);
-    gl.uniform1i(uniform ?? null, unit);
+    gl.bindTexture(gl.TEXTURE_2D, picture?.texture ?? this.blank);
+    gl.uniform1i(uniforms[name] ?? null, unit);
+    gl.uniform2f(uniforms[`${name}Size`] ?? null, picture?.width ?? 1, picture?.height ?? 1);
   }
 
   private newTexture(): WebGLTexture {
