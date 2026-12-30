@@ -145,6 +145,48 @@ function dragAcross(book: PdfReading, look: () => void) {
   };
 }
 
+describe("Dragging the zoomed book", () => {
+  function drag(book: PdfReading, dx: number, dy = 0) {
+    book.startDrag(800, 400);
+    for (let step = 1; step <= 10; step += 1) {
+      book.moveDrag(800 + (dx * step) / 10, 400 + (dy * step) / 10, step * 16);
+    }
+    book.endDrag(160);
+  }
+
+  it.each([
+    ["forward", -400, 21],
+    ["back", 400, 19],
+  ])("turns the page %s when its edge can be seen", async (_, dx, expected) => {
+    const { book, rest } = await openBook(20);
+    book.zoomTo(1.2);
+    drag(book, dx);
+    expect((await rest()).at).toBe(expected);
+    expect(book.zoom).toBe(1.2);
+  });
+
+  it("moves the book first when more of the page lies beside the screen", async () => {
+    const { book, rest } = await openBook(20);
+    book.zoomTo(3);
+    drag(book, -400);
+    expect(book.pan.x).toBe(-400);
+    expect(book.isTurning).toBe(false);
+    drag(book, -5000);
+    expect(book.destination).toBe(20);
+    drag(book, -600);
+    expect((await rest()).at).toBe(21);
+  });
+
+  it("moves the book up and down, and at the last page", async () => {
+    const { book, rest } = await openBook(LAST);
+    book.zoomTo(1.2);
+    drag(book, 20, -60);
+    expect(book.pan.y).toBeLessThan(0);
+    drag(book, -400);
+    expect((await rest()).at).toBe(LAST);
+  });
+});
+
 describe("A turn that fades", () => {
   it.each([
     ["from the cover", 0, 1, -0.5, 0],

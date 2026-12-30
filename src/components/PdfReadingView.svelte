@@ -361,7 +361,8 @@
         {#if pageIndex !== null}
           {const box = $derived(reading.pageBox(pageIndex))}
           {const url = $derived(reading.pictureUrl(pageIndex))}
-          <div class={["absolute inset-0 bg-white", reading.isCovered && "invisible"]}>
+          <!-- Above the shadows of both sides, or the right page would darken the left one. -->
+          <div class={["absolute inset-0 z-10 bg-white", reading.isCovered && "invisible"]}>
             <div
               data-testid="pdf-page"
               data-page-index={pageIndex}

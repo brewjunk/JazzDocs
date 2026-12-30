@@ -64,11 +64,19 @@ export function hurryTurn(turn: PageTurn): void {
   motion.elapsed *= HURRIED;
 }
 
-/** The user lets go. The page completes its turn or falls back. */
-export function releaseTurn(turn: PageTurn, velocity: number, pageWidth: number): void {
+/**
+ * The user lets go. The page completes its turn or falls back. `reach` is how much of the page
+ * the user can drag across, which is less than its width when it is zoomed.
+ */
+export function releaseTurn(
+  turn: PageTurn,
+  velocity: number,
+  pageWidth: number,
+  reach = pageWidth,
+): void {
   const completes =
     velocity > FLICK_VELOCITY ||
-    (velocity > -FLICK_VELOCITY && turn.distance > pageWidth * COMPLETES_AT);
+    (velocity > -FLICK_VELOCITY && turn.distance > Math.min(pageWidth, reach) * COMPLETES_AT);
   turn.motion = {
     kind: "released",
     target: completes ? 2 * pageWidth : 0,

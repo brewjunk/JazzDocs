@@ -54,7 +54,14 @@ const DRAG_STARTS_AT = 5;
 const FADE_TURNS_AT = 0.42;
 
 type Drag =
-  | { kind: "pan"; x: number; y: number; from: { x: number; y: number } }
+  | {
+      kind: "pan";
+      x: number;
+      y: number;
+      from: { x: number; y: number };
+      /** Whether it is clear that the user does not want to turn the page. */
+      isDecided: boolean;
+    }
   | {
       kind: "turn";
       x: number;
@@ -345,6 +352,7 @@ export class PdfReading {
     this.curl.draw({
       screen,
       paper,
+      zoom: this.currentZoom,
       direction,
       center: {
         x: Math.floor(screen.width / 2) + pan.x + this.shift,
@@ -390,8 +398,8 @@ export class PdfReading {
 
   /** The user puts a finger down, or presses the mouse button. */
   startDrag(x: number, y: number): void {
-    if (this.isZoomed) {
-      this.drag = { kind: "pan", x, y, from: this.pan };
+    if (this.isZoomed && !this.turn) {
+      this.drag = { kind: "pan", x, y, from: this.pan, isDecided: false };
       return;
     }
     this.drag = { kind: "turn", x, y, from: 0, gain: 1.3, tilt: null, samples: [] };
@@ -409,6 +417,15 @@ export class PdfReading {
     const dx = x - drag.x;
     const dy = y - drag.y;
     if (drag.kind === "pan") {
+      if (!drag.isDecided) {
+        if (Math.hypot(dx, dy) < DRAG_STARTS_AT) return;
+        drag.isDecided = true;
+        if (this.turnsZoomedPage(dx, dy)) {
+          this.drag = { kind: "turn", x: drag.x, y: drag.y, from: 0, gain: 1.3, tilt: null, samples: [] };
+          this.moveDrag(x, y, at);
+          return;
+        }
+      }
       this.currentPan = { x: drag.from.x + dx, y: drag.from.y + dy };
       return;
     }
@@ -425,17 +442,30 @@ export class PdfReading {
     this.requestFrame();
   }
 
+  /**
+   * Whether a drag on the zoomed book turns the page. It does when it goes sideways and the outer
+   * edge of that page can be seen. Otherwise there is more of the page to move to.
+   */
+  private turnsZoomedPage(dx: number, dy: number): boolean {
+    if (Math.abs(dx) <= Math.abs(dy)) return false;
+    const direction: TurnDirection = dx < 0 ? 1 : -1;
+    const to = this.restingSpread + direction;
+    if (to < 0 || to > lastSpread(this.pageCount)) return false;
+    const spine = this.pan.x + this.shift;
+    return this.paper.width + spine * direction <= this.screen.width / 2;
+  }
+
   private startDraggedTurn(drag: Extract<Drag, { kind: "turn" }>, dx: number): boolean {
-    const { paper, screen } = this;
+    const { paper, screen, pan } = this;
     if (Math.abs(dx) < DRAG_STARTS_AT || this.starting !== null) return false;
     const direction: TurnDirection = dx < 0 ? 1 : -1;
     if (!this.pictures.isReady(this.neededFor(this.restingSpread + direction))) return false;
     const half = paper.height / 2;
-    const grip = clamp(drag.y - screen.height / 2, -half, half);
+    const grip = clamp(drag.y - screen.height / 2 - pan.y, -half, half);
     const turn = this.begin(this.restingSpread + direction, grip, (grip / half) * 0.34);
     if (!turn) return false;
     // The corner follows the pointer from where the user took the page.
-    const fromSpine = (drag.x - screen.width / 2 - this.shift) * direction;
+    const fromSpine = (drag.x - screen.width / 2 - pan.x - this.shift) * direction;
     drag.gain = fromSpine > 0 ? clamp((2 * paper.width) / (fromSpine + paper.width), 1, 2) : 1.7;
     drag.tilt = turn.tilt;
     return true;
@@ -445,7 +475,8 @@ export class PdfReading {
     const { drag, turn } = this;
     this.drag = null;
     if (drag?.kind !== "turn" || turn?.motion.kind !== "held") return;
-    releaseTurn(turn, releaseVelocity(drag.samples, at), this.paper.width);
+    const velocity = releaseVelocity(drag.samples, at);
+    releaseTurn(turn, velocity, this.paper.width, this.screen.width / 2);
     this.requestFrame();
   }
 
@@ -454,7 +485,10 @@ export class PdfReading {
   }
 
   panBy(dx: number, dy: number): void {
-    if (this.isZoomed) this.currentPan = { x: this.pan.x + dx, y: this.pan.y + dy };
+    if (!this.isZoomed) return;
+    this.currentPan = { x: this.pan.x + dx, y: this.pan.y + dy };
+    // Nothing else draws a page that is held still.
+    if (this.turn) this.requestFrame();
   }
 
   /** Zooms around a point on the screen. */

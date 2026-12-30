@@ -8,6 +8,8 @@ export interface CurlScene {
   /** Where the middle of the book is on the screen. */
   center: { x: number; y: number };
   paper: BookSize;
+  /** Moves the eye back along with the zoom, so that the page bends the same at every size. */
+  zoom: number;
   direction: TurnDirection;
   fold: PageFold;
   /** The pages that lie flat below the turning one. */
@@ -60,11 +62,11 @@ float shadowAt(vec2 q) {
 }`;
 
 const PLACE = `
-uniform vec2 uScreen, uCenter; uniform float uDirection;
+uniform vec2 uScreen, uCenter; uniform float uDirection, uZoom;
 vec4 place(vec3 p) {
   vec2 c = ((uCenter + vec2(p.x*uDirection, p.y)) / uScreen)*2. - 1.;
-  float w = 1. - p.z/2600.;
-  return vec4(c.x, -c.y, -p.z/4000.*w, w);
+  float z = p.z/uZoom; float w = 1. - z/2600.;
+  return vec4(c.x, -c.y, -z/4000.*w, w);
 }`;
 
 const BELOW_VERTEX = `
@@ -245,6 +247,7 @@ export class PdfPageCurl {
     gl.uniform2f(uniforms.uScreen ?? null, screen.width, screen.height);
     gl.uniform2f(uniforms.uCenter ?? null, center.x, center.y);
     gl.uniform1f(uniforms.uDirection ?? null, scene.direction);
+    gl.uniform1f(uniforms.uZoom ?? null, scene.zoom);
     gl.uniform2f(uniforms.uPage ?? null, paper.width, paper.height);
     gl.uniform2f(uniforms.uNormal ?? null, fold.normal.x, fold.normal.y);
     gl.uniform1f(uniforms.uFold ?? null, fold.position);
