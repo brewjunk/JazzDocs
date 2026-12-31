@@ -3,7 +3,7 @@ use super::guardrails::{
     validate_pdf_file_on_disk, validate_pdf_page_count, validate_pdf_page_dimensions,
 };
 use super::types::*;
-use super::worker::{temp_atomic_pdf_path, OpenPdfEntry};
+use super::worker::OpenPdfEntry;
 use crate::core::CoreError;
 use pdfium_render::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -145,20 +145,14 @@ pub(super) fn extract_pages_to_file<'a>(
             })?;
     }
 
-    let tmp_path = temp_atomic_pdf_path(output_path);
-    if let Err(err) = extracted.save_to_file(&tmp_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Pdf(format!(
+    let bytes = extracted.save_to_bytes().map_err(|err| {
+        CoreError::Pdf(format!(
             "Failed to save extracted PDF Document '{}': {err}",
             output_path.display()
-        )));
-    }
+        ))
+    })?;
     drop(extracted);
-
-    if let Err(err) = std::fs::rename(&tmp_path, output_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CoreError::Io(err));
-    }
+    crate::fs_util::write_document_atomic(output_path, &bytes)?;
     Ok(())
 }
 

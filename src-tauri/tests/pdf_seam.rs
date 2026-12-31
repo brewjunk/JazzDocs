@@ -2443,3 +2443,106 @@ fn opens_and_renders_action_embedded_pdf_without_executing_javascript_or_launch_
     core.pdf().close_pdf_document(&doc.doc_id);
 }
 
+#[test]
+fn embed_and_extract_reject_readonly_target_without_modifying_it() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let docs_dir = TempDir::new().expect("temp docs dir");
+    let core = AppCore::new(data_dir.path().to_path_buf()).expect("init core");
+
+    let source_pdf = canonical_path(&docs_dir).join("readonly-source.pdf");
+    write_test_pdf(
+        &source_pdf,
+        &[
+            PageSpec::letter(vec!["Page One".to_string()]),
+            PageSpec::letter(vec!["Page Two".to_string()]),
+        ],
+        None,
+    );
+    let source_bytes_before = std::fs::read(&source_pdf).expect("read source pdf");
+
+    let extract_target = canonical_path(&docs_dir).join("readonly-extract.pdf");
+    write_test_pdf(
+        &extract_target,
+        &[PageSpec::letter(vec!["Original Target".to_string()])],
+        None,
+    );
+    let target_bytes_before = std::fs::read(&extract_target).expect("read extract target");
+
+    let mut source_perms = std::fs::metadata(&source_pdf).expect("source meta").permissions();
+    source_perms.set_readonly(true);
+    std::fs::set_permissions(&source_pdf, source_perms).expect("set source readonly");
+
+    let mut target_perms = std::fs::metadata(&extract_target).expect("target meta").permissions();
+    target_perms.set_readonly(true);
+    std::fs::set_permissions(&extract_target, target_perms).expect("set target readonly");
+
+    let opened = core
+        .open_pdf_document(&source_pdf, None)
+        .expect("open readonly PDF");
+    let doc = match opened {
+        OpenPdfResponse::Opened { document } => document,
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let overlay_data = PdfOverlayData {
+        bookmarks: vec![PdfBookmarkItem {
+            id: "ro-bm-1".to_string(),
+            title: "Should not embed into read-only PDF".to_string(),
+            page_index: Some(0),
+            y_pt: Some(700.0),
+            children: Vec::new(),
+        }],
+        ..PdfOverlayData::default()
+    };
+
+    let embed_err = core
+        .pdf()
+        .embed_pdf_document(&doc.doc_id, overlay_data)
+        .expect_err("embedding into a read-only PDF must fail");
+    assert!(
+        matches!(&embed_err, CoreError::Io(io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied),
+        "expected PermissionDenied for read-only embed, got {embed_err:?}"
+    );
+    assert_eq!(
+        std::fs::read(&source_pdf).expect("re-read source pdf"),
+        source_bytes_before,
+        "read-only source PDF must remain unchanged"
+    );
+
+    let extract_err = core
+        .pdf()
+        .extract_pdf_pages(&doc.doc_id, &[0], &extract_target)
+        .expect_err("extracting over a read-only PDF must fail");
+    assert!(
+        matches!(&extract_err, CoreError::Io(io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied),
+        "expected PermissionDenied for read-only extract, got {extract_err:?}"
+    );
+    assert_eq!(
+        std::fs::read(&extract_target).expect("re-read extract target"),
+        target_bytes_before,
+        "read-only extract target PDF must remain unchanged"
+    );
+
+    let stray_temps: Vec<_> = std::fs::read_dir(docs_dir.path())
+        .expect("read docs dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(stray_temps.is_empty(), "no stray .tmp files should remain: {stray_temps:?}");
+
+    core.pdf().close_pdf_document(&doc.doc_id);
+
+    // Restore write permissions so TempDir cleanup succeeds on Windows.
+    #[cfg(windows)]
+    {
+        #[allow(clippy::permissions_set_readonly_false)]
+        for path in [&source_pdf, &extract_target] {
+            if let Ok(meta) = std::fs::metadata(path) {
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+    }
+}
+

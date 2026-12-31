@@ -71,19 +71,29 @@ pub fn write_document_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_file(target, bytes, true)
 }
 
-fn replace_file(target: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    // Renaming could replace a read-only file, which writing to it never did.
+/// Rejects replacing a read-only file, which writing in place would never have allowed.
+pub fn check_not_readonly(target: &Path) -> io::Result<()> {
     if fs::metadata(target).is_ok_and(|metadata| metadata.permissions().readonly()) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{} is read-only", target.display()),
         ));
     }
+    Ok(())
+}
+
+/// Writes `bytes` to a new file and flushes it to disk (`sync_all`).
+pub fn write_synced_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_new_file(path, bytes, true)
+}
+
+fn replace_file(target: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    check_not_readonly(target)?;
     let tmp_path = temp_sibling_path(target, "jazzdocs");
     let result = write_new_file(&tmp_path, bytes, sync)
         .and_then(|()| rename_over(&tmp_path, target));

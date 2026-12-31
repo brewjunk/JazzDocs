@@ -407,12 +407,13 @@ fn embed_document_and_reload<'a>(
         .get(&doc_id)
         .ok_or_else(|| CoreError::Pdf(format!("PDF Document '{doc_id}' is not open")))?;
     let path = entry.path.clone();
+    crate::fs_util::check_not_readonly(&path)?;
     let tmp_path = temp_atomic_pdf_path(&path);
 
     let written = embedded_document_bytes(&path, entry.password.as_deref(), pdfium, data, None)
     .and_then(|bytes| {
         // On disk for certain before it replaces the document further down.
-        crate::fs_util::write_document_atomic(&tmp_path, &bytes)?;
+        crate::fs_util::write_synced_file(&tmp_path, &bytes)?;
         drop(bytes);
         let embedded = load_pdf_from_disk(pdfium, &tmp_path, None).map_err(|_| {
             CoreError::Pdf(format!(
@@ -428,7 +429,7 @@ fn embed_document_and_reload<'a>(
     let (embedded, document) = match written {
         Ok(written) => written,
         Err(err) => {
-            let _ = std::fs::remove_file(&tmp_path);
+            let _ = crate::fs_util::remove_if_exists(&tmp_path);
             return Err(err);
         }
     };
@@ -444,11 +445,12 @@ fn embed_document_and_reload<'a>(
         if read_file_stamp(&path) != expected_stamp {
             return Ok(false);
         }
+        crate::fs_util::check_not_readonly(&path)?;
         std::fs::rename(&tmp_path, &path).map(|()| true)
     });
     if !matches!(is_replaced, Ok(true)) {
         drop(embedded);
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = crate::fs_util::remove_if_exists(&tmp_path);
         if let Ok(reopened) = load_pdf_from_disk(pdfium, &path, None) {
             let mut entry = OpenPdfEntry::new(reopened, path, None);
             let (page_specs, text_edits) = previous.unwrap_or_default();

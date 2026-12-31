@@ -98,17 +98,12 @@ impl PdfOverlaySnapshot {
 
 pub fn canonical_pdf_path(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let raw = resolved.to_string_lossy();
-    let stripped = if cfg!(windows) {
-        raw.strip_prefix(r"\\?\").unwrap_or(&raw)
-    } else {
-        raw.as_ref()
-    };
-    fs_util::normalize_path_key(stripped)
+    let stripped = crate::ipc_validation::strip_windows_verbatim_prefix(resolved);
+    fs_util::normalize_path_key(&stripped.to_string_lossy())
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, CoreError> {
-    let file = File::open(path)?;
+    let file = fs_util::retry_while_locked(|| File::open(path))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -197,9 +192,33 @@ pub fn write_overlay(
 pub fn delete_overlay(app_data_dir: &Path, path: &Path) -> Result<bool, CoreError> {
     let canonical = canonical_pdf_path(path);
     let overlay_path = overlay_file_path(app_data_dir, &canonical);
-    if !overlay_path.exists() {
-        return Ok(false);
+    match fs_util::retry_while_locked(|| fs::remove_file(&overlay_path)) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
     }
-    fs::remove_file(&overlay_path)?;
-    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_and_verbatim_paths_produce_consistent_overlay_keys() {
+        let unc = canonical_pdf_path(Path::new(r"\\Server\Share\Folder\Report.pdf"));
+        let verbatim_unc =
+            canonical_pdf_path(Path::new(r"\\?\UNC\Server\Share\Folder\Report.pdf"));
+        assert_eq!(unc, r"\\server\share\folder\report.pdf");
+        assert_eq!(
+            verbatim_unc, unc,
+            "verbatim UNC prefix must normalize to \\\\server\\share\\... instead of unc\\..."
+        );
+
+        let drive = canonical_pdf_path(Path::new(r"C:\NonExistentJazzDocsDir\Doc.pdf"));
+        let verbatim_drive =
+            canonical_pdf_path(Path::new(r"\\?\C:\NonExistentJazzDocsDir\Doc.pdf"));
+        assert_eq!(drive, r"c:\nonexistentjazzdocsdir\doc.pdf");
+        assert_eq!(verbatim_drive, drive);
+    }
 }
