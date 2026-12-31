@@ -47,9 +47,8 @@ function Save-LargestIconFrame {
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $tauriDir = Join-Path $repoRoot "src-tauri"
-$confPath = Join-Path $tauriDir "tauri.conf.json"
-$conf = Get-Content $confPath -Raw | ConvertFrom-Json
-$rawVersion = [string]$conf.version
+. (Join-Path $PSScriptRoot "versions.ps1")
+$rawVersion = Get-SharedVersion $repoRoot
 $msixVersion = if ($rawVersion.Split('.').Count -eq 3) { "$rawVersion.0" } else { $rawVersion }
 
 $requiredIcons = @("StoreLogo.png", "Square44x44Logo.png", "Square150x150Logo.png")

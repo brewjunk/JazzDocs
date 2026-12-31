@@ -308,7 +308,7 @@
       {@render tool("Underline", "Underline selected text", activeTool === "underline", onSelectUnderline, "underline")}
       {@render tool("Strikethrough", "Strikethrough selected text", activeTool === "strikethrough", onSelectStrikethrough, "strikethrough")}
     {/snippet}
-    {@render ribbonGroup("text", "Text", "Text markup tools", textTools)}
+    {@render ribbonGroup("text", "Text", "Text annotation tools", textTools)}
 
     {#snippet drawTools()}
       {@render tool("Highlight Brush", "Highlight Brush: brush transparent color over anything (hold Shift for straight line)", activeTool === "highlightBrush", onToggleHighlightBrush, "highlightBrush", activeBrushColor)}
@@ -424,7 +424,7 @@
               data-testid="edit-text-empty-hint"
               class="text-[11px] text-amber-700 dark:text-amber-400"
             >
-              No editable text blocks detected on this page (scanned or outlined PDF). Use Text Box to add text.
+              No editable text blocks detected on this page (scanned or outlined PDF Document). Use Text Box to add text.
             </span>
           {:else}
             {@render hint("Click any highlighted text block on the page to edit it in-place")}

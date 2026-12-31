@@ -20,7 +20,7 @@ async function editNote(user: ReturnType<typeof userEvent.setup>, text: string) 
   await user.click(screen.getByRole("button", { name: "View" }));
   await user.click(screen.getByRole("menuitemcheckbox", { name: /Split View/i }));
   replaceRawPaneText(
-    await screen.findByRole("textbox", { name: /Raw Markdown split pane/i }),
+    await screen.findByRole("textbox", { name: /Split View/i }),
     text,
   );
 }

@@ -1565,7 +1565,7 @@ describe("PDF Overlay — Non-Destructive Persistence, Embed, Copy & Hash-Confli
     await screen.findByTestId("pdf-viewer-viewport");
     expect(screen.getByText("Overlay Bookmark")).toBeInTheDocument();
     expect(screen.getByText("Second Overlay Bookmark")).toBeInTheDocument();
-    expect(screen.getByText(/PDF Overlay mode active/i)).toBeInTheDocument();
+    expect(screen.getByText(/Overlay Mode active/i)).toBeInTheDocument();
   });
 
   it("supports one-click Embed into PDF and Save a Copy actions", async () => {

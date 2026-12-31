@@ -79,7 +79,10 @@ try {
     $bannedPatterns = @(
         @{ Pattern = '(?i)\bOpen File\b'; Replace = 'Open Document' },
         @{ Pattern = '(?i)\bFile copied\b'; Replace = 'Document copied' },
-        @{ Pattern = '(?i)\bSticky note\b'; Replace = 'Note' }
+        @{ Pattern = '(?i)\bSticky note\b'; Replace = 'Note' },
+        @{ Pattern = '(?i)\braw (?:Markdown )?split pane\b'; Replace = 'Split View' },
+        @{ Pattern = '(?i)\bmarkup tools\b'; Replace = 'annotation tools' },
+        @{ Pattern = '(?i)\bAttach File\b'; Replace = 'Attach Document' }
     )
     $glossaryHits = @()
     foreach ($file in $uiFiles) {

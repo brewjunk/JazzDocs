@@ -131,7 +131,7 @@
         markdown({ codeLanguages: languages }),
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({
-          "aria-label": "Raw Markdown split pane",
+          "aria-label": "Split View",
           "aria-multiline": "true",
         }),
         themeCompartment.of(buildThemeExtension(theme)),

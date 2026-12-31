@@ -92,7 +92,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     });
   });
 
-  it("toggles a synchronized side-by-side raw Markdown split pane and syncs edits in both directions", async () => {
+  it("toggles a synchronized side-by-side Split View and syncs edits in both directions", async () => {
     const fake = createFakeIpc({
       files: { "C:/Docs/split.md": "# Heading\n\n- [ ] Task A" },
       nextOpenPath: "C:/Docs/split.md",
@@ -105,7 +105,7 @@ describe("Live Inline GFM Markdown Editor", () => {
       name: /Markdown Document editor/i,
     });
     expect(
-      screen.queryByRole("textbox", { name: /Raw Markdown split pane/i }),
+      screen.queryByRole("textbox", { name: /Split View/i }),
     ).not.toBeInTheDocument();
 
     // Open split pane via View menu
@@ -113,7 +113,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     await user.click(screen.getByRole("menuitemcheckbox", { name: /Split View/i }));
 
     const rawPane = await screen.findByRole("textbox", {
-      name: /Raw Markdown split pane/i,
+      name: /Split View/i,
     });
     expect(rawPane.textContent).toContain("# Heading");
     expect(rawPane.textContent).toContain("- [ ] Task A");
@@ -146,7 +146,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(screen.getByRole("menuitemcheckbox", { name: /Split View/i }));
     expect(
-      screen.queryByRole("textbox", { name: /Raw Markdown split pane/i }),
+      screen.queryByRole("textbox", { name: /Split View/i }),
     ).not.toBeInTheDocument();
     expect(inlineEditor.querySelector("h2")?.textContent).toBe("Updated Heading");
   });
@@ -166,12 +166,12 @@ describe("Live Inline GFM Markdown Editor", () => {
     expect(fake.contextMenuItem).toEqual({ label: "Split View", checked: false });
 
     await user.click(splitView);
-    expect(await screen.findByRole("textbox", { name: /Raw Markdown split pane/i })).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: /Split View/i })).toBeInTheDocument();
     expect(fake.contextMenuItem).toEqual({ label: "Split View", checked: true });
 
     fake.pickContextMenuItem();
     await waitFor(() => expect(splitView).not.toBeChecked());
-    expect(screen.queryByRole("textbox", { name: /Raw Markdown split pane/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Split View/i })).not.toBeInTheDocument();
   });
 
   it("supports multi-step Ctrl+Z / Ctrl+Y Undo and Redo across inline and split-pane edits", async () => {
@@ -203,7 +203,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(screen.getByRole("menuitemcheckbox", { name: /Split View/i }));
     const rawPane = await screen.findByRole("textbox", {
-      name: /Raw Markdown split pane/i,
+      name: /Split View/i,
     });
     replaceRawPaneText(rawPane, "- [x] First\n- [x] Second");
 
@@ -351,7 +351,7 @@ describe("Live Inline GFM Markdown Editor", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("styles both the inline canvas and raw split pane cleanly in Light Mode and Dark Mode", async () => {
+  it("styles both the inline canvas and Split View cleanly in Light Mode and Dark Mode", async () => {
     const fake = createFakeIpc({
       initialTheme: "light",
       files: { "C:/Docs/theme.md": "# Theme Check" },
@@ -421,7 +421,7 @@ describe("Live Inline GFM Markdown Editor", () => {
 });
 
 describe("Windows line endings", () => {
-  it("adds no blank lines to the raw split pane and keeps them when saving", async () => {
+  it("adds no blank lines to Split View and keeps them when saving", async () => {
     const fake = createFakeIpc({
       files: { "C:/Docs/crlf.md": "# Title\r\n\r\nOne\r\nTwo\r\n" },
       nextOpenPath: "C:/Docs/crlf.md",
@@ -432,7 +432,7 @@ describe("Windows line endings", () => {
     await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(screen.getByRole("menuitemcheckbox", { name: /Split View/i }));
-    const rawPane = await screen.findByRole("textbox", { name: /Raw Markdown split pane/i });
+    const rawPane = await screen.findByRole("textbox", { name: /Split View/i });
 
     const view = EditorView.findFromDOM(rawPane)!;
     expect(view.state.doc.toString()).toBe("# Title\n\nOne\nTwo\n");
@@ -524,11 +524,11 @@ describe("Several open Documents", () => {
     expect(task()).not.toBeChecked();
   });
 
-  it("keeps the undo steps of the raw split pane for each Document", async () => {
+  it("keeps the undo steps of Split View for each Document", async () => {
     const { user, show } = await openAll([A, PDF, B]);
     await show(A);
     await user.click(screen.getByRole("switch", { name: "Split View" }));
-    const rawPane = () => screen.getByRole("textbox", { name: /Raw Markdown split pane/i });
+    const rawPane = () => screen.getByRole("textbox", { name: /Split View/i });
     replaceRawPaneText(rawPane(), "- [ ] Raw A");
     await show(B);
     replaceRawPaneText(rawPane(), "- [ ] Raw B");

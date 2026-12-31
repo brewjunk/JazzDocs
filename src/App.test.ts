@@ -10,7 +10,7 @@ async function editViaSplitPane(
   nextMarkdown: string,
 ) {
   let rawPane = screen.queryByRole("textbox", {
-    name: /Raw Markdown split pane/i,
+    name: /Split View/i,
   });
   if (!rawPane) {
     await user.click(screen.getByRole("button", { name: "View" }));
@@ -18,7 +18,7 @@ async function editViaSplitPane(
       screen.getByRole("menuitemcheckbox", { name: /Split View/i }),
     );
     rawPane = await screen.findByRole("textbox", {
-      name: /Raw Markdown split pane/i,
+      name: /Split View/i,
     });
   }
   replaceRawPaneText(rawPane, nextMarkdown);
@@ -1489,7 +1489,7 @@ describe("Titlebar Polish, Help Menu, About Modal & Jazz Branding", () => {
 });
 
 describe("New from Template (Markdown)", () => {
-  it("opens Template Picker, navigates with keyboard, live-previews title/date, creates file, and protects against overwrite", async () => {
+  it("opens Template Picker, navigates with keyboard, live-previews title/date, creates a Document, and protects against overwrite", async () => {
     const fake = createFakeIpc({
       files: {
         "C:/Docs/existing.md": "# Existing Content\n",

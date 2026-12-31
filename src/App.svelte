@@ -1198,7 +1198,7 @@
     >
       <span>
         {activePdfSession.overlayMode
-          ? "PDF Overlay mode active: saves stay non-destructive."
+          ? "Overlay Mode active: saves stay non-destructive."
           : "PDF Overlay active: source PDF is unmodified."}
       </span>
       <div class="flex shrink-0 items-center gap-2">

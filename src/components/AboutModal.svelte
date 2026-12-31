@@ -56,7 +56,7 @@
       </h3>
       <ul class="mt-1.5 space-y-1 text-zinc-600 dark:text-zinc-400">
         <li>• Native PDF viewing, annotations, text/page edits{canPrintAndShare() ? ", bookmarks & printing" : " & bookmarks"}</li>
-        <li>• Live inline Markdown editor with raw split pane &amp; PDF export</li>
+        <li>• Live inline Markdown editor with Split View &amp; PDF export</li>
         <li>• Local-first overlays{canPrintAndShare() ? ", crash recovery & zero-auth sharing" : " & crash recovery"}</li>
       </ul>
     </div>

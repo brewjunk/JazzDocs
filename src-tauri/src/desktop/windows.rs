@@ -469,7 +469,7 @@ mod win {
             .arg(format!("/select,{}", normalized.display()))
             .spawn()
             .map_err(|e| {
-                CoreError::Desktop(format!("Failed to reveal file in Explorer: {e}"))
+                CoreError::Desktop(format!("Failed to reveal Document in Explorer: {e}"))
             })?;
         Ok(())
     }
@@ -541,7 +541,7 @@ mod win {
         let h_mem = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes) };
         if h_mem.is_null() {
             return Err(CoreError::Desktop(
-                "Failed to allocate clipboard memory for file attachment.".to_string(),
+                "Failed to allocate clipboard memory for Document attachment.".to_string(),
             ));
         }
 
@@ -550,7 +550,7 @@ mod win {
         if locked.is_null() {
             unsafe { GlobalFree(h_mem) };
             return Err(CoreError::Desktop(
-                "Failed to lock clipboard memory for file attachment.".to_string(),
+                "Failed to lock clipboard memory for Document attachment.".to_string(),
             ));
         }
 
@@ -608,7 +608,7 @@ mod win {
         if unsafe { SetClipboardData(CF_HDROP, h_mem) }.is_null() {
             unsafe { GlobalFree(h_mem) };
             return Err(CoreError::Desktop(
-                "Failed to write file to Windows clipboard (CF_HDROP).".to_string(),
+                "Failed to write Document to Windows clipboard (CF_HDROP).".to_string(),
             ));
         }
 

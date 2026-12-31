@@ -8,7 +8,6 @@ import {
   MOTION_DURATION,
   prefersReducedMotion,
   sheetDrop,
-  stripSlide,
 } from "./motion";
 
 describe("motion helpers", () => {
@@ -27,7 +26,6 @@ describe("motion helpers", () => {
     expect(sheetDrop(el).duration).toBe(0);
     expect(menuPop(el).duration).toBe(0);
     expect(floatingPop(el).duration).toBe(0);
-    expect(stripSlide(el).duration).toBe(0);
     expect(drawerSlide(el, { side: "left" }).duration).toBe(0);
     expect(drawerSlide(el, { side: "right" }).duration).toBe(0);
   });

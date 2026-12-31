@@ -6,7 +6,6 @@ export const MOTION_DURATION = {
   backdrop: 150,
   floating: 150,
   modal: 165,
-  strip: 165,
   sheet: 175,
   drawer: 180,
 } as const;
@@ -102,22 +101,6 @@ export function floatingPop(
     easing: quintOut,
     css: (t, u) =>
       `opacity: ${t}; transform: translateY(${u * y}px) scale(${0.96 + 0.04 * t});`,
-  };
-}
-
-export function stripSlide(
-  node: Element,
-  params?: { duration?: number },
-): TransitionConfig {
-  if (prefersReducedMotion()) {
-    return { duration: 0 };
-  }
-  const height = node.getBoundingClientRect().height || 40;
-  return {
-    duration: params?.duration ?? MOTION_DURATION.strip,
-    easing: cubicOut,
-    css: (t, u) =>
-      `overflow: hidden; max-height: ${t * height}px; opacity: ${Math.min(1, t * 1.35)}; transform: translateY(${u * -4}px);`,
   };
 }
 
