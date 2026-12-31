@@ -95,4 +95,78 @@ describe("withOrderedWrites", () => {
     release[1]();
     await finished;
   });
+
+  it("serializes beginRecoverySession on the recovery queue before markCleanShutdown", async () => {
+    const { fake, ipc, started, release } = slowDisk();
+    const begin = fake.ipc.beginRecoverySession;
+    fake.ipc.beginRecoverySession = async () => {
+      started.push("begin");
+      await new Promise<void>((resolve) => {
+        release.push(() => resolve());
+      });
+      return begin();
+    };
+    fake.ipc.markCleanShutdown = async () => {
+      started.push("clean");
+    };
+
+    const beginPromise = ipc.beginRecoverySession();
+    const cleanPromise = ipc.markCleanShutdown();
+    let isFinished = false;
+    const finished = ipc.writesFinished().then(() => {
+      isFinished = true;
+    });
+    await settle();
+    expect(started).toEqual(["begin"]);
+    expect(isFinished).toBe(false);
+
+    release[0]();
+    await Promise.all([beginPromise, cleanPromise, finished]);
+    expect(started).toEqual(["begin", "clean"]);
+    expect(isFinished).toBe(true);
+  });
+
+  it("waits for savePdfCopy and extractPdfPages before closing the same PDF Document", async () => {
+    const { fake, ipc, started, release } = slowDisk();
+    const wait = (name: string) => {
+      started.push(name);
+      return new Promise<void>((resolve) => {
+        release.push(() => resolve());
+      });
+    };
+    fake.ipc.savePdfCopy = (_docId, outputPath) => wait(`copy:${outputPath}`);
+    fake.ipc.extractPdfPages = (_docId, _pages, outputPath) => wait(`extract:${outputPath}`);
+    fake.ipc.closePdfDocument = (docId) => {
+      started.push(`close:${docId}`);
+      return Promise.resolve();
+    };
+
+    const emptyOverlay = {
+      overlayMode: false,
+      annotations: [],
+      bookmarks: [],
+      formFields: [],
+      images: [],
+      textEdits: [],
+      pageSpecs: null,
+    };
+    const copy = ipc.savePdfCopy("doc-1", "C:/Docs/copy.pdf", emptyOverlay);
+    const extract = ipc.extractPdfPages("doc-1", [0], "C:/Docs/extract.pdf");
+    const close = ipc.closePdfDocument("doc-1");
+    await settle();
+    expect(started).toEqual(["copy:C:/Docs/copy.pdf"]);
+
+    release[0]();
+    await copy;
+    await settle();
+    expect(started).toEqual(["copy:C:/Docs/copy.pdf", "extract:C:/Docs/extract.pdf"]);
+
+    release[1]();
+    await Promise.all([extract, close]);
+    expect(started).toEqual([
+      "copy:C:/Docs/copy.pdf",
+      "extract:C:/Docs/extract.pdf",
+      "close:doc-1",
+    ]);
+  });
 });

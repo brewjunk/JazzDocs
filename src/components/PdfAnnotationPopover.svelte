@@ -133,6 +133,7 @@
         {/each}
       </div>
       {#if isBrush}
+        {const brushOpacity = $derived(annotations.shownOpacity(selected, HIGHLIGHT_BRUSH_OPACITY))}
         <div class="mt-2 flex items-center gap-2">
           <span class="text-[11px] text-zinc-500 dark:text-zinc-400">Opacity</span>
           <input
@@ -141,16 +142,21 @@
             min={Math.round(MIN_HIGHLIGHT_BRUSH_OPACITY * 100)}
             max={Math.round(MAX_HIGHLIGHT_BRUSH_OPACITY * 100)}
             step={5}
-            value={Math.round((selected.opacity ?? HIGHLIGHT_BRUSH_OPACITY) * 100)}
+            value={Math.round(brushOpacity * 100)}
             oninput={(e) =>
-              annotations.setInkOpacity(
+              annotations.previewInkOpacity(
+                selected.id,
+                Number((e.currentTarget as HTMLInputElement).value) / 100,
+              )}
+            onchange={(e) =>
+              annotations.commitInkOpacity(
                 selected.id,
                 Number((e.currentTarget as HTMLInputElement).value) / 100,
               )}
             class="h-1.5 flex-1 cursor-pointer accent-zinc-800 dark:accent-zinc-200"
           />
           <span class="w-8 text-right text-[11px] tabular-nums text-zinc-600 dark:text-zinc-300">
-            {Math.round((selected.opacity ?? HIGHLIGHT_BRUSH_OPACITY) * 100)}%
+            {Math.round(brushOpacity * 100)}%
           </span>
         </div>
       {/if}

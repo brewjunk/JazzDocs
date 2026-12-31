@@ -37,6 +37,7 @@ import type {
   ShareDocumentResponse,
   Theme,
 } from "../lib/ipc";
+import { pathsEqual } from "../lib/paths";
 import { cloneAnnotations } from "../lib/pdfAnnotations";
 import { cloneBookmarkTree } from "../lib/pdfBookmarks";
 import {
@@ -1189,7 +1190,7 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
       if (!entry) {
         throw new Error(`PDF Document '${docId}' is not open`);
       }
-      if (entry.path.toLowerCase() === outputPath.toLowerCase()) {
+      if (pathsEqual(entry.path, outputPath)) {
         throw new Error(
           "Choose a different path for Save a Copy, or use Embed into PDF to update the original PDF Document.",
         );

@@ -462,11 +462,9 @@
     openMenu = null;
     const tab = activeTab;
     if (!tab) return;
-    if (tab.kind === "pdf" && (tab.session.locked || !tab.session.docId)) return;
 
     if (tab.kind === "pdf") {
-      await pdfViewerRef?.commitPendingEdits();
-      if (!documents.find(tab.id)) return;
+      if (!(await saving.committedPdf(tab))) return;
     }
 
     const path = tabPath(tab);
@@ -563,11 +561,11 @@
     }
   }
 
-  function handleTogglePageManager() {
+  async function handleTogglePageManager() {
     openMenu = null;
-    if (!activePdfSession || activePdfSession.locked) return;
-    void pdfViewerRef?.commitPendingEdits();
-    activePdfSession.pageManagerOpen = !activePdfSession.pageManagerOpen;
+    const session = await saving.committedPdf();
+    if (!session) return;
+    session.pageManagerOpen = !session.pageManagerOpen;
   }
 
   function handleZoomIn() {

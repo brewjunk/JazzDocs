@@ -78,7 +78,7 @@
               d={buildSmoothSvgPath(stroke, layout.width, layout.height)}
               fill="none"
               stroke={annot.color}
-              stroke-opacity={annot.opacity ?? 1}
+              stroke-opacity={annotations.shownOpacity(annot)}
               stroke-width={(annot.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) * scale}
               stroke-linecap="round"
               stroke-linejoin="round"

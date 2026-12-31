@@ -82,6 +82,7 @@ export function withOrderedWrites(ipc: JazzDocsIpc): OrderedIpc {
     getLastPage: (path) => enqueue("lastPages", () => ipc.getLastPage(path)),
 
     // Each snapshot holds everything, so a slow disk only has to keep up with the latest.
+    beginRecoverySession: () => enqueue("recovery", () => ipc.beginRecoverySession()),
     saveRecoverySnapshot: (snapshot) =>
       enqueue("recovery", () => ipc.saveRecoverySnapshot(snapshot), true),
     clearRecoveryCache: () => enqueue("recovery", () => ipc.clearRecoveryCache()),
@@ -104,9 +105,13 @@ export function withOrderedWrites(ipc: JazzDocsIpc): OrderedIpc {
     exportMarkdownToPdf: (content, sourcePath, outputPath) =>
       enqueue(fileKey(outputPath), () => ipc.exportMarkdownToPdf(content, sourcePath, outputPath)),
     extractPdfPages: (docId, pageIndices, outputPath) =>
-      enqueue(fileKey(outputPath), () => ipc.extractPdfPages(docId, pageIndices, outputPath)),
+      enqueue(pdfKey(docId), () =>
+        enqueue(fileKey(outputPath), () => ipc.extractPdfPages(docId, pageIndices, outputPath)),
+      ),
     savePdfCopy: (docId, outputPath, data) =>
-      enqueue(fileKey(outputPath), () => ipc.savePdfCopy(docId, outputPath, data)),
+      enqueue(pdfKey(docId), () =>
+        enqueue(fileKey(outputPath), () => ipc.savePdfCopy(docId, outputPath, data)),
+      ),
 
     savePdfOverlay: (docId, data) =>
       enqueue(pdfKey(docId), () => ipc.savePdfOverlay(docId, data)),

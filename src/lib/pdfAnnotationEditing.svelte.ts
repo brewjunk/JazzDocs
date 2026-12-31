@@ -17,6 +17,7 @@ import {
   DEFAULT_TEXT_BOX_WIDTH_NORM,
   DEFAULT_UNDERLINE_COLOR,
   hasEditableText,
+  HIGHLIGHT_BRUSH_OPACITY,
   isHighlightBrushAnnotation,
   isTextMarkupKind,
   nextUniqueAnnotationId,
@@ -50,6 +51,8 @@ export class PdfAnnotationEditing {
   private selectedId = $state<string | null>(null);
   /** The text of the selected Annotation, as typed so far. */
   draft = $state("");
+  /** Live opacity preview while dragging the Highlight Brush opacity slider. */
+  private draftOpacity = $state<{ id: string; opacity: number } | null>(null);
   private lastDraftId: string | null = null;
   private lastDraftNote = "";
   private suppressNextClick = false;
@@ -96,6 +99,7 @@ export class PdfAnnotationEditing {
     this.pendingSelection = null;
     this.selectedId = null;
     this.draft = "";
+    this.draftOpacity = null;
     this.drag.cancel();
   }
 
@@ -110,6 +114,12 @@ export class PdfAnnotationEditing {
   /** Where the text box is shown, which differs from where it is stored while the user drags it. */
   shownRect(annot: PdfAnnotation): PdfNormalizedRect | null {
     return this.drag.rectOf(annot.id) ?? annot.rects[0] ?? null;
+  }
+
+  /** Opacity shown on screen, which differs from what is stored while dragging the slider. */
+  shownOpacity(annot: PdfAnnotation, fallback = 1): number {
+    if (this.draftOpacity?.id === annot.id) return this.draftOpacity.opacity;
+    return annot.opacity ?? fallback;
   }
 
   private find(id: string): PdfAnnotation | undefined {
@@ -163,12 +173,14 @@ export class PdfAnnotationEditing {
 
   /** Selects nothing any more, because something else is selected. Does not commit the draft. */
   deselect(): void {
+    this.commitInkOpacity();
     this.selectedId = null;
   }
 
   // Typed text
 
   commitText = (): void => {
+    this.commitInkOpacity();
     const current = this.selected;
     if (!current || !hasEditableText(current.kind) || this.draft === current.note) return;
     const note = this.draft;
@@ -327,10 +339,32 @@ export class PdfAnnotationEditing {
     return true;
   }
 
+  previewInkOpacity(id: string, opacity: number): void {
+    if (this.find(id)?.kind !== "ink") return;
+    this.draftOpacity = { id, opacity: clampHighlightBrushOpacity(opacity) };
+  }
+
+  commitInkOpacity(id?: string, opacity?: number): void {
+    const targetId = id ?? this.draftOpacity?.id;
+    const rawOpacity =
+      opacity ?? (this.draftOpacity && this.draftOpacity.id === targetId ? this.draftOpacity.opacity : undefined);
+    if (!targetId || rawOpacity === undefined) {
+      this.draftOpacity = null;
+      return;
+    }
+    if (this.draftOpacity?.id === targetId) {
+      this.draftOpacity = null;
+    }
+    const existing = this.find(targetId);
+    if (existing?.kind !== "ink") return;
+    const nextOpacity = clampHighlightBrushOpacity(rawOpacity);
+    if (Math.abs((existing.opacity ?? HIGHLIGHT_BRUSH_OPACITY) - nextOpacity) < 0.001) return;
+    this.change(targetId, { opacity: nextOpacity });
+  }
+
   setInkOpacity(id: string, opacity: number): void {
     this.commitText();
-    if (this.find(id)?.kind !== "ink") return;
-    this.change(id, { opacity: clampHighlightBrushOpacity(opacity) });
+    this.commitInkOpacity(id, opacity);
   }
 
   setInkWidth(id: string, widthPt: number): void {
@@ -359,6 +393,7 @@ export class PdfAnnotationEditing {
   delete = (id: string): void => {
     const { session } = this.host;
     if (!this.find(id)) return;
+    if (this.draftOpacity?.id === id) this.draftOpacity = null;
     if (this.selectedId === id) {
       this.selectedId = null;
       this.draft = "";

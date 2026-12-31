@@ -2113,3 +2113,66 @@ describe("PDF Document Viewer — Marked Text on Rotated Pages", () => {
     expect(struck.querySelector("span")!.className).toContain("w-[2px]");
   });
 });
+
+describe("PDF Document Viewer — Highlight Brush Opacity Drag Undo", () => {
+  it("previews opacity live while dragging and commits a single undo step on release", async () => {
+    const fake = createFakeIpc({
+      pdfs: {
+        "C:/Docs/brush.pdf": {
+          pages: [{ widthPt: 612, heightPt: 792, text: "Brush sample" }],
+          annotations: [
+            {
+              id: "brush-1",
+              kind: "ink",
+              pageIndex: 0,
+              color: "#FFF000",
+              opacity: 0.45,
+              strokeWidth: 16,
+              rects: [{ left: 0.2, top: 0.2, width: 0.4, height: 0.05 }],
+              inkStrokes: [
+                [
+                  { x: 0.2, y: 0.22 },
+                  { x: 0.6, y: 0.22 },
+                ],
+              ],
+              quotedText: "",
+              note: "",
+            },
+          ],
+        },
+      },
+      nextOpenPath: "C:/Docs/brush.pdf",
+    });
+
+    const user = userEvent.setup();
+    render(App, { props: { ipc: fake.ipc } });
+    await user.click(screen.getByRole("button", { name: "Open Document" }));
+    await screen.findByTestId("pdf-viewer-viewport");
+
+    const strokeGroup = await screen.findByRole("button", { name: /Highlight Brush/i });
+    await user.click(strokeGroup);
+
+    const slider = await screen.findByRole("slider", { name: "Selected brush opacity" });
+    const visiblePath = () => strokeGroup.querySelector('path[pointer-events="none"]');
+
+    expect(visiblePath()?.getAttribute("stroke-opacity")).toBe("0.45");
+
+    // Drag across multiple ticks: live preview updates without pushing undo steps.
+    for (const next of ["50", "60", "70", "80"]) {
+      await fireEvent.input(slider, { target: { value: next } });
+    }
+    expect(visiblePath()?.getAttribute("stroke-opacity")).toBe("0.8");
+    expect(screen.getByText("80%")).toBeInTheDocument();
+
+    // Release slider: commits exactly one undo step.
+    await fireEvent.change(slider, { target: { value: "80" } });
+    expect(visiblePath()?.getAttribute("stroke-opacity")).toBe("0.8");
+
+    // One Ctrl+Z restores the original opacity (0.45) rather than stepping through 70/60/50.
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => {
+      expect(visiblePath()?.getAttribute("stroke-opacity")).toBe("0.45");
+      expect(screen.getByText("45%")).toBeInTheDocument();
+    });
+  });
+});
