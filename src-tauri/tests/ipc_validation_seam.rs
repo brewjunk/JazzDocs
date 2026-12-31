@@ -30,14 +30,6 @@ impl DesktopAdapter for RecordingDesktopAdapter {
         Ok(jazzdocs_lib::desktop::PrintOutcome::Printed)
     }
 
-    fn share_via_default_mail(
-        &self,
-        _path: &Path,
-        _subject: &str,
-    ) -> Result<Option<String>, CoreError> {
-        Ok(None)
-    }
-
     fn copy_file_to_clipboard(&self, _path: &Path) -> Result<(), CoreError> {
         Ok(())
     }

@@ -49,7 +49,7 @@ export interface SessionState {
 
 export type DocumentKind = "markdown" | "pdf";
 
-export type ShareChannel = "outlook" | "gmail";
+export type ShareChannel = "gmail";
 
 export type ShareBlockedReason =
   | "untitled"

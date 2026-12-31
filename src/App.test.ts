@@ -1044,8 +1044,8 @@ describe("Never replacing newer work", () => {
   });
 });
 
-describe("Zero-Auth Local-First Email Sharing (Outlook & Gmail)", () => {
-  it("disables Share actions on Start View and shares a saved Markdown Document via Outlook and Gmail with a non-blocking paste hint", async () => {
+describe("Zero-Auth Local-First Email Sharing (Gmail)", () => {
+  it("disables Share actions on Start View and shares a saved Markdown Document via Gmail with a confirmation dialog", async () => {
     const fake = createFakeIpc({
       files: {
         "C:/Docs/brief.md": "# Project Brief\n\nReady to send.",

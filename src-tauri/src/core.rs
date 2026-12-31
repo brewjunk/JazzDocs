@@ -141,7 +141,6 @@ pub struct ExternalMarkdownChange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShareChannel {
-    Outlook,
     Gmail,
 }
 
@@ -609,17 +608,6 @@ impl AppCore {
 
         let file_name = document_title(&path);
         match request.channel {
-            ShareChannel::Outlook => {
-                let hint = self
-                    .desktop_adapter
-                    .share_via_default_mail(&path, &file_name)?;
-                Ok(ShareDocumentResponse::Shared {
-                    channel: ShareChannel::Outlook,
-                    path: canonical_str,
-                    file_name,
-                    hint,
-                })
-            }
             ShareChannel::Gmail => {
                 self.desktop_adapter.copy_file_to_clipboard(&path)?;
                 let gmail_url = format!(

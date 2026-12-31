@@ -90,22 +90,12 @@
     reason: ShareBlockedReason;
     message: string;
   } | null>(null);
-  let shareDialog = $state<
-    | {
-        mode: "confirmGmail";
-        tabId: string;
-        fileName: string;
-        path: string;
-        kind: "markdown" | "pdf";
-      }
-    | {
-        mode: "pasteNotice";
-        fileName: string;
-        message: string;
-        path: string | null;
-      }
-    | null
-  >(null);
+  let shareDialog = $state<{
+    tabId: string;
+    fileName: string;
+    path: string;
+    kind: "markdown" | "pdf";
+  } | null>(null);
   let splitPaneOpen = $state(false);
   let bookmarksDrawerOpen = $state(false);
   let findBarMode = $state<FindBarMode>("closed");
@@ -453,14 +443,6 @@
         if (shareBlockedPrompt?.tabId === tab.id) {
           shareBlockedPrompt = null;
         }
-        if (result.hint && channel !== "gmail") {
-          shareDialog = {
-            mode: "pasteNotice",
-            fileName: result.fileName,
-            message: result.hint,
-            path: result.path,
-          };
-        }
       }
     } catch (err) {
       errorMessage = formatError(err);
@@ -469,7 +451,7 @@
 
   async function handleConfirmGmailShare() {
     const dialog = shareDialog;
-    if (!dialog || dialog.mode !== "confirmGmail") return;
+    if (!dialog) return;
     shareDialog = null;
     const tab = documents.find(dialog.tabId);
     if (!tab) return;
@@ -487,24 +469,21 @@
       if (!documents.find(tab.id)) return;
     }
 
-    if (channel === "gmail") {
-      const path = tabPath(tab);
-      const isDirty =
-        tab.kind === "markdown"
-          ? tab.content !== tab.diskContent
-          : tab.session.isDirty;
-      const hasUnembedded =
-        tab.kind === "pdf" && tab.session.hasUnembeddedOverlay;
-      if (path && !isDirty && !hasUnembedded) {
-        shareDialog = {
-          mode: "confirmGmail",
-          tabId: tab.id,
-          fileName: tabTitle(tab),
-          path,
-          kind: tab.kind,
-        };
-        return;
-      }
+    const path = tabPath(tab);
+    const isDirty =
+      tab.kind === "markdown"
+        ? tab.content !== tab.diskContent
+        : tab.session.isDirty;
+    const hasUnembedded =
+      tab.kind === "pdf" && tab.session.hasUnembeddedOverlay;
+    if (path && !isDirty && !hasUnembedded) {
+      shareDialog = {
+        tabId: tab.id,
+        fileName: tabTitle(tab),
+        path,
+        kind: tab.kind,
+      };
+      return;
     }
 
     await executeShareRequest(tab, channel);
@@ -1466,18 +1445,14 @@
         transition:modalPop
         role="dialog"
         aria-modal="true"
-        aria-label={shareDialog.mode === "confirmGmail"
-          ? "Attach File in Gmail"
-          : "Paste File into Your Email"}
+        aria-label="Attach Document in Gmail"
         tabindex="-1"
         data-testid="share-dialog"
         class="w-full max-w-md overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
       >
         <div class="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
           <h2 class="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-            {shareDialog.mode === "confirmGmail"
-              ? "Attach File in Gmail"
-              : "Paste File into Your Email"}
+            Attach Document in Gmail
           </h2>
           <button
             type="button"
@@ -1490,21 +1465,12 @@
         </div>
 
         <div class="space-y-3 px-5 py-4 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-          {#if shareDialog.mode === "confirmGmail"}
-            <p>
-              JazzDocs will copy <strong class="font-semibold text-zinc-900 dark:text-zinc-100">{shareDialog.fileName}</strong> to your clipboard and open Gmail Compose.
-            </p>
-            <div class="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
-              Once Gmail opens, click in the email body and press <kbd class="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-700 dark:bg-zinc-900">Ctrl+V</kbd> to attach the file.
-            </div>
-          {:else}
-            <p>
-              <strong class="font-semibold text-zinc-900 dark:text-zinc-100">{shareDialog.fileName}</strong> has been copied to your clipboard.
-            </p>
-            <div class="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
-              Click in your email compose window and press <kbd class="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-700 dark:bg-zinc-900">Ctrl+V</kbd> to attach the file.
-            </div>
-          {/if}
+          <p>
+            JazzDocs will copy <strong class="font-semibold text-zinc-900 dark:text-zinc-100">{shareDialog.fileName}</strong> to your clipboard and open Gmail Compose.
+          </p>
+          <div class="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+            Once Gmail opens, click in the email body and press <kbd class="rounded border border-zinc-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:border-zinc-700 dark:bg-zinc-900">Ctrl+V</kbd> to attach the Document.
+          </div>
         </div>
 
         <div class="flex items-center justify-between gap-2 border-t border-zinc-200 px-5 py-3 text-xs dark:border-zinc-800">
@@ -1520,30 +1486,20 @@
             {/if}
           </div>
           <div class="flex items-center gap-2">
-            {#if shareDialog.mode === "confirmGmail"}
-              <button
-                type="button"
-                onclick={() => (shareDialog = null)}
-                class="rounded-md px-3 py-1.5 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onclick={() => void handleConfirmGmailShare()}
-                class="rounded-md bg-zinc-900 px-3.5 py-1.5 font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-              >
-                Copy &amp; Open Gmail
-              </button>
-            {:else}
-              <button
-                type="button"
-                onclick={() => (shareDialog = null)}
-                class="rounded-md bg-zinc-900 px-3.5 py-1.5 font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-              >
-                OK
-              </button>
-            {/if}
+            <button
+              type="button"
+              onclick={() => (shareDialog = null)}
+              class="rounded-md px-3 py-1.5 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onclick={() => void handleConfirmGmailShare()}
+              class="rounded-md bg-zinc-900 px-3.5 py-1.5 font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+            >
+              Copy &amp; Open Gmail
+            </button>
           </div>
         </div>
       </div>

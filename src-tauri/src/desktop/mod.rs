@@ -13,7 +13,6 @@ pub enum PrintOutcome {
 
 pub trait DesktopAdapter: Send + Sync {
     fn print_document(&self, job: &PrintJob) -> Result<PrintOutcome, CoreError>;
-    fn share_via_default_mail(&self, path: &Path, subject: &str) -> Result<Option<String>, CoreError>;
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError>;
     fn open_url_in_browser(&self, url: &str) -> Result<(), CoreError>;
     /// Opens the setting for the default app. On systems without such a page, JazzDocs becomes the

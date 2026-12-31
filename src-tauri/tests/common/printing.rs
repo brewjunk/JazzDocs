@@ -47,10 +47,6 @@ impl DesktopAdapter for RecordingPrinter {
         Ok(PrintOutcome::Printed)
     }
 
-    fn share_via_default_mail(&self, _: &Path, _: &str) -> Result<Option<String>, CoreError> {
-        Ok(None)
-    }
-
     fn copy_file_to_clipboard(&self, _: &Path) -> Result<(), CoreError> {
         Ok(())
     }

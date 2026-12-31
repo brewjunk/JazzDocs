@@ -51,10 +51,6 @@ impl DesktopAdapter for LinuxDesktopAdapter {
         not_supported(&format!("Printing '{}'", job.title()))
     }
 
-    fn share_via_default_mail(&self, path: &Path, _subject: &str) -> Result<Option<String>, CoreError> {
-        not_supported(&format!("Sharing '{}' via default mail", path.display()))
-    }
-
     fn copy_file_to_clipboard(&self, path: &Path) -> Result<(), CoreError> {
         not_supported(&format!("Copying '{}' to the clipboard", path.display()))
     }
