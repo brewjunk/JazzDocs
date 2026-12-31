@@ -96,6 +96,10 @@ try {
     }
     Write-Host "OK: Glossary UI copy check passed."
 
+    Write-Host "`n==> Checking that all files name the same version" -ForegroundColor Cyan
+    . (Join-Path $PSScriptRoot "versions.ps1")
+    Write-Host "OK: v$(Get-SharedVersion $repoRoot)"
+
     # 3. Frontend typecheck + unit/UI seam tests
     if (-not $SkipFrontend) {
         Invoke-Step "Frontend typecheck (npm run check)" { npm run check }
