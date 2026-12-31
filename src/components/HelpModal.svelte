@@ -20,14 +20,16 @@
     ["Undo / Redo", "Ctrl+Z / Y"],
     ["Find / Replace", "Ctrl+F / H"],
     ["Zoom In / Out / Reset", "Ctrl++ / - / 0"],
+    ["Zoom with the mouse", "Ctrl+wheel"],
     ["Split View (Markdown)", "Ctrl+\\"],
     ["Bookmarks & Notes", "Ctrl+B"],
     ["Edit Mode", "Ctrl+Shift+A"],
+    ["Remove what is selected (PDF)", "Delete"],
     ["Manage Pages", "Ctrl+Shift+M"],
     ["Full Screen (PDF)", "F11"],
     ["Reading Mode", "Ctrl+Shift+R"],
     ["Exit Reading Mode", "Esc"],
-    ["Turn the page in Reading Mode", "← / →"],
+    ["Turn the page in Reading Mode", "← / → / Space"],
     ["Quick Guide", "F1"],
   ];
 </script>

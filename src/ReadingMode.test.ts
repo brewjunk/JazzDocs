@@ -660,6 +660,24 @@ describe("Reading Mode — the eraser", () => {
     expect(page).toHaveClass("cursor-highlighter");
   });
 
+  it("does not rub along the edge while the cursor is beside the page", async () => {
+    const { user } = await openBook(5);
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    const page = mockPageSize();
+    await fireEvent.mouseDown(page, { button: 0, clientX: 595, clientY: 100 });
+    await fireEvent.mouseMove(window, { clientX: 595, clientY: 400 });
+    await fireEvent.mouseUp(window);
+    await user.click(screen.getByRole("button", { name: "Eraser" }));
+    await rub(page, [500, 50], [700, 50]);
+    await fireEvent.mouseMove(window, { clientX: 700, clientY: 450 });
+    await fireEvent.mouseUp(window);
+    expect(visible()).toHaveLength(1);
+    // Still the straight line that was painted.
+    expect(visible()[0]!.getAttribute("d")).toMatch(/^M \S+ \S+ L \S+ \S+$/);
+  });
+
   it("leaves pen strokes and Highlights alone", async () => {
     const rect = { left: 0.1, top: 0.1, width: 0.4, height: 0.04 };
     const mark = { pageIndex: 0, rects: [rect], color: "#18181B", quotedText: "", note: "" };

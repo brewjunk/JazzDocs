@@ -246,7 +246,7 @@
       if (docId === readDocId) {
         // Keep the stroke that the user is still painting.
         windowDrag.finish();
-        // Reading Mode only has the Highlight Brush, which the user did not choose here.
+        // Reading Mode only has the Highlight Brush and its eraser, which the user did not choose here.
         if (session.annotationStripOpen) leaveEditMode();
       }
       view.takeBack(pageIndex);

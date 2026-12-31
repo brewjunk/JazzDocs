@@ -329,7 +329,7 @@
 {#snippet slider(
   name: string,
   value: number,
-  [min, max, step]: [number, number, number],
+  [min, max]: [number, number],
   unit: string,
   onChange: (value: number) => void,
 )}
@@ -342,7 +342,6 @@
       aria-valuetext={`${value}${unit}`}
       {min}
       {max}
-      {step}
       {value}
       disabled={eraser.isActive}
       oninput={(event) => onChange(event.currentTarget.valueAsNumber)}
@@ -613,7 +612,7 @@
         {@render slider(
           "Size",
           ink.brushWidth,
-          [MIN_HIGHLIGHT_BRUSH_WIDTH, MAX_HIGHLIGHT_BRUSH_WIDTH, 1],
+          [MIN_HIGHLIGHT_BRUSH_WIDTH, MAX_HIGHLIGHT_BRUSH_WIDTH],
           " pt",
           (width) => (ink.brushWidth = width),
         )}
@@ -623,7 +622,6 @@
           [
             Math.round(MIN_HIGHLIGHT_BRUSH_OPACITY * 100),
             Math.round(MAX_HIGHLIGHT_BRUSH_OPACITY * 100),
-            1,
           ],
           "%",
           (percent) => (ink.brushOpacity = clampHighlightBrushOpacity(percent / 100)),

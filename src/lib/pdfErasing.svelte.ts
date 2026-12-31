@@ -5,8 +5,7 @@ import {
   isHighlightBrushAnnotation,
 } from "./pdfAnnotations";
 import type { WindowDrag } from "./pdfDrag.svelte";
-import { eraseFromStroke } from "./pdfEraser";
-import { normalizedPointIn } from "./pdfGeometry";
+import { eraseFromStroke, flattenStroke } from "./pdfEraser";
 import { followId, type PdfFollowedIds } from "./pdfNewerEdits";
 import type { PdfTools } from "./pdfTools.svelte";
 import type { PdfViewerHost } from "./pdfViewerHost";
@@ -21,6 +20,9 @@ export class PdfErasing {
   private readonly windowDrag: WindowDrag;
   /** What is left of the strokes that this drag has touched, by Annotation. */
   private left = $state.raw<ReadonlyMap<string, PdfNormalizedPoint[][]>>(new Map());
+
+  /** The strokes of this drag as short lines, made once, as each time rounds them a little more. */
+  private flat = new Map<PdfNormalizedPoint[], PdfNormalizedPoint[]>();
 
   readonly isActive = $derived.by(() => this.tools.active === "eraser");
 
@@ -43,8 +45,11 @@ export class PdfErasing {
     const pageEl = event.currentTarget as HTMLElement | null;
     if (!pageEl) return;
     event.preventDefault();
-    const pointAt = ({ clientX, clientY }: MouseEvent) =>
-      normalizedPointIn(pageEl.getBoundingClientRect(), clientX, clientY);
+    // Also beside the page, or the eraser would rub along its edge there.
+    const pointAt = ({ clientX, clientY }: MouseEvent) => {
+      const { left, top, width, height } = pageEl.getBoundingClientRect();
+      return { x: (clientX - left) / width, y: (clientY - top) / height };
+    };
     let from = pointAt(event);
     this.windowDrag.start(
       (moveEvent) => {
@@ -56,6 +61,7 @@ export class PdfErasing {
     );
     // After `start`, which drops an earlier drag.
     this.left = new Map();
+    this.flat = new Map();
     this.sweep(pageEl, pageIndex, from, from);
   }
 
@@ -74,12 +80,16 @@ export class PdfErasing {
     const next = new Map(this.left);
     for (const annotation of session.annotations) {
       if (annotation.pageIndex !== pageIndex || !isHighlightBrushAnnotation(annotation)) continue;
-      // Up to the edge of the paint, as its ends are round.
-      const reach = radius + (annotation.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH) / 2;
+      const width = annotation.strokeWidth ?? DEFAULT_INK_STROKE_WIDTH;
       let isTouched = false;
       const strokes = this.strokesOf(annotation).flatMap((stroke) => {
-        const rest = stroke.length > 0 ? eraseFromStroke(stroke, { from, to, reach, page }) : null;
+        if (stroke.length === 0) return [stroke];
+        const flat = this.flat.get(stroke) ?? flattenStroke(stroke, page);
+        this.flat.set(stroke, flat);
+        const rest = eraseFromStroke(flat, width, { from, to, radius, page });
         if (rest) isTouched = true;
+        // What is left is flat already.
+        for (const piece of rest ?? []) this.flat.set(piece, piece);
         return rest ?? [stroke];
       });
       if (isTouched) next.set(annotation.id, strokes);
