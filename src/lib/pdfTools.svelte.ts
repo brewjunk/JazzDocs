@@ -9,6 +9,7 @@ export type PdfAnnotationTool =
   | "note"
   | "textBox"
   | "ink"
+  | "eraser"
   | "editText";
 
 /** The tool that decides what a click or drag on a page does. */

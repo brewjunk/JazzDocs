@@ -355,6 +355,26 @@ describe("Reading Mode — leaving", () => {
     await waitFor(() => expect(screen.getByLabelText("Current page")).toHaveValue("4"));
   });
 
+  it("starts with the switch in the titlebar, and exits with the book icon", async () => {
+    const { fake, user } = await openBook(5);
+    await user.click(screen.getByRole("switch", { name: "Reading Mode" }));
+    await expectPages([1]);
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+    await user.click(screen.getByRole("button", { name: "Exit Reading Mode" }));
+    expect(screen.queryByTestId("reading-mode")).not.toBeInTheDocument();
+    expect(fake.fullscreenStates).toEqual([true, false]);
+    await waitFor(() => expect(screen.getByLabelText("Current page")).toHaveValue("2"));
+    expect(screen.getByRole("switch", { name: "Reading Mode" })).not.toBeChecked();
+
+    await user.keyboard("{Control>}{Shift>}m{/Shift}{/Control}");
+    expect(screen.getByRole("switch", { name: "Reading Mode" })).toBeDisabled();
+    await user.keyboard("{Control>}n{/Control}");
+    await waitFor(() =>
+      expect(screen.queryByRole("switch", { name: "Reading Mode" })).not.toBeInTheDocument(),
+    );
+  });
+
   it("can fill the window instead of the screen, and remembers it", async () => {
     const { fake, user } = await openBook();
     await read(user);
@@ -515,6 +535,7 @@ describe("Reading Mode — highlighting", () => {
     const tools = within(screen.getByTestId("reading-tools"));
     expect(tools.getAllByRole("button").map((button) => button.title)).toEqual([
       ...FLUORESCENT_PALETTE.map((color) => color.name),
+      "Eraser",
       "",
     ]);
 
@@ -562,6 +583,108 @@ describe("Reading Mode — highlighting", () => {
     ).toBeInTheDocument();
     expect(await screen.findByText("Page 1 content")).toBeInTheDocument();
     expect(screen.queryByTestId("pdf-annotation-strip")).not.toBeInTheDocument();
+  });
+});
+
+describe("Reading Mode — the size and opacity of the brush", () => {
+  it("change the next stroke only, and undo still works after a slider was used", async () => {
+    const { user } = await openBook(5);
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await paint(mockPageSize(), 100);
+    const size = screen.getByRole("slider", { name: "Brush size" });
+    const opacity = screen.getByRole("slider", { name: "Brush opacity" });
+    await fireEvent.input(size, { target: { value: "30" } });
+    await fireEvent.input(opacity, { target: { value: "40" } });
+    await user.click(screen.getByRole("button", { name: "Brush color Fluorescent Pink" }));
+    await paint(mockPageSize(), 200);
+
+    const strokes = () => [...document.querySelectorAll<SVGElement>('[data-annotation-kind="ink"]')];
+    expect(strokes().map((stroke) => stroke.dataset.strokeWidth)).toEqual(["16", "30"]);
+    expect(strokes()[1]!.querySelector("path[stroke-opacity]")).toHaveAttribute(
+      "stroke-opacity",
+      "0.4",
+    );
+
+    size.focus();
+    await user.keyboard("{ArrowRight}");
+    await expectPages([1]);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(strokes()).toHaveLength(1);
+    await fireEvent.pointerUp(size);
+    await user.keyboard("{ArrowRight}");
+    await expectPages([2, 3]);
+  });
+});
+
+describe("Reading Mode — the eraser", () => {
+  const visible = () => document.querySelectorAll('[data-annotation-kind="ink"] path[stroke-opacity]');
+
+  async function rub(page: HTMLElement, from: [number, number], to: [number, number]) {
+    await fireEvent.mouseDown(page, { button: 0, clientX: from[0], clientY: from[1] });
+    await fireEvent.mouseMove(window, { clientX: to[0], clientY: to[1] });
+  }
+
+  it("rubs out a part of a stroke in one undo step, and all of it when asked to", async () => {
+    const { user } = await openBook(5);
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    const page = mockPageSize();
+    await paint(page, 100);
+    await user.click(screen.getByRole("button", { name: "Eraser" }));
+    expect(page).toHaveClass("cursor-eraser");
+
+    await rub(page, [180, 60], [180, 140]);
+    // Shown while the user still rubs.
+    expect(visible()).toHaveLength(2);
+    await fireEvent.mouseUp(window);
+    expect(visible()).toHaveLength(2);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(visible()).toHaveLength(1);
+
+    await rub(page, [50, 100], [310, 100]);
+    await fireEvent.mouseUp(window);
+    expect(visible()).toHaveLength(0);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(visible()).toHaveLength(1);
+
+    // Touching nothing is no undo step, so this undo takes back the stroke.
+    await rub(page, [60, 500], [300, 500]);
+    await fireEvent.mouseUp(window);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(visible()).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Brush color Fluorescent Pink" }));
+    expect(page).toHaveClass("cursor-highlighter");
+  });
+
+  it("leaves pen strokes and Highlights alone", async () => {
+    const rect = { left: 0.1, top: 0.1, width: 0.4, height: 0.04 };
+    const mark = { pageIndex: 0, rects: [rect], color: "#18181B", quotedText: "", note: "" };
+    const inkStrokes = [[{ x: 0.1, y: 0.12 }, { x: 0.5, y: 0.12 }]];
+    const { user } = await openBook(5, {
+      pdfs: {
+        [BOOK]: {
+          pages: pages(5),
+          annotations: [
+            { ...mark, id: "annot-p0-0", kind: "highlight" },
+            { ...mark, id: "annot-p0-1", kind: "ink", inkStrokes, strokeWidth: 2 },
+            { ...mark, id: "annot-p0-2", kind: "ink", inkStrokes, strokeWidth: 16, opacity: 0.4 },
+          ],
+        },
+      },
+    });
+    await read(user);
+    await expectPages([1]);
+    await user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Eraser" }));
+    await rub(mockPageSize(), [40, 102], [320, 102]);
+    await fireEvent.mouseUp(window);
+    expect(
+      screen.getAllByTestId("pdf-annotation").map((el) => el.dataset.annotationId).sort(),
+    ).toEqual(["annot-p0-0", "annot-p0-1"]);
   });
 });
 

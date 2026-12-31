@@ -709,7 +709,7 @@
   function isEditableTarget(target: EventTarget | null): boolean {
     if (target instanceof HTMLTextAreaElement) return true;
     if (target instanceof HTMLInputElement) {
-      return !["checkbox", "radio", "button", "submit", "reset"].includes(
+      return !["checkbox", "radio", "range", "button", "submit", "reset"].includes(
         target.type,
       );
     }

@@ -1,8 +1,17 @@
 <script lang="ts">
   import { onDestroy, onMount, type Snippet, tick, untrack } from "svelte";
   import type { PdfAnnotationEditing } from "../lib/pdfAnnotationEditing.svelte";
-  import { FLUORESCENT_PALETTE, sameHexColor } from "../lib/pdfAnnotations";
+  import {
+    clampHighlightBrushOpacity,
+    FLUORESCENT_PALETTE,
+    MAX_HIGHLIGHT_BRUSH_OPACITY,
+    MAX_HIGHLIGHT_BRUSH_WIDTH,
+    MIN_HIGHLIGHT_BRUSH_OPACITY,
+    MIN_HIGHLIGHT_BRUSH_WIDTH,
+    sameHexColor,
+  } from "../lib/pdfAnnotations";
   import { spineShadeCss } from "../lib/pdfBook";
+  import type { PdfErasing } from "../lib/pdfErasing.svelte";
   import type { PdfFormFilling } from "../lib/pdfFormFilling.svelte";
   import type { PdfImageEditing } from "../lib/pdfImageEditing.svelte";
   import type { PdfInkDrawing } from "../lib/pdfInkDrawing.svelte";
@@ -12,6 +21,7 @@
   import type { PdfViewerHost } from "../lib/pdfViewerHost";
   import type { PdfPageLayout } from "../lib/pdfViewport";
   import type { ReadingWindow } from "../lib/readingMode.svelte";
+  import PdfToolIcon from "./PdfToolIcon.svelte";
 
   /** Reading Mode: the PDF Document as an open book that fills the screen or the window. */
   interface Props {
@@ -19,6 +29,7 @@
     view: PdfPageView;
     annotations: PdfAnnotationEditing;
     ink: PdfInkDrawing;
+    eraser: PdfErasing;
     images: PdfImageEditing;
     forms: PdfFormFilling;
     /** What lies above the picture of a page. */
@@ -36,6 +47,7 @@
     view,
     annotations,
     ink,
+    eraser,
     images,
     forms,
     pageLayers,
@@ -68,7 +80,7 @@
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** Edit Mode only has the Highlight Brush here. */
+  /** Edit Mode only has the Highlight Brush and its eraser here. */
   const isHighlighting = $derived(host.session.annotationStripOpen);
   const shownSpread = $derived(pagesOfSpread(reading.spread, reading.pageCount));
   const label = $derived(spreadLabel(reading.destination, reading.pageCount));
@@ -86,7 +98,9 @@
   }
 
   $effect(() => {
-    if (isHighlighting && !ink.isBrush) untrack(() => ink.takeFluorescentBrush());
+    if (isHighlighting && !ink.isBrush && !eraser.isActive) {
+      untrack(() => ink.takeFluorescentBrush());
+    }
   });
 
   onMount(() => {
@@ -270,6 +284,18 @@
     return () => window.removeEventListener("keydown", handleKeydown, { capture: true });
   });
 
+  // The Highlight Brush
+
+  function pickColor(color: string) {
+    ink.pickBrushColor(color);
+    ink.takeFluorescentBrush();
+  }
+
+  function toggleEraser() {
+    if (eraser.isActive) ink.takeFluorescentBrush();
+    else eraser.take();
+  }
+
   // Going to a page
 
   async function choosePage() {
@@ -298,6 +324,33 @@
   >
     {sign}
   </button>
+{/snippet}
+
+{#snippet slider(
+  name: string,
+  value: number,
+  [min, max, step]: [number, number, number],
+  unit: string,
+  onChange: (value: number) => void,
+)}
+  <label class={["flex items-center gap-3", eraser.isActive && "opacity-40"]}>
+    <span class="w-12 text-white/75">{name}</span>
+    <!-- Letting go gives the arrow keys back to the pages. -->
+    <input
+      type="range"
+      aria-label={`Brush ${name.toLowerCase()}`}
+      aria-valuetext={`${value}${unit}`}
+      {min}
+      {max}
+      {step}
+      {value}
+      disabled={eraser.isActive}
+      oninput={(event) => onChange(event.currentTarget.valueAsNumber)}
+      onpointerup={() => root?.focus({ preventScroll: true })}
+      class="h-1.5 min-w-0 flex-1 cursor-pointer accent-zinc-100 disabled:cursor-default"
+    />
+    <span class="w-10 text-right tabular-nums text-white/75">{value}{unit}</span>
+  </label>
 {/snippet}
 
 {#snippet key(name: string)}
@@ -376,7 +429,11 @@
               style:height={`${box.height}px`}
               style:opacity={reading.fade.pages}
               class={`absolute ${
-                isHighlighting ? "cursor-highlighter" : "pointer-events-none"
+                !isHighlighting
+                  ? "pointer-events-none"
+                  : eraser.isActive
+                    ? "cursor-eraser"
+                    : "cursor-highlighter"
               }`}
             >
               {#if url}
@@ -429,6 +486,26 @@
       isQuiet ? "opacity-0 focus-within:opacity-100" : ""
     }`}
   >
+    <button
+      type="button"
+      aria-label="Exit Reading Mode"
+      title="Exit Reading Mode (Esc)"
+      onclick={onLeave}
+      class="flex h-7 min-w-8 items-center justify-center rounded-md px-2 text-white/80 hover:bg-white/15 hover:text-white"
+    >
+      <svg
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        class="h-4 w-4"
+      >
+        <path d="M10 5.5C8.5 4 6 3.5 2.5 3.5v11.5c3.5 0 6 .5 7.5 2 1.5-1.5 4-2 7.5-2V3.5c-3.5 0-6 .5-7.5 2zM10 5.5V17" />
+      </svg>
+    </button>
     {#if readingWindow.isFullscreen}
       <button
         type="button"
@@ -489,35 +566,69 @@
       data-testid="reading-tools"
       role="toolbar"
       aria-label="Highlight Brush"
-      class="absolute left-1/2 top-3.5 z-40 flex -translate-x-1/2 cursor-default items-center gap-2 rounded-xl border border-white/10 bg-zinc-800/90 p-1 pl-3 shadow-xl"
+      class="absolute left-1/2 top-3.5 z-40 flex -translate-x-1/2 cursor-default flex-col gap-1 rounded-xl border border-white/10 bg-zinc-800/90 p-1 shadow-xl"
     >
-      <span>Highlight Brush</span>
-      <div role="group" aria-label="Brush colors" class="flex items-center gap-2 px-1">
-        {#each FLUORESCENT_PALETTE as swatch (swatch.id)}
-          {const isActive = $derived(sameHexColor(swatch.hex, ink.brushColor))}
-          <button
-            type="button"
-            aria-label={`Brush color ${swatch.name}`}
-            aria-pressed={isActive}
-            title={swatch.name}
-            onclick={() => ink.pickBrushColor(swatch.hex)}
-            style:background-color={swatch.hex}
-            class={`h-5 w-5 rounded-full ${
-              isActive
-                ? "ring-2 ring-white ring-offset-2 ring-offset-zinc-800"
-                : "ring-1 ring-black/30 hover:scale-110"
-            }`}
-          ></button>
-        {/each}
+      <div class="flex items-center gap-2 pl-2">
+        <span>Highlight Brush</span>
+        <div role="group" aria-label="Brush colors" class="flex items-center gap-2 px-1">
+          {#each FLUORESCENT_PALETTE as swatch (swatch.id)}
+            {const isActive = $derived(ink.isBrush && sameHexColor(swatch.hex, ink.brushColor))}
+            <button
+              type="button"
+              aria-label={`Brush color ${swatch.name}`}
+              aria-pressed={isActive}
+              title={swatch.name}
+              onclick={() => pickColor(swatch.hex)}
+              style:background-color={swatch.hex}
+              class={`h-5 w-5 rounded-full ${
+                isActive
+                  ? "ring-2 ring-white ring-offset-2 ring-offset-zinc-800"
+                  : "ring-1 ring-black/30 hover:scale-110"
+              }`}
+            ></button>
+          {/each}
+        </div>
+        <button
+          type="button"
+          aria-label="Eraser"
+          aria-pressed={eraser.isActive}
+          title="Eraser"
+          onclick={toggleEraser}
+          class={`rounded-lg p-1.5 ${
+            eraser.isActive ? "bg-white/90 text-zinc-900" : "hover:bg-white/10"
+          }`}
+        >
+          <PdfToolIcon name="eraser" />
+        </button>
+        <button
+          type="button"
+          aria-label="Put down the Highlight Brush"
+          onclick={onToggleEditMode}
+          class="flex items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-white/10"
+        >
+          Done {@render key("Ctrl+Shift+A")}
+        </button>
       </div>
-      <button
-        type="button"
-        aria-label="Put down the Highlight Brush"
-        onclick={onToggleEditMode}
-        class="flex items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-white/10"
-      >
-        Done {@render key("Ctrl+Shift+A")}
-      </button>
+      <div class="flex flex-col gap-1.5 px-2 pb-1.5">
+        {@render slider(
+          "Size",
+          ink.brushWidth,
+          [MIN_HIGHLIGHT_BRUSH_WIDTH, MAX_HIGHLIGHT_BRUSH_WIDTH, 1],
+          " pt",
+          (width) => (ink.brushWidth = width),
+        )}
+        {@render slider(
+          "Opacity",
+          Math.round(ink.brushOpacity * 100),
+          [
+            Math.round(MIN_HIGHLIGHT_BRUSH_OPACITY * 100),
+            Math.round(MAX_HIGHLIGHT_BRUSH_OPACITY * 100),
+            1,
+          ],
+          "%",
+          (percent) => (ink.brushOpacity = clampHighlightBrushOpacity(percent / 100)),
+        )}
+      </div>
     </div>
   {/if}
 
@@ -547,7 +658,7 @@
         <dt class="text-right">{@render key("Ctrl")} + wheel</dt>
         <dd class="text-zinc-300">Zoom, then drag to move</dd>
         <dt class="text-right">{@render key("Ctrl+Shift+A")}</dt>
-        <dd class="text-zinc-300">Highlight Brush, to paint over text</dd>
+        <dd class="text-zinc-300">Highlight Brush and its eraser</dd>
         <dt class="text-right">{@render key("F11")}</dt>
         <dd class="text-zinc-300">Full screen or window</dd>
         <dt class="text-right">{@render key("Esc")}</dt>

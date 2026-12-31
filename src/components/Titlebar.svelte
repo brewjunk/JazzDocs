@@ -189,15 +189,16 @@
   }
 </script>
 
-{#snippet modeSwitch(label: string, on: boolean, onToggle: () => void)}
+{#snippet modeSwitch(label: string, on: boolean, onToggle: () => void, disabled = false)}
   <button
     type="button"
     role="switch"
     aria-checked={on}
     aria-label={label}
     title={`${label} is ${on ? "on" : "off"}`}
+    {disabled}
     onclick={onToggle}
-    class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+    class="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 disabled:pointer-events-none disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
   >
     <span>{label}</span>
     <span
@@ -866,6 +867,8 @@
       {@render modeSwitch("Split View", splitPaneOpen, onToggleSplitPane)}
     {:else if canEditPdf}
       {@render modeSwitch("Edit Mode", annotationStripOpen, onToggleAnnotationStrip)}
+      <!-- Always off here, as Reading Mode hides the titlebar. -->
+      {@render modeSwitch("Reading Mode", false, onStartReadingMode, !canUseReadingMode)}
     {/if}
     {@render modeSwitch("Auto-Save", autoSave, onToggleAutoSave)}
     <div class="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></div>

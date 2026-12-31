@@ -17,6 +17,7 @@
   import { WindowDrag } from "../lib/pdfDrag.svelte";
   import { PdfFormFilling } from "../lib/pdfFormFilling.svelte";
   import { PdfImageEditing } from "../lib/pdfImageEditing.svelte";
+  import { PdfErasing } from "../lib/pdfErasing.svelte";
   import { PdfInkDrawing } from "../lib/pdfInkDrawing.svelte";
   import { PdfPageView } from "../lib/pdfPageView.svelte";
   import { PdfSearch } from "../lib/pdfSearch.svelte";
@@ -199,6 +200,7 @@
     annotations.reset();
     images.reset();
     ink.cancel();
+    eraser.cancel();
     tools.putDown();
     session.annotationStripOpen = false;
   }
@@ -213,6 +215,10 @@
     if (locked || !docId || event.button !== 0) return;
     if (tools.isFreehand) {
       ink.start(event, pageIndex);
+      return;
+    }
+    if (eraser.isActive) {
+      eraser.start(event, pageIndex);
       return;
     }
     if (tools.active !== "select" && !tools.markupKind) return;
@@ -297,6 +303,7 @@
   $effect(() =>
     session.onIdsFollowed((ids) => {
       void annotations.followIds(ids);
+      eraser.followIds(ids);
       void forms.followIds(ids, view.scrollContainer);
       void bookmarksDrawerRef?.followIds(ids);
     }),
@@ -318,6 +325,7 @@
       windowDrag.cancel();
       annotations.reset();
       ink.cancel();
+      eraser.cancel();
     }
   });
 
@@ -350,6 +358,7 @@
   );
   const annotations = new PdfAnnotationEditing(host, view, tools, windowDrag);
   const ink = new PdfInkDrawing(host, tools, windowDrag);
+  const eraser = new PdfErasing(host, tools, windowDrag);
   const textEditing = new PdfTextEditing(host, tools);
   const images = new PdfImageEditing(host, {
     view,
@@ -382,6 +391,7 @@
   <PdfInkLayer
     {annotations}
     {ink}
+    {eraser}
     {layout}
     scale={view.scale(layout)}
     clickThrough={isReading || tools.worksOnPage}
@@ -447,6 +457,7 @@
         {view}
         {annotations}
         {ink}
+        {eraser}
         {images}
         {forms}
         {pageLayers}

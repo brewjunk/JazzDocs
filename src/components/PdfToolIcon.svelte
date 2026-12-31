@@ -38,6 +38,8 @@
     <path d="M12.5 2.5l4 4-7 7-4.5 1 1-4.5z" /><path d="M10.5 4.5l4 4" />
   {:else if name === "ink"}
     <path d="M10 1.5l4 6.5-1.8 4H7.8L6 8l4-6.5z" /><path d="M10 1.5V8M7.5 14.5h5" />
+  {:else if name === "eraser"}
+    <path d="M11.5 3.5l5 5-7.5 7.5H6l-3-3z" /><path d="M7 8l5 5M9 16h8" />
   {:else if name === "note"}
     <path d="M4 3.5h12v8.5l-4.5 4.5H4z" /><path d="M16 12h-4.5v4.5M7 7.5h6M7 10.5h3" />
   {:else if name === "textBox"}

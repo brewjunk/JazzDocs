@@ -79,6 +79,9 @@ export const HIGHLIGHT_BRUSH_THICKNESS_OPTIONS: readonly InkThicknessOption[] = 
 
 export const DEFAULT_HIGHLIGHT_BRUSH_WIDTH =
   HIGHLIGHT_BRUSH_THICKNESS_OPTIONS[2].widthPt;
+/** The ends of the Size slider in Reading Mode, in points. */
+export const MIN_HIGHLIGHT_BRUSH_WIDTH = 4;
+export const MAX_HIGHLIGHT_BRUSH_WIDTH = 40;
 export const MIN_HIGHLIGHT_BRUSH_OPACITY = 0.15;
 export const MAX_HIGHLIGHT_BRUSH_OPACITY = 0.8;
 export const HIGHLIGHT_BRUSH_OPACITY = 0.42;

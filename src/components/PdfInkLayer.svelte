@@ -6,6 +6,7 @@
     DEFAULT_INK_STROKE_WIDTH,
     isHighlightBrushAnnotation,
   } from "../lib/pdfAnnotations";
+  import type { PdfErasing } from "../lib/pdfErasing.svelte";
   import type { PdfInkDrawing } from "../lib/pdfInkDrawing.svelte";
   import type { PdfPageLayout } from "../lib/pdfViewport";
 
@@ -13,6 +14,7 @@
   interface Props {
     annotations: PdfAnnotationEditing;
     ink: PdfInkDrawing;
+    eraser: PdfErasing;
     layout: PdfPageLayout;
     /** CSS pixels per point. */
     scale: number;
@@ -20,7 +22,7 @@
     clickThrough: boolean;
   }
 
-  let { annotations, ink, layout, scale, clickThrough }: Props = $props();
+  let { annotations, ink, eraser, layout, scale, clickThrough }: Props = $props();
 
   const onPage = $derived(annotations.onPage(layout.pageIndex));
   const drawnStroke = $derived(ink.strokeOnPage(layout.pageIndex));
@@ -61,7 +63,7 @@
             }
           }}
         >
-          {#each annot.inkStrokes as stroke, strokeIdx (strokeIdx)}
+          {#each eraser.strokesOf(annot) as stroke, strokeIdx (strokeIdx)}
             <path
               d={buildSmoothSvgPath(stroke, layout.width, layout.height)}
               fill="none"

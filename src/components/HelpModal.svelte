@@ -7,6 +7,29 @@
   }
 
   let { onClose }: Props = $props();
+
+  const shortcuts: [action: string, keys: string][] = [
+    ["New Markdown", "Ctrl+N"],
+    ["New from Template", "Ctrl+Shift+T"],
+    ["New Window", "Ctrl+Shift+N"],
+    ["Open Document", "Ctrl+O"],
+    ["Save", "Ctrl+S"],
+    ["Save As (Markdown)", "Ctrl+Shift+S"],
+    ...(canPrintAndShare() ? [["Print", "Ctrl+P"] as [string, string]] : []),
+    ["Close Tab", "Ctrl+W"],
+    ["Undo / Redo", "Ctrl+Z / Y"],
+    ["Find / Replace", "Ctrl+F / H"],
+    ["Zoom In / Out / Reset", "Ctrl++ / - / 0"],
+    ["Split View (Markdown)", "Ctrl+\\"],
+    ["Bookmarks & Notes", "Ctrl+B"],
+    ["Edit Mode", "Ctrl+Shift+A"],
+    ["Manage Pages", "Ctrl+Shift+M"],
+    ["Full Screen (PDF)", "F11"],
+    ["Reading Mode", "Ctrl+Shift+R"],
+    ["Exit Reading Mode", "Esc"],
+    ["Turn the page in Reading Mode", "← / →"],
+    ["Quick Guide", "F1"],
+  ];
 </script>
 
 <div
@@ -51,52 +74,12 @@
           Shortcuts
         </h3>
         <div class="grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2">
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>New Markdown</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+N</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>New from Template</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+Shift+T</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Open Document</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+O</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Save</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+S</kbd>
-          </div>
-          {#if canPrintAndShare()}
+          {#each shortcuts as [action, keys] (action)}
             <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-              <span>Print</span>
-              <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+P</kbd>
+              <span>{action}</span>
+              <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{keys}</kbd>
             </div>
-          {/if}
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Find / Replace</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+F / H</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Bookmarks &amp; Notes</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+B</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Edit Mode</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+Shift+A</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Manage Pages</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+Shift+M</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Zoom In / Out / Reset</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl++ / - / 0</kbd>
-          </div>
-          <div class="flex items-center justify-between border-b border-zinc-100 py-1 dark:border-zinc-800/80">
-            <span>Close Tab</span>
-            <kbd class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Ctrl+W</kbd>
-          </div>
+          {/each}
         </div>
       </section>
 
@@ -105,10 +88,11 @@
         <ul class="mt-1.5 space-y-1.5 text-zinc-600 dark:text-zinc-400">
           <li>• Use <span class="font-medium text-zinc-800 dark:text-zinc-200">Highlight Brush</span> to paint transparent color over anything — hold <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Shift</kbd> while dragging for a straight line.</li>
           <li>• Type a page number in the right-edge navigator (or click the bottom number to jump to the last page).</li>
-          <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+Shift+R</kbd> to read a PDF Document in <span class="font-medium text-zinc-800 dark:text-zinc-200">Reading Mode</span>, two pages at a time. Drag a page to turn it, and press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Esc</kbd> to leave.</li>
-          <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">F11</kbd> for PDF Full Screen, then hover the top edge to reveal the menu bar.</li>
+          <li>• <span class="font-medium text-zinc-800 dark:text-zinc-200">Reading Mode</span> shows a PDF Document two pages at a time. Drag a page to turn it. The book icon in the top right corner takes you back.</li>
+          <li>• In Reading Mode, <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+Shift+A</kbd> brings up the Highlight Brush, with its size, its opacity and an <span class="font-medium text-zinc-800 dark:text-zinc-200">Eraser</span> that rubs out only what you painted.</li>
+          <li>• In <span class="font-medium text-zinc-800 dark:text-zinc-200">Full Screen</span>, hover the top edge to reveal the menu bar.</li>
           <li>• Drag the right edge of <span class="font-medium text-zinc-800 dark:text-zinc-200">Bookmarks &amp; Notes</span> to resize it, or flip <span class="font-medium text-zinc-800 dark:text-zinc-200">Auto-Save</span> in the titlebar.</li>
-          <li>• Press <kbd class="rounded bg-zinc-200/80 px-1 py-0.5 font-mono text-[10px] dark:bg-zinc-800">Ctrl+\</kbd> in Markdown to toggle <span class="font-medium text-zinc-800 dark:text-zinc-200">Split View</span>, which shows the raw text beside the preview.</li>
+          <li>• <span class="font-medium text-zinc-800 dark:text-zinc-200">Split View</span> shows the raw text of a Markdown Document beside the preview.</li>
         </ul>
       </section>
     </div>
