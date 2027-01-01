@@ -742,6 +742,8 @@ pub fn run() {
             },
         )
         .setup(move |app| {
+            // A second instance has ended by now, so only the one that stays creates a Document.
+            launch_router.create_requested_markdown();
             app.manage(Arc::clone(&launch_router));
             app.manage(context_menu::ContextMenuItems::default());
             let app_data_dir = match std::env::var_os("JAZZDOCS_APP_DATA_DIR") {

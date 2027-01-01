@@ -472,3 +472,66 @@ fn a_save_waits_out_a_short_lock_by_another_program() {
     assert!(matches!(saved, SaveMarkdownResult::Saved { .. }));
     assert_eq!(std::fs::read_to_string(&doc_path).expect("read"), "# Two");
 }
+
+fn new_markdown_args(folder: &Path) -> Vec<String> {
+    vec![
+        "jazzdocs.exe".to_string(),
+        "--new-markdown".to_string(),
+        // As Windows Explorer passes it.
+        format!("{}{}.", folder.display(), std::path::MAIN_SEPARATOR),
+    ]
+}
+
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("read folder")
+        .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn launch_for_a_new_markdown_document_creates_it_only_once_the_process_stays() {
+    let parent = tempfile::TempDir::new().expect("temp dir");
+    // A folder can be named like a Document.
+    let folder = parent.path().join("notes.md");
+    std::fs::create_dir(&folder).expect("create folder");
+
+    let router = LaunchRouter::new(&new_markdown_args(&folder), None);
+    assert!(names_in(&folder).is_empty());
+
+    router.create_requested_markdown();
+    router.create_requested_markdown();
+    assert_eq!(names_in(&folder), ["new_file.md"]);
+    let expected = folder.join("new_file.md").to_string_lossy().to_string();
+    assert_eq!(router.take_pending_paths(), [expected]);
+}
+
+#[test]
+fn second_instance_creates_a_new_markdown_document_without_replacing_others() {
+    let folder = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(folder.path().join("new_file.md"), "Mine").expect("write");
+    let router = LaunchRouter::new(&["jazzdocs.exe".to_string()], None);
+    router.take_pending_paths();
+    let adapter = windows(&["main"]);
+
+    router.handle_second_instance(&new_markdown_args(folder.path()), None, &adapter);
+
+    let created = folder.path().join("new_file_2.md");
+    assert_eq!(
+        adapter.emitted(),
+        [("main".to_string(), vec![created.to_string_lossy().to_string()])]
+    );
+    assert_eq!(std::fs::read_to_string(&created).expect("read"), "");
+    let kept = std::fs::read_to_string(folder.path().join("new_file.md")).expect("read");
+    assert_eq!(kept, "Mine");
+}
+
+#[test]
+fn a_new_markdown_document_needs_a_folder() {
+    let args = ["jazzdocs.exe".to_string(), "--new-markdown".to_string()];
+    let router = LaunchRouter::new(&args, None);
+    router.create_requested_markdown();
+    assert!(router.take_pending_paths().is_empty());
+}

@@ -54,7 +54,8 @@
         ],
         "componentRefs": [
           "PdfFileAssociation",
-          "MdFileAssociation"
+          "MdFileAssociation",
+          "NewMarkdownMenu"
         ]
       }
     },

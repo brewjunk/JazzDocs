@@ -1,7 +1,13 @@
 use crate::core::ExternalMarkdownChange;
 use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+
+/// Followed by a folder: creates an empty Markdown Document there and opens it. The right-click menu
+/// of Windows Explorer starts JazzDocs with it.
+const NEW_MARKDOWN_FLAG: &str = "--new-markdown";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
@@ -19,6 +25,8 @@ pub trait InstanceWindowAdapter {
 #[derive(Debug, Default)]
 struct LaunchState {
     pending_paths: Vec<String>,
+    /// Where a new Markdown Document was asked for at launch, until it is created.
+    new_markdown_folder: Option<PathBuf>,
     frontend_ready: bool,
     last_focused_window: Option<String>,
 }
@@ -33,9 +41,20 @@ impl LaunchRouter {
         Self {
             state: Mutex::new(LaunchState {
                 pending_paths: initial_paths,
+                new_markdown_folder: parse_new_markdown_folder(initial_args, initial_cwd),
                 frontend_ready: false,
                 last_focused_window: None,
             }),
+        }
+    }
+
+    /// Creates the Markdown Document that this launch asked for. Call it only once this process is
+    /// known to stay: one that hands over to a running JazzDocs must leave that to the other.
+    pub fn create_requested_markdown(&self) {
+        let mut state = self.state.lock().expect("lock launch state");
+        if let Some(folder) = state.new_markdown_folder.take() {
+            let path = create_new_markdown(&folder).to_string_lossy().to_string();
+            append_unique_paths(&mut state.pending_paths, [path]);
         }
     }
 
@@ -56,7 +75,10 @@ impl LaunchRouter {
         cwd: Option<&Path>,
         windows: &dyn InstanceWindowAdapter,
     ) {
-        let paths = parse_cli_document_path_strings(args, cwd);
+        let mut paths = parse_cli_document_path_strings(args, cwd);
+        if let Some(folder) = parse_new_markdown_folder(args, cwd) {
+            paths.push(create_new_markdown(&folder).to_string_lossy().to_string());
+        }
 
         let last_focused = {
             let state = self.state.lock().expect("lock launch state");
@@ -97,6 +119,32 @@ fn parse_cli_document_path_strings(args: &[String], cwd: Option<&Path>) -> Vec<S
         .collect()
 }
 
+fn parse_new_markdown_folder(args: &[String], cwd: Option<&Path>) -> Option<PathBuf> {
+    let flag = args
+        .iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .position(|arg| arg == NEW_MARKDOWN_FLAG)?;
+    let folder = args.get(flag + 2).filter(|arg| !arg.trim().is_empty())?;
+    Some(resolve(Path::new(folder), cwd))
+}
+
+/// Creates an empty `new_file.md`, or `new_file_2.md` and so on when there is one already. When the
+/// folder does not allow it, the path has no file, so opening it tells the user.
+fn create_new_markdown(folder: &Path) -> PathBuf {
+    let mut number = 1;
+    loop {
+        let path = folder.join(match number {
+            1 => "new_file.md".to_string(),
+            _ => format!("new_file_{number}.md"),
+        });
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => number += 1,
+            _ => return path,
+        }
+    }
+}
+
 fn select_target_window(windows: &[WindowInfo], last_focused: Option<&str>) -> Option<String> {
     if let Some(focused) = windows.iter().find(|w| w.is_focused) {
         return Some(focused.label.clone());
@@ -117,13 +165,19 @@ pub fn parse_cli_document_paths(args: &[String], cwd: Option<&Path>) -> Vec<Path
     let mut seen = HashSet::new();
     let mut after_double_dash = false;
 
-    for raw in args.iter().skip(1) {
+    let mut args = args.iter().skip(1);
+    while let Some(raw) = args.next() {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
         if !after_double_dash && trimmed == "--" {
             after_double_dash = true;
+            continue;
+        }
+        if !after_double_dash && trimmed == NEW_MARKDOWN_FLAG {
+            // The folder after it can have a name such as "notes.md".
+            args.next();
             continue;
         }
         if !after_double_dash && trimmed.starts_with('-') {
@@ -135,13 +189,7 @@ pub fn parse_cli_document_paths(args: &[String], cwd: Option<&Path>) -> Vec<Path
             continue;
         }
 
-        let resolved = if candidate.is_absolute() {
-            normalize_lexical(&candidate)
-        } else if let Some(base) = cwd {
-            normalize_lexical(&base.join(&candidate))
-        } else {
-            normalize_lexical(&candidate)
-        };
+        let resolved = resolve(&candidate, cwd);
 
         let key = dedup_key(&resolved.to_string_lossy());
         if seen.insert(key) {
@@ -150,6 +198,13 @@ pub fn parse_cli_document_paths(args: &[String], cwd: Option<&Path>) -> Vec<Path
     }
 
     results
+}
+
+fn resolve(path: &Path, cwd: Option<&Path>) -> PathBuf {
+    match cwd {
+        Some(base) if !path.is_absolute() => normalize_lexical(&base.join(path)),
+        _ => normalize_lexical(path),
+    }
 }
 
 fn is_supported_document_path(path: &Path) -> bool {

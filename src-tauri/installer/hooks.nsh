@@ -4,6 +4,7 @@
 Var FileAssocDialog
 Var PdfCheckbox
 Var MdCheckbox
+Var NewMdCheckbox
 
 !macro NSIS_HOOK_PREFINISHPAGE
   Page custom JazzDocsFileAssocPageCreate JazzDocsFileAssocPageLeave
@@ -30,6 +31,10 @@ Var MdCheckbox
     ${NSD_CreateCheckbox} 0 52u 100% 14u 'Associate .md files ("Open with ${PRODUCTNAME}")'
     Pop $MdCheckbox
     ${NSD_SetState} $MdCheckbox ${BST_CHECKED}
+
+    ${NSD_CreateCheckbox} 0 72u 100% 14u 'Add "New Markdown File" to the right-click menu of folders'
+    Pop $NewMdCheckbox
+    ${NSD_SetState} $NewMdCheckbox ${BST_CHECKED}
 
     nsDialogs::Show
   FunctionEnd
@@ -59,6 +64,16 @@ Var MdCheckbox
       DeleteRegKey SHCTX "Software\Classes\JazzDocs.md"
     ${EndIf}
 
+    ${NSD_GetState} $NewMdCheckbox $0
+    ${If} $0 == ${BST_CHECKED}
+      WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\JazzDocs.NewMarkdown" "" "New Markdown File"
+      WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\JazzDocs.NewMarkdown" "Icon" "$INSTDIR\jazz-md.ico,0"
+      ; The dot keeps the backslash of a drive such as C:\ from escaping the quote.
+      WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\JazzDocs.NewMarkdown\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" --new-markdown "%V\."'
+    ${Else}
+      DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\JazzDocs.NewMarkdown"
+    ${EndIf}
+
     System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   FunctionEnd
 !macroend
@@ -68,5 +83,6 @@ Var MdCheckbox
   DeleteRegKey SHCTX "Software\Classes\JazzDocs.pdf"
   DeleteRegValue SHCTX "Software\Classes\.md\OpenWithProgids" "JazzDocs.md"
   DeleteRegKey SHCTX "Software\Classes\JazzDocs.md"
+  DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\JazzDocs.NewMarkdown"
   System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

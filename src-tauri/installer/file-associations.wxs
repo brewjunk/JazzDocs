@@ -3,6 +3,7 @@
   <Fragment>
     <Property Id="ASSOCIATE_PDF" Value="1" Secure="yes" />
     <Property Id="ASSOCIATE_MD" Value="1" Secure="yes" />
+    <Property Id="NEW_MARKDOWN_MENU" Value="1" Secure="yes" />
 
     <DirectoryRef Id="INSTALLDIR">
       <Component Id="PdfFileAssociation" Guid="8f6f2c71-41e4-4c68-9e94-7a7f6c9a0d11" Win64="yes">
@@ -42,6 +43,18 @@
         </RegistryKey>
         <RegistryKey Root="HKMU" Key="Software\Classes\.md\OpenWithProgids">
           <RegistryValue Name="JazzDocs.md" Type="string" Value="" />
+        </RegistryKey>
+      </Component>
+
+      <Component Id="NewMarkdownMenu" Guid="1e180db9-a0bb-4aed-b2f8-8a45547535e9" Win64="yes">
+        <Condition>NEW_MARKDOWN_MENU = 1</Condition>
+        <RegistryKey Root="HKMU" Key="Software\Classes\Directory\Background\shell\JazzDocs.NewMarkdown">
+          <RegistryValue Type="string" Value="New Markdown File" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]jazz-md.ico,0" />
+        </RegistryKey>
+        <!-- The dot keeps the backslash of a drive such as C:\ from escaping the quote. -->
+        <RegistryKey Root="HKMU" Key="Software\Classes\Directory\Background\shell\JazzDocs.NewMarkdown\command">
+          <RegistryValue Type="string" Value="&quot;[!Path]&quot; --new-markdown &quot;%V\.&quot;" />
         </RegistryKey>
       </Component>
     </DirectoryRef>
