@@ -558,6 +558,7 @@
           onInsertImage={() => void images.insert()}
         />
       {/if}
+      <!-- Only the pages can be selected. Otherwise, a selection dragged off a page jumps to its start. -->
       <div
         bind:this={view.scrollContainer}
         data-testid="pdf-scroll-container"
@@ -566,7 +567,7 @@
         onclick={handleBackdropClick}
         role="presentation"
         style={`padding-top: ${view.topInset}px;`}
-        class="relative flex-1 overflow-auto"
+        class="relative flex-1 select-none overflow-auto"
       >
       <div
         class="relative mx-auto"
@@ -584,12 +585,12 @@
               tools.active === "highlightBrush"
                 ? "cursor-highlighter select-none"
                 : tools.active === "highlight"
-                  ? "cursor-highlighter"
+                  ? "cursor-highlighter select-text"
                   : tools.active === "ink"
                     ? "cursor-fountain-pen select-none"
                     : tools.active === "note" || tools.active === "textBox"
                       ? "cursor-crosshair select-none"
-                      : ""
+                      : "select-text"
             }`}
           >
             {#if item.rendered}
