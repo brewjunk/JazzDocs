@@ -70,7 +70,12 @@ if (-not $SkipBuild) {
     }
 }
 
+Write-Host "==> Building the right-click menu" -ForegroundColor Cyan
+cargo build --release --manifest-path (Join-Path $tauriDir "Cargo.toml") -p jazzdocs-explorer-menu
+if ($LASTEXITCODE -ne 0) { throw "Building the right-click menu failed." }
+
 $exePath = Join-Path $tauriDir "target\release\jazzdocs.exe"
+$menuPath = Join-Path $tauriDir "target\release\jazzdocs_explorer_menu.dll"
 $pdfiumPath = Join-Path $tauriDir "resources\pdfium.dll"
 if (-not (Test-Path $exePath)) { throw "Missing $exePath" }
 if (-not (Test-Path $pdfiumPath)) { throw "Missing $pdfiumPath (run .\scripts\fetch-pdfium.ps1 first)" }
@@ -85,6 +90,7 @@ New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
 # Stage binary and bundled resources
 Copy-Item $exePath (Join-Path $stageDir "jazzdocs.exe")
 Copy-Item $pdfiumPath (Join-Path $stageDir "pdfium.dll")
+Copy-Item $menuPath (Join-Path $stageDir "jazzdocs_explorer_menu.dll")
 Copy-Item (Join-Path $tauriDir "resources\jazz-pdf.ico") (Join-Path $stageDir "jazz-pdf.ico")
 Copy-Item (Join-Path $tauriDir "resources\jazz-md.ico") (Join-Path $stageDir "jazz-md.ico")
 Copy-Item (Join-Path $tauriDir "resources\templates") (Join-Path $stageDir "templates") -Recurse

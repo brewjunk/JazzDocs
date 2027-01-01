@@ -1,0 +1,24 @@
+[package]
+name = "jazzdocs-explorer-menu"
+version = "1.0.0"
+description = "New Markdown File in the right-click menu of folders, for the Microsoft Store package"
+license = "MIT"
+edition = "2021"
+publish = false
+
+[lib]
+name = "jazzdocs_explorer_menu"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+windows-core = "0.62"
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"

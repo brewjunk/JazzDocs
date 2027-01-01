@@ -112,10 +112,10 @@ try {
     # 4. Rust clippy (correctness, suspicious, compiler warnings) + seam tests
     if (-not $SkipRust) {
         Invoke-Step "Rust clippy (src-tauri)" {
-            Invoke-CargoWithMsvc "clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -A clippy::style -A clippy::complexity -A clippy::perf -D warnings"
+            Invoke-CargoWithMsvc "clippy --manifest-path src-tauri\Cargo.toml --workspace --all-targets -- -A clippy::style -A clippy::complexity -A clippy::perf -D warnings"
         }
         Invoke-Step "Rust seam tests (cargo test)" {
-            Invoke-CargoWithMsvc "test --manifest-path src-tauri\Cargo.toml"
+            Invoke-CargoWithMsvc "test --manifest-path src-tauri\Cargo.toml --workspace"
         }
     }
 

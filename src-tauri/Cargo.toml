@@ -1,3 +1,6 @@
+[workspace]
+members = ["explorer-menu"]
+
 [package]
 name = "jazzdocs"
 version = "1.2.4"

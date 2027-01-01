@@ -1899,6 +1899,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jazzdocs-explorer-menu"
+version = "1.0.0"
+dependencies = [
+ "tempfile",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
