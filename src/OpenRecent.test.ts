@@ -1,0 +1,84 @@
+import { render, screen, waitFor, within } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import App from "./App.svelte";
+import { createFakeIpc } from "./test/fakeIpc";
+
+const A = "C:/Docs/a.md";
+const B = "C:/Docs/b.md";
+
+function setUp(recent = [A, B]) {
+  const fake = createFakeIpc({
+    initialRecent: recent.map((path) => ({
+      path,
+      title: path.slice("C:/Docs/".length),
+      kind: "markdown" as const,
+    })),
+    files: { [A]: "Text A", [B]: "Text B" },
+  });
+  render(App, { props: { ipc: fake.ipc } });
+  return userEvent.setup();
+}
+
+const trigger = () => screen.getByRole("menuitem", { name: "Open Recent" });
+const submenu = () => screen.getByRole("menu", { name: "Open Recent" });
+const paths = () =>
+  within(submenu())
+    .getAllByRole("menuitem")
+    .map((item) => item.title);
+
+describe("Open Recent", () => {
+  it("opens a Document, and lists it again only once its tab is closed", async () => {
+    const user = setUp();
+    await screen.findByRole("button", { name: /a\.md/ });
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(trigger());
+    expect(trigger()).toHaveAttribute("aria-expanded", "true");
+    expect(paths()).toEqual([A, B]);
+
+    await user.click(within(submenu()).getByRole("menuitem", { name: /b\.md/ }));
+    expect(await screen.findByRole("tab", { name: /b\.md/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(trigger());
+    expect(paths()).toEqual([A]);
+
+    await user.click(screen.getByRole("button", { name: "Close b.md" }));
+    await waitFor(() => expect(screen.queryByRole("tab")).not.toBeInTheDocument());
+    if (!screen.queryByRole("menuitem", { name: "Open Recent" })) {
+      await user.click(screen.getByRole("button", { name: "File" }));
+    }
+    await user.click(trigger());
+    expect(paths()).toEqual([B, A]);
+  });
+
+  it("works with the keyboard", async () => {
+    const user = setUp();
+    await screen.findByRole("button", { name: /a\.md/ });
+    await user.click(screen.getByRole("button", { name: "File" }));
+
+    trigger().focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() =>
+      expect(within(submenu()).getByRole("menuitem", { name: /a\.md/ })).toHaveFocus(),
+    );
+    await user.keyboard("{ArrowLeft}");
+    expect(trigger()).toHaveFocus();
+    expect(trigger()).toHaveAttribute("aria-expanded", "false");
+
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(within(submenu()).getByRole("menuitem", { name: /a\.md/ })).toHaveFocus(),
+    );
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(await screen.findByRole("tab", { name: /b\.md/ })).toBeInTheDocument();
+  });
+
+  it("is disabled when there is nothing to show", async () => {
+    const user = setUp([]);
+    await user.click(screen.getByRole("button", { name: "File" }));
+    expect(trigger()).toBeDisabled();
+  });
+});

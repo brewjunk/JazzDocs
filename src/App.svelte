@@ -964,12 +964,14 @@
         canShare={canShareActive}
         tabs={titlebarTabs}
         activeTabId={documents.activeId}
+        recentDocuments={recent.notOpen((path) => documents.findByPath(path) !== undefined)}
         {openMenu}
         onToggleMenu={handleToggleMenu}
         onNewMarkdown={() => void handleNewMarkdown()}
         onNewFromTemplate={() => void templates.openPicker()}
         onNewWindow={() => void handleNewWindow()}
         onOpenDocument={() => void handleOpenDocument()}
+        onOpenRecent={(path) => void opening.open(path)}
         onSave={() => void handleSave()}
         onSaveToPdfOverlay={() => void handleSaveToPdfOverlay()}
         onTogglePdfOverlayMode={() => void handleTogglePdfOverlayMode()}

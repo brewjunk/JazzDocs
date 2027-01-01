@@ -1,7 +1,8 @@
 <script lang="ts">
-  import type { DocumentKind, Theme } from "../lib/ipc";
+  import type { DocumentKind, RecentDocument, Theme } from "../lib/ipc";
   import { menuPop } from "../lib/motion";
   import { canPrintAndShare } from "../lib/platform";
+  import OpenRecentMenu from "./OpenRecentMenu.svelte";
   import jazzIcon from "../assets/jazz.png";
   import jazzPdfIcon from "../assets/jazz-pdf.png";
   import jazzMdIcon from "../assets/jazz-md.png";
@@ -40,12 +41,15 @@
     canShare: boolean;
     tabs: TitlebarTab[];
     activeTabId: string | null;
+    /** What Open Recent offers. */
+    recentDocuments: RecentDocument[];
     openMenu: MenuId;
     onToggleMenu: (menu: Exclude<MenuId, null>) => void;
     onNewMarkdown: () => void;
     onNewFromTemplate: () => void;
     onNewWindow: () => void;
     onOpenDocument: () => void;
+    onOpenRecent: (path: string) => void;
     onSave: () => void;
     onSaveToPdfOverlay: () => void;
     onTogglePdfOverlayMode: () => void;
@@ -115,12 +119,14 @@
     canShare,
     tabs,
     activeTabId,
+    recentDocuments,
     openMenu,
     onToggleMenu,
     onNewMarkdown,
     onNewFromTemplate,
     onNewWindow,
     onOpenDocument,
+    onOpenRecent,
     onSave,
     onSaveToPdfOverlay,
     onTogglePdfOverlayMode,
@@ -300,6 +306,7 @@
             <span>Open…</span>
             <span class="text-zinc-400">Ctrl+O</span>
           </button>
+          <OpenRecentMenu documents={recentDocuments} onOpen={onOpenRecent} />
           <button
             type="button"
             role="menuitemcheckbox"

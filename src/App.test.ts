@@ -130,7 +130,7 @@ describe("Start View & Markdown Document Authoring", () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "File" }));
-    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    await user.click(screen.getByRole("menuitem", { name: /^Open…/ }));
 
     const editor = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
     await waitFor(() => {
@@ -201,7 +201,7 @@ describe("Inline Tabs", () => {
     // Open second Document: inline tablist appears with both tabs
     fake.setNextOpenPath("C:/Docs/beta.md");
     await user.click(screen.getByRole("button", { name: "File" }));
-    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    await user.click(screen.getByRole("menuitem", { name: /^Open…/ }));
 
     await waitFor(() => {
       expect(screen.getByRole("tablist")).toBeInTheDocument();
@@ -436,7 +436,7 @@ describe("Markdown Document PDF Export & Printing", () => {
     ).toBeDisabled();
 
     // Open Markdown Document
-    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    await user.click(screen.getByRole("menuitem", { name: /^Open…/ }));
     const editor = await screen.findByRole("textbox", {
       name: /Markdown Document editor/i,
     });
@@ -612,7 +612,7 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     // 3. Open a PDF Document and add a pending Bookmark (unsaved)
     fake.setNextOpenPath("C:/Docs/report.pdf");
     await user.click(screen.getByRole("button", { name: "File" }));
-    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    await user.click(screen.getByRole("menuitem", { name: /^Open…/ }));
     await screen.findByTestId("pdf-viewer-viewport");
 
     await user.click(screen.getByRole("button", { name: "View" }));
@@ -809,7 +809,7 @@ describe("Recovery Cache, Crash Restoration & Auto-Save", () => {
     // 3. PDF Document edits auto-save to PDF Overlay instead of rewriting the source PDF
     fake.setNextOpenPath("C:/Docs/deck.pdf");
     await user.click(screen.getByRole("button", { name: "File" }));
-    await user.click(screen.getByRole("menuitem", { name: /Open/i }));
+    await user.click(screen.getByRole("menuitem", { name: /^Open…/ }));
     await screen.findByTestId("pdf-viewer-viewport");
 
     await user.click(screen.getByRole("button", { name: "View" }));
