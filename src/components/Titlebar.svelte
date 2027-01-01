@@ -2,6 +2,7 @@
   import type { DocumentKind, RecentDocument, Theme } from "../lib/ipc";
   import { menuPop } from "../lib/motion";
   import { canPrintAndShare } from "../lib/platform";
+  import DocumentName from "./DocumentName.svelte";
   import OpenRecentMenu from "./OpenRecentMenu.svelte";
   import jazzIcon from "../assets/jazz.png";
   import jazzPdfIcon from "../assets/jazz-pdf.png";
@@ -12,6 +13,7 @@
   export interface TitlebarTab {
     id: string;
     title: string;
+    path: string | null;
     kind: DocumentKind;
     isDirty: boolean;
   }
@@ -825,7 +827,7 @@
           <div
             class={`group relative flex max-w-[26rem] shrink items-center rounded-t-md border border-b-0 transition-colors ${
               tab.id === activeTabId
-                ? "z-10 h-9 min-w-28 border-zinc-400/80 bg-white px-3 font-semibold text-zinc-900 shadow-2xs dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-50"
+                ? "z-10 h-9 min-w-44 border-zinc-400/80 bg-white px-3 font-semibold text-zinc-900 shadow-2xs dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-50"
                 : "mb-px h-7 min-w-0 border-zinc-200/60 bg-zinc-200/30 px-2 font-medium text-zinc-500 hover:bg-zinc-200/90 hover:text-zinc-800 dark:border-zinc-800/60 dark:bg-zinc-800/25 dark:text-zinc-400 dark:hover:bg-zinc-800/90 dark:hover:text-zinc-200"
             }`}
           >
@@ -833,7 +835,7 @@
               type="button"
               role="tab"
               aria-selected={tab.id === activeTabId}
-              title={tab.title}
+              title={tab.path ?? tab.title}
               onclick={() => onSelectTab(tab.id)}
               class="flex min-w-0 items-center gap-1.5 py-1 pr-1 text-left"
             >
@@ -844,7 +846,12 @@
               >
                 {tab.kind === "pdf" ? "PDF" : "MD"}
               </span>
-              <span class="truncate">{tab.title}</span>
+              <DocumentName
+                title={tab.title}
+                path={tab.path}
+                keepFolder={tab.id !== activeTabId &&
+                  tabs.some((other) => other.id !== tab.id && other.title === tab.title)}
+              />
               {#if tab.isDirty}
                 <span aria-label="Unsaved changes" class="shrink-0 text-amber-500">●</span>
               {/if}

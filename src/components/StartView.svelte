@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DocumentName from "./DocumentName.svelte";
   import type { RecentDocument } from "../lib/ipc";
 
   interface Props {
@@ -76,10 +77,9 @@
                   {doc.kind === "pdf" ? "PDF" : "MD"}
                 </span>
                 <span
-                  title={doc.title}
-                  class="truncate font-medium text-zinc-800 transition-colors group-hover:text-blue-600 group-hover:underline group-hover:decoration-blue-400/60 group-hover:underline-offset-2 dark:text-zinc-200 dark:group-hover:text-blue-400"
+                  class="min-w-0 font-medium text-zinc-800 transition-colors group-hover:text-blue-600 group-hover:underline group-hover:decoration-blue-400/60 group-hover:underline-offset-2 dark:text-zinc-200 dark:group-hover:text-blue-400"
                 >
-                  {doc.title}
+                  <DocumentName title={doc.title} path={doc.path} />
                 </span>
               </span>
               <span class="flex min-w-0 items-center gap-2.5">

@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import type { RecentDocument } from "../lib/ipc";
   import { menuPop } from "../lib/motion";
+  import DocumentName from "./DocumentName.svelte";
 
   interface Props {
     documents: RecentDocument[];
@@ -77,7 +78,7 @@
       aria-label="Open Recent"
       tabindex="-1"
       onkeydown={handleSubmenuKeydown}
-      class="absolute -top-1 left-full z-50 w-64 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+      class="absolute -top-1 left-full z-50 w-80 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
     >
       {#each documents as doc (doc.path)}
         <button
@@ -94,7 +95,7 @@
           >
             {doc.kind === "pdf" ? "PDF" : "MD"}
           </span>
-          <span class="truncate">{doc.title}</span>
+          <DocumentName title={doc.title} path={doc.path} />
         </button>
       {/each}
     </div>

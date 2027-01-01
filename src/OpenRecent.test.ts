@@ -27,6 +27,27 @@ const paths = () =>
     .getAllByRole("menuitem")
     .map((item) => item.title);
 
+describe("Documents with the same file name", () => {
+  it("are told apart by their folder in the recent lists and the tabs", async () => {
+    const skills = ["tdd", "review"].map((folder) => `C:/skills/${folder}/SKILL.md`);
+    const fake = createFakeIpc({
+      initialRecent: skills.map((path) => ({ path, title: "SKILL.md", kind: "markdown" as const })),
+      files: Object.fromEntries(skills.map((path) => [path, "Text"])),
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: /tdd\/\s*SKILL\.md/ }));
+    const tab = await screen.findByRole("tab", { name: /tdd\/\s*SKILL\.md/ });
+    expect(tab).toHaveAttribute("title", skills[0]);
+
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(trigger());
+    await user.click(within(submenu()).getByRole("menuitem", { name: /review\/\s*SKILL\.md/ }));
+    expect(await screen.findByRole("tab", { name: /review\/\s*SKILL\.md/ })).toBeInTheDocument();
+  });
+});
+
 describe("Open Recent", () => {
   it("opens a Document, and lists it again only once its tab is closed", async () => {
     const user = setUp();

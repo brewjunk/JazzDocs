@@ -281,6 +281,7 @@
     documents.all.map((t) => ({
       id: t.id,
       title: tabTitle(t),
+      path: tabPath(t),
       kind: t.kind,
       isDirty: isTabDirty(t),
     })),
