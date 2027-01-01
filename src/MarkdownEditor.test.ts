@@ -315,6 +315,32 @@ describe("Live Inline GFM Markdown Editor", () => {
     });
   });
 
+  it("goes to the end on a click in a margin below the text, but not beside it or after a drag", async () => {
+    const fake = createFakeIpc({
+      files: { "C:/Docs/margins.md": "First line\n\nLast line" },
+      nextOpenPath: "C:/Docs/margins.md",
+    });
+    render(App, { props: { ipc: fake.ipc } });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Open Document" }));
+    const text = await screen.findByRole("textbox", { name: /Markdown Document editor/i });
+    await waitFor(() => expect(text).toHaveTextContent("Last line"));
+    text.lastElementChild!.getBoundingClientRect = () => new DOMRect(0, 370, 500, 30);
+    const canvas = screen.getByTestId("markdown-editor-canvas");
+    const press = async (fromY: number, toY: number) => {
+      await fireEvent.mouseDown(canvas, { clientY: fromY });
+      await fireEvent.click(canvas, { clientY: toY });
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    };
+
+    await press(200, 200);
+    await press(100, 200);
+    await press(100, 450);
+    expect(text).not.toHaveFocus();
+
+    await press(450, 450);
+    await waitFor(() => expect(text).toHaveFocus());
+  });
+
   it("supports smooth Ctrl+Wheel zoom (50%-250%), Ctrl+0 reset, and an auto-fading zoom pill with no permanent status bar", async () => {
     const fake = createFakeIpc({
       files: { "C:/Docs/zoom.md": "# Zoom Test" },

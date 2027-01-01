@@ -199,6 +199,14 @@
     adjustZoom(delta);
   }
 
+  let pressedBelowText = false;
+
+  /** Whether the mouse is lower than the last block. The editor itself fills the whole page. */
+  function isBelowText(event: MouseEvent): boolean {
+    const lastBlock = editor?.view.dom.lastElementChild;
+    return !!lastBlock && event.clientY >= lastBlock.getBoundingClientRect().bottom;
+  }
+
   onMount(() => {
     if (!inlineContainer) return;
     lastSyncedMarkdown = content;
@@ -318,13 +326,11 @@
 
   <div
     class="flex-1 cursor-text overflow-auto"
+    onmousedown={(event) => (pressedBelowText = isBelowText(event))}
     onclick={(event) => {
-      if (!editor) return;
-      const target = event.target as HTMLElement | null;
-      if (target && inlineContainer?.contains(target) && target !== inlineContainer) {
-        return;
-      }
-      editor.commands.focus("end");
+      if (!editor || editor.view.dom.contains(event.target as Node)) return;
+      // A drag that selects text also ends in a click here when it is released in a margin.
+      if (pressedBelowText && isBelowText(event)) editor.commands.focus("end");
     }}
     role="presentation"
   >
