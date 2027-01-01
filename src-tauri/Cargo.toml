@@ -3,7 +3,7 @@ members = ["explorer-menu"]
 
 [package]
 name = "jazzdocs"
-version = "1.2.4"
+version = "1.2.5"
 description = "Minimalist Windows PDF & Markdown Viewer/Editor"
 authors = ["JazzDocs"]
 license = "MIT"
