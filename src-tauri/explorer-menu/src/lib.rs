@@ -270,7 +270,9 @@ mod tests {
                 SHCreateItemFromParsingName(&HSTRING::from(folder.as_path()), None).expect("item");
             let items: IShellItemArray =
                 SHCreateShellItemArrayFromShellItem(&item).expect("items");
-            assert_eq!(folder_of_items(&items).expect("folder"), folder);
+            // The temp folder can have a short name such as RUNNER~1, which Windows spells out.
+            let found = folder_of_items(&items).expect("folder");
+            assert_eq!(found.canonicalize().expect("found"), folder.canonicalize().expect("folder"));
             // Without items and without a window, there is no folder to use.
             assert!(command.Invoke(None, None).is_err());
 
