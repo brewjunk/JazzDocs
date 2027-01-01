@@ -48,7 +48,8 @@ impl Drop for LiveObject {
     }
 }
 
-#[implement(IExplorerCommand, IObjectWithSite)]
+// Not agile, because the site belongs to the thread that set it.
+#[implement(IExplorerCommand, IObjectWithSite, Agile = false)]
 struct NewMarkdownCommand {
     site: RefCell<Option<IUnknown>>,
     _live: LiveObject,
@@ -76,10 +77,12 @@ impl IExplorerCommand_Impl for NewMarkdownCommand_Impl {
     }
 
     fn Invoke(&self, items: Ref<IShellItemArray>, _context: Ref<IBindCtx>) -> Result<()> {
-        let folder = match items.as_ref() {
-            Some(items) => folder_of_items(items),
-            None => folder_of_site(self.site.borrow().as_ref()),
-        }?;
+        // A copy, because Windows can set another site while the calls below wait.
+        let site = self.site.borrow().clone();
+        let folder = items
+            .as_ref()
+            .and_then(|items| folder_of_items(items).ok())
+            .map_or_else(|| folder_of_site(site.as_ref()), Ok)?;
         std::process::Command::new(beside_library("jazzdocs.exe")?)
             .arg("--new-markdown")
             .arg(folder)
@@ -99,7 +102,8 @@ impl IExplorerCommand_Impl for NewMarkdownCommand_Impl {
 
 impl IObjectWithSite_Impl for NewMarkdownCommand_Impl {
     fn SetSite(&self, site: Ref<IUnknown>) -> Result<()> {
-        *self.site.borrow_mut() = site.cloned();
+        // The old site is released only after the borrow, as that can call back.
+        let _old = self.site.replace(site.cloned());
         Ok(())
     }
 
@@ -124,7 +128,7 @@ fn folder_of_items(items: &IShellItemArray) -> Result<PathBuf> {
     unsafe { path_of(&items.GetItemAt(0)?) }
 }
 
-/// The folder that the window shows, for when Windows passes no items.
+/// The folder that the window shows, for when Windows passes no folder.
 fn folder_of_site(site: Option<&IUnknown>) -> Result<PathBuf> {
     let services: IServiceProvider = site.ok_or(E_FAIL)?.cast()?;
     // SAFETY: All of these are valid COM objects.
