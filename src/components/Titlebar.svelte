@@ -810,22 +810,23 @@
     {/if}
   </nav>
 
+  <!-- One pixel taller than the titlebar inside, so that the active tab covers the line below it. -->
   <div
     data-tauri-drag-region
-    class="flex h-full min-w-0 flex-1 items-end justify-center overflow-hidden px-3 text-xs text-zinc-600 dark:text-zinc-400"
+    class="-mb-px flex h-[calc(100%+1px)] min-w-0 flex-1 items-end justify-center overflow-hidden px-3 text-xs text-zinc-600 dark:text-zinc-400"
   >
     {#if tabs.length >= 1}
       <div
         role="tablist"
         aria-label="Open Documents"
-        class="flex h-full max-w-full items-end gap-1 overflow-hidden pt-1.5"
+        class="flex h-full max-w-full items-end gap-1 overflow-hidden"
       >
         {#each tabs as tab (tab.id)}
           <div
-            class={`group relative flex h-8 min-w-0 max-w-[26rem] shrink items-center rounded-t-md border border-b-0 px-2 transition-colors ${
+            class={`group relative flex max-w-[26rem] shrink items-center rounded-t-md border border-b-0 transition-colors ${
               tab.id === activeTabId
-                ? "-mb-px z-10 border-zinc-300 bg-white text-zinc-900 shadow-2xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                : "border-zinc-200/80 bg-zinc-200/55 text-zinc-600 hover:bg-zinc-200/90 dark:border-zinc-800 dark:bg-zinc-800/45 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+                ? "z-10 h-9 min-w-28 border-zinc-400/80 bg-white px-3 font-semibold text-zinc-900 shadow-2xs dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-50"
+                : "mb-px h-7 min-w-0 border-zinc-200/60 bg-zinc-200/30 px-2 font-medium text-zinc-500 hover:bg-zinc-200/90 hover:text-zinc-800 dark:border-zinc-800/60 dark:bg-zinc-800/25 dark:text-zinc-400 dark:hover:bg-zinc-800/90 dark:hover:text-zinc-200"
             }`}
           >
             <button
@@ -834,12 +835,12 @@
               aria-selected={tab.id === activeTabId}
               title={tab.title}
               onclick={() => onSelectTab(tab.id)}
-              class="flex min-w-0 items-center gap-1.5 py-1 pr-1 text-left font-medium"
+              class="flex min-w-0 items-center gap-1.5 py-1 pr-1 text-left"
             >
               <span
-                class={`inline-block rounded px-1 py-0.5 text-[9px] font-bold leading-none tracking-tight text-white ${
+                class={`inline-block rounded px-1 py-0.5 text-[9px] font-bold leading-none tracking-tight text-white transition-opacity ${
                   tab.kind === "pdf" ? "bg-red-600" : "bg-blue-500"
-                }`}
+                } ${tab.id === activeTabId ? "" : "opacity-70 group-hover:opacity-100"}`}
               >
                 {tab.kind === "pdf" ? "PDF" : "MD"}
               </span>
