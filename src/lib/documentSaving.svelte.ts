@@ -11,9 +11,11 @@ import { pathsEqual } from "./paths";
 import type { PdfDocumentSession } from "./pdfSession.svelte";
 import type { Preferences } from "./preferences.svelte";
 import type { RecentDocuments } from "./recentDocuments.svelte";
+import { SteadyDelay } from "./steadyDelay";
 import { defaultCopyMarkdownFileName } from "./unsavedCloseGuard";
 
 const AUTO_SAVE_DELAY_MS = 450;
+const AUTO_SAVE_MAX_DELAY_MS = 2000;
 
 interface SavingModules {
   documents: OpenDocuments;
@@ -36,6 +38,7 @@ export class DocumentSaving {
   private readonly autoSaves = new Map<string, Promise<void>>();
   /** Counts finished Auto-Saves, so that what the user typed meanwhile is saved next. */
   private autoSaveRevision = $state(0);
+  private readonly autoSaveDelay = new SteadyDelay(AUTO_SAVE_DELAY_MS, AUTO_SAVE_MAX_DELAY_MS);
 
   constructor(host: AppHost, modules: SavingModules) {
     this.host = host;
@@ -109,14 +112,16 @@ export class DocumentSaving {
     return documents.find(tab.id) ? tab.session : null;
   }
 
-  /** Whether Auto-Save can save a Document without a decision by the user. */
+  /**
+   * Whether Auto-Save can save a Document without a decision by the user. That includes changes
+   * recovered after an unclean exit, unless the Document on disk is a newer one.
+   */
   canAutoSave(tab: OpenDocumentTab): boolean {
     if (tab.kind === "markdown") {
       return (
         tab.path !== null &&
         tab.content !== tab.diskContent &&
-        tab.externalChangeContent === null &&
-        !tab.recovered
+        tab.externalChangeContent === null
       );
     }
     const s = tab.session;
@@ -125,10 +130,14 @@ export class DocumentSaving {
       s.docId !== null &&
       !s.pageOperationBusy &&
       !s.changedOnDisk &&
-      !s.recovered &&
       s.isDirty &&
       !this.modules.copyQuestion.isDue(tab)
     );
+  }
+
+  /** Whether Auto-Save is on and about to save this Document. */
+  willAutoSave(tab: OpenDocumentTab): boolean {
+    return this.modules.preferences.autoSave && this.canAutoSave(tab);
   }
 
   /** Auto-Saves a Document now instead of after the usual delay. */
@@ -199,7 +208,7 @@ export class DocumentSaving {
     return tab.kind === "markdown" ? this.saveMarkdown(tab) : tab.session.saveToOverlay();
   }
 
-  /** Runs again with every edit, which starts the delay from the beginning. */
+  /** Runs again with every edit, which starts the delay again. */
   private scheduleAutoSave(): (() => void) | undefined {
     const { documents, preferences, isRunning } = this.modules;
     if (!isRunning() || !preferences.autoSave) return;
@@ -209,9 +218,13 @@ export class DocumentSaving {
     for (const tab of dirtyTabs) {
       void (tab.kind === "markdown" ? tab.content : tab.session.editRevision);
     }
-    if (dirtyTabs.length === 0) return;
+    if (dirtyTabs.length === 0) {
+      this.autoSaveDelay.reset();
+      return;
+    }
 
     const timer = window.setTimeout(() => {
+      this.autoSaveDelay.reset();
       if (!isRunning() || !preferences.autoSave) return;
       for (const tab of dirtyTabs) {
         if (!this.canAutoSave(tab) || this.autoSaves.has(tab.id)) continue;
@@ -221,7 +234,7 @@ export class DocumentSaving {
         });
         this.autoSaves.set(tab.id, save);
       }
-    }, AUTO_SAVE_DELAY_MS);
+    }, this.autoSaveDelay.next());
     return () => window.clearTimeout(timer);
   }
 }

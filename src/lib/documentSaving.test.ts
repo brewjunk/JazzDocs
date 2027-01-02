@@ -198,6 +198,15 @@ describe("Auto-Save", () => {
     expect(isTabDirty(tab)).toBe(false);
   });
 
+  it("also saves while the author types without a pause", async () => {
+    const { tab, fake } = await editWithAutoSave();
+    for (let typed = 1; typed <= 30; typed += 1) {
+      tab.content = `# ${typed}`;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(fake.savedFiles[A]).not.toBe("# A");
+  });
+
   it("saves again when the author typed during a save", async () => {
     const { tab, fake } = await editWithAutoSave();
     const save = fake.ipc.saveMarkdownDocument;
@@ -269,9 +278,6 @@ describe("Auto-Save", () => {
     const tab = await openMarkdown();
     tab.content = "# Mine";
     expect(saving.canAutoSave(tab)).toBe(true);
-    tab.recovered = true;
-    expect(saving.canAutoSave(tab)).toBe(false);
-    tab.recovered = false;
     documents.takeInMarkdownChange({ path: A, content: "# Theirs" });
     expect(saving.canAutoSave(tab)).toBe(false);
 

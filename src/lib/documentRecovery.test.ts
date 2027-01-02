@@ -20,9 +20,10 @@ function setUp(options: FakeIpcOptions = {}) {
   const window = { isRunning: true };
   const modules = withEffects(() => {
     const isRunning = () => window.isRunning;
-    const { host, documents, saving } = createReadingModules(app.host, isRunning);
+    const { host, documents, preferences, saving } = createReadingModules(app.host, isRunning);
     return {
       documents,
+      preferences,
       recovery: new DocumentRecovery(host, { documents, saving, isRunning }),
     };
   });
@@ -140,6 +141,32 @@ describe("Recovered Documents", () => {
   });
 });
 
+describe("Recovered Documents with Auto-Save on", () => {
+  function setUpAutoSave(options: FakeIpcOptions = {}) {
+    const app = setUp(options);
+    app.preferences.use({ theme: "light", reopenLastSession: false, autoSave: true });
+    return app;
+  }
+
+  it("are saved without asking", async () => {
+    const { documents, recovery, restore, fake } = setUpAutoSave();
+    await restore([markdown(), pdf]);
+    expect(recovery.recoveredTabs).toHaveLength(0);
+    await vi.waitFor(() => expect(documents.all.some((t) => isTabDirty(t))).toBe(false));
+    expect(fake.savedFiles[A]).toBe("# Unsaved");
+    expect(fake.savedPdfOverlays).toHaveLength(1);
+    expect(fake.embeddedPdfDocuments).toHaveLength(0);
+  });
+
+  it("wait for the user when the Document changed meanwhile, or was never saved", async () => {
+    const { recovery, restore, fake } = setUpAutoSave({ files: { [A]: "# Theirs" } });
+    await restore([markdown(), draft]);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(fake.savedFiles[A]).toBe("# Theirs");
+    expect(recovery.recoveredTabs).toHaveLength(2);
+  });
+});
+
 describe("Snapshots for the Recovery Cache", () => {
   it("follow each edit while the window is running", async () => {
     const { documents, fake } = setUp();
@@ -151,6 +178,16 @@ describe("Snapshots for the Recovery Cache", () => {
         tabs: [{ path: A, content: "# Changed", diskContent: "# A", hasUnsavedChanges: true }],
       }),
     );
+  });
+
+  it("are also taken while the author types without a pause", async () => {
+    const { documents, fake } = setUp();
+    documents.activate((await documents.load(A))!.id);
+    for (let typed = 1; typed <= 30; typed += 1) {
+      documents.activeMarkdown!.content = `# ${typed}`;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(fake.recoverySnapshots.at(-1)?.tabs[0]).toMatchObject({ hasUnsavedChanges: true });
   });
 
   it("are not taken before the start is finished, which would replace the last ones", async () => {

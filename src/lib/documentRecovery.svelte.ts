@@ -3,8 +3,10 @@ import type { DocumentSaving } from "./documentSaving.svelte";
 import type { RecoveryMarkdownTab, RecoveryPdfTab, RecoverySnapshot, RecoveryTab } from "./ipc";
 import { acceptDiskVersion, restoreMarkdownTab } from "./markdownTabState";
 import type { OpenDocuments, OpenDocumentTab } from "./openDocuments.svelte";
+import { SteadyDelay } from "./steadyDelay";
 
 const SNAPSHOT_DELAY_MS = 150;
+const SNAPSHOT_MAX_DELAY_MS = 1000;
 
 interface RecoveryModules {
   documents: OpenDocuments;
@@ -64,15 +66,16 @@ function toRecoveryTab(tab: OpenDocumentTab): RecoveryTab {
 export class DocumentRecovery {
   private readonly host: AppHost;
   private readonly modules: RecoveryModules;
+  private readonly snapshotDelay = new SteadyDelay(SNAPSHOT_DELAY_MS, SNAPSHOT_MAX_DELAY_MS);
 
-  /** The Documents with recovered changes that the user has not saved or discarded yet. */
+  /** The Documents with recovered changes that the user has to save or discard. */
   readonly recoveredTabs = $derived.by(() =>
-    this.modules.documents.all.filter((t) => isRecovered(t)),
+    this.modules.documents.all.filter((t) => this.needsDecision(t)),
   );
   /** The Document that is shown, if it is one of them. */
   readonly shownTab = $derived.by(() => {
     const { active } = this.modules.documents;
-    return active && isRecovered(active) ? active : null;
+    return active && this.needsDecision(active) ? active : null;
   });
 
   constructor(host: AppHost, modules: RecoveryModules) {
@@ -119,6 +122,10 @@ export class DocumentRecovery {
       void this.host.ipc.clearRecoveryCache();
     }
   };
+
+  private needsDecision(tab: OpenDocumentTab): boolean {
+    return isRecovered(tab) && !this.modules.saving.willAutoSave(tab);
+  }
 
   private async discardTab(tab: OpenDocumentTab): Promise<void> {
     if (tab.kind === "pdf") {
@@ -182,7 +189,7 @@ export class DocumentRecovery {
     return id;
   }
 
-  /** Runs again with every edit, which starts the delay from the beginning. */
+  /** Runs again with every edit, which starts the delay again. */
   private scheduleSnapshot(): (() => void) | undefined {
     const { documents, isRunning } = this.modules;
     if (!isRunning()) return;
@@ -192,11 +199,12 @@ export class DocumentRecovery {
       tabs: documents.all.map(toRecoveryTab),
     };
     const timer = window.setTimeout(() => {
+      this.snapshotDelay.reset();
       if (!isRunning()) return;
       this.host.ipc.saveRecoverySnapshot(snapshot).catch(() => {
         // Saved again with the next change.
       });
-    }, SNAPSHOT_DELAY_MS);
+    }, this.snapshotDelay.next());
     return () => window.clearTimeout(timer);
   }
 }
