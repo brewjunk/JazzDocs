@@ -77,7 +77,7 @@
                   {doc.kind === "pdf" ? "PDF" : "MD"}
                 </span>
                 <span
-                  class="min-w-0 font-medium text-zinc-800 transition-colors group-hover:text-blue-600 group-hover:underline group-hover:decoration-blue-400/60 group-hover:underline-offset-2 dark:text-zinc-200 dark:group-hover:text-blue-400"
+                  class="truncate font-medium text-zinc-800 transition-colors group-hover:text-blue-600 group-hover:underline group-hover:decoration-blue-400/60 group-hover:underline-offset-2 dark:text-zinc-200 dark:group-hover:text-blue-400"
                 >
                   <DocumentName title={doc.title} path={doc.path} />
                 </span>

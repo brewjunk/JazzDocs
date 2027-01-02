@@ -174,6 +174,30 @@
   }: Props = $props();
 
   const activeTab = $derived(tabs.find((t) => t.id === activeTabId) ?? null);
+
+  /** The other tab under the mouse, if its name does not fit into it. */
+  let cutOffTab = $state<{ id: string; left: number; bottom: number } | null>(null);
+  const nameLabel = $derived.by(() => {
+    const tab = tabs.find((t) => t.id === cutOffTab?.id);
+    return cutOffTab && tab && tab.id !== activeTabId ? { ...cutOffTab, tab } : null;
+  });
+  let nameLabelWidth = $state(0);
+  let windowWidth = $state(0);
+
+  function handleTabEnter(event: MouseEvent, id: string) {
+    const element = event.currentTarget as HTMLElement;
+    const name = element.querySelector<HTMLElement>("[data-tab-name]");
+    if (!name || name.scrollWidth <= name.clientWidth) return;
+    const { left, bottom } = element.getBoundingClientRect();
+    cutOffTab = { id, left, bottom };
+  }
+
+  let tabList = $state<HTMLElement>();
+  $effect(() => {
+    void activeTabId;
+    void tabs.length;
+    tabList?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  });
   const isMarkdownActive = $derived(activeDocumentKind === "markdown");
   const titlebarLogoSrc = $derived(
     activeDocumentKind === "pdf"
@@ -196,6 +220,8 @@
     }
   }
 </script>
+
+<svelte:window bind:innerWidth={windowWidth} />
 
 {#snippet modeSwitch(label: string, on: boolean, onToggle: () => void, disabled = false)}
   <button
@@ -819,43 +845,49 @@
   >
     {#if tabs.length >= 1}
       <div
+        bind:this={tabList}
         role="tablist"
         aria-label="Open Documents"
         class="flex h-full max-w-full items-end gap-1 overflow-hidden"
       >
         {#each tabs as tab (tab.id)}
           <div
-            class={`group relative flex max-w-[26rem] shrink items-center rounded-t-md border border-b-0 transition-colors ${
+            role="presentation"
+            onmouseenter={(event) => handleTabEnter(event, tab.id)}
+            onmouseleave={() => (cutOffTab = null)}
+            class={`group relative flex items-center rounded-t-md border border-b-0 transition-colors ${
               tab.id === activeTabId
-                ? "z-10 h-9 min-w-44 border-zinc-400/80 bg-white px-3 font-semibold text-zinc-900 shadow-2xs dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-50"
-                : "mb-px h-7 min-w-0 border-zinc-200/60 bg-zinc-200/30 px-2 font-medium text-zinc-500 hover:bg-zinc-200/90 hover:text-zinc-800 dark:border-zinc-800/60 dark:bg-zinc-800/25 dark:text-zinc-400 dark:hover:bg-zinc-800/90 dark:hover:text-zinc-200"
+                ? "z-10 h-9 max-w-full shrink-0 border-zinc-400/80 bg-white px-3 font-semibold text-zinc-900 shadow-2xs dark:border-zinc-600 dark:bg-zinc-950 dark:text-zinc-50"
+                : "mb-px h-7 min-w-0 shrink overflow-hidden border-zinc-200/60 bg-zinc-200/30 px-2 font-medium text-zinc-500 hover:bg-zinc-200/90 hover:text-zinc-800 dark:border-zinc-800/60 dark:bg-zinc-800/25 dark:text-zinc-400 dark:hover:bg-zinc-800/90 dark:hover:text-zinc-200"
             }`}
           >
             <button
               type="button"
               role="tab"
               aria-selected={tab.id === activeTabId}
-              title={tab.path ?? tab.title}
+              title={tab.id === activeTabId ? (tab.path ?? tab.title) : undefined}
               onclick={() => onSelectTab(tab.id)}
               class="flex min-w-0 items-center gap-1.5 py-1 pr-1 text-left"
             >
               <span
-                class={`inline-block rounded px-1 py-0.5 text-[9px] font-bold leading-none tracking-tight text-white transition-opacity ${
+                class={`inline-block shrink-0 rounded px-1 py-0.5 text-[9px] font-bold leading-none tracking-tight text-white transition-opacity ${
                   tab.kind === "pdf" ? "bg-red-600" : "bg-blue-500"
                 } ${tab.id === activeTabId ? "" : "opacity-70 group-hover:opacity-100"}`}
               >
                 {tab.kind === "pdf" ? "PDF" : "MD"}
               </span>
-              <DocumentName
-                title={tab.title}
-                path={tab.path}
-                keepFolder={tab.id !== activeTabId &&
-                  tabs.some((other) => other.id !== tab.id && other.title === tab.title)}
-              />
+              <!-- A name that does not fit fades out. The fade lies in the padding of one that does. -->
+              <span
+                data-tab-name
+                class="overflow-hidden whitespace-nowrap pr-2 [mask-image:linear-gradient(to_right,black_calc(100%-0.5rem),transparent)]"
+              >
+                <DocumentName title={tab.title} path={tab.path} />
+              </span>
               {#if tab.isDirty}
                 <span aria-label="Unsaved changes" class="shrink-0 text-amber-500">●</span>
               {/if}
             </button>
+            <!-- In the other tabs it lies over the name, and only while the mouse is there, to leave room. -->
             <button
               type="button"
               aria-label={`Close ${tab.title}`}
@@ -863,13 +895,29 @@
                 e.stopPropagation();
                 onCloseTab(tab.id);
               }}
-              class="ml-0.5 rounded p-0.5 text-[10px] leading-none text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+              class={`rounded p-0.5 text-[10px] leading-none text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 ${
+                tab.id === activeTabId
+                  ? "ml-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                  : "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 bg-zinc-200 opacity-0 hover:bg-zinc-300 focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 dark:bg-zinc-800 dark:hover:bg-zinc-700"
+              }`}
             >
               &#x2715;
             </button>
           </div>
         {/each}
       </div>
+      {#if nameLabel}
+        <div
+          bind:clientWidth={nameLabelWidth}
+          data-testid="tab-name-label"
+          aria-hidden="true"
+          style:left={`${Math.max(8, Math.min(nameLabel.left, windowWidth - nameLabelWidth - 8))}px`}
+          style:top={`${nameLabel.bottom + 4}px`}
+          class="pointer-events-none fixed z-50 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-900 shadow-lg dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
+        >
+          <DocumentName title={nameLabel.tab.title} path={nameLabel.tab.path} />
+        </div>
+      {/if}
     {:else}
       <span class="pointer-events-none self-center font-medium tracking-tight text-zinc-500 dark:text-zinc-400">
         JazzDocs

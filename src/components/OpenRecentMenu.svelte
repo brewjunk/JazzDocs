@@ -78,7 +78,7 @@
       aria-label="Open Recent"
       tabindex="-1"
       onkeydown={handleSubmenuKeydown}
-      class="absolute -top-1 left-full z-50 w-80 rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+      class="absolute -top-1 left-full z-50 w-max min-w-64 max-w-[36rem] rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
     >
       {#each documents as doc (doc.path)}
         <button
@@ -95,7 +95,7 @@
           >
             {doc.kind === "pdf" ? "PDF" : "MD"}
           </span>
-          <DocumentName title={doc.title} path={doc.path} />
+          <span class="truncate"><DocumentName title={doc.title} path={doc.path} /></span>
         </button>
       {/each}
     </div>
