@@ -3,6 +3,7 @@ import type { DocumentSaving } from "./documentSaving.svelte";
 import type { RecoveryMarkdownTab, RecoveryPdfTab, RecoverySnapshot, RecoveryTab } from "./ipc";
 import { acceptDiskVersion, restoreMarkdownTab } from "./markdownTabState";
 import type { OpenDocuments, OpenDocumentTab } from "./openDocuments.svelte";
+import type { Preferences } from "./preferences.svelte";
 import { SteadyDelay } from "./steadyDelay";
 
 const SNAPSHOT_DELAY_MS = 150;
@@ -10,6 +11,7 @@ const SNAPSHOT_MAX_DELAY_MS = 1000;
 
 interface RecoveryModules {
   documents: OpenDocuments;
+  preferences: Preferences;
   saving: DocumentSaving;
   /** Whether the window has started and is not closing. Snapshots are only taken in between. */
   isRunning: () => boolean;
@@ -67,15 +69,17 @@ export class DocumentRecovery {
   private readonly host: AppHost;
   private readonly modules: RecoveryModules;
   private readonly snapshotDelay = new SteadyDelay(SNAPSHOT_DELAY_MS, SNAPSHOT_MAX_DELAY_MS);
+  /** The last Auto-Save that a snapshot knows about. */
+  private knownAutoSave = 0;
 
-  /** The Documents with recovered changes that the user has to save or discard. */
+  /** The Documents with recovered changes that the user has not saved or discarded yet. */
   readonly recoveredTabs = $derived.by(() =>
-    this.modules.documents.all.filter((t) => this.needsDecision(t)),
+    this.modules.documents.all.filter((t) => isRecovered(t)),
   );
   /** The Document that is shown, if it is one of them. */
   readonly shownTab = $derived.by(() => {
     const { active } = this.modules.documents;
-    return active && this.needsDecision(active) ? active : null;
+    return active && isRecovered(active) ? active : null;
   });
 
   constructor(host: AppHost, modules: RecoveryModules) {
@@ -123,10 +127,6 @@ export class DocumentRecovery {
     }
   };
 
-  private needsDecision(tab: OpenDocumentTab): boolean {
-    return isRecovered(tab) && !this.modules.saving.willAutoSave(tab);
-  }
-
   private async discardTab(tab: OpenDocumentTab): Promise<void> {
     if (tab.kind === "pdf") {
       await tab.session.discardRecovered();
@@ -158,9 +158,18 @@ export class DocumentRecovery {
         // The Document may have been moved or deleted. Its recovered changes are kept anyway.
       }
     }
+    const state = restoreMarkdownTab(tab, diskContent);
+    // Auto-Save goes on with a Document that is still as it was. The user decides about others.
+    if (
+      this.modules.preferences.autoSave &&
+      diskContent !== null &&
+      state.externalChangeContent === null
+    ) {
+      state.recovered = false;
+    }
     return this.modules.documents.addMarkdown(
       { path: tab.path, title, content: tab.content },
-      restoreMarkdownTab(tab, diskContent),
+      state,
     );
   }
 
@@ -189,9 +198,13 @@ export class DocumentRecovery {
     return id;
   }
 
-  /** Runs again with every edit, which starts the delay again. */
+  /**
+   * Runs again with every edit, which starts the delay again. After an Auto-Save there is none,
+   * because a snapshot from before it would bring back older changes.
+   */
   private scheduleSnapshot(): (() => void) | undefined {
-    const { documents, isRunning } = this.modules;
+    const { documents, saving, isRunning } = this.modules;
+    const { lastAutoSave } = saving;
     if (!isRunning()) return;
     const snapshot: RecoverySnapshot = {
       version: 1,
@@ -200,11 +213,12 @@ export class DocumentRecovery {
     };
     const timer = window.setTimeout(() => {
       this.snapshotDelay.reset();
+      this.knownAutoSave = lastAutoSave;
       if (!isRunning()) return;
       this.host.ipc.saveRecoverySnapshot(snapshot).catch(() => {
         // Saved again with the next change.
       });
-    }, this.snapshotDelay.next());
+    }, lastAutoSave === this.knownAutoSave ? this.snapshotDelay.next() : 0);
     return () => window.clearTimeout(timer);
   }
 }

@@ -24,7 +24,7 @@ function setUp(options: FakeIpcOptions = {}) {
     return {
       documents,
       preferences,
-      recovery: new DocumentRecovery(host, { documents, saving, isRunning }),
+      recovery: new DocumentRecovery(host, { documents, preferences, saving, isRunning }),
     };
   });
   const restore = (tabs: RecoveryTab[], activeTabId: string | null = null) =>
@@ -148,22 +148,28 @@ describe("Recovered Documents with Auto-Save on", () => {
     return app;
   }
 
-  it("are saved without asking", async () => {
+  it("are saved without asking when the Document is still as it was", async () => {
     const { documents, recovery, restore, fake } = setUpAutoSave();
-    await restore([markdown(), pdf]);
+    await restore([markdown()]);
     expect(recovery.recoveredTabs).toHaveLength(0);
-    await vi.waitFor(() => expect(documents.all.some((t) => isTabDirty(t))).toBe(false));
+    await vi.waitFor(() => expect(isTabDirty(documents.all[0])).toBe(false));
     expect(fake.savedFiles[A]).toBe("# Unsaved");
-    expect(fake.savedPdfOverlays).toHaveLength(1);
-    expect(fake.embeddedPdfDocuments).toHaveLength(0);
   });
 
-  it("wait for the user when the Document changed meanwhile, or was never saved", async () => {
-    const { recovery, restore, fake } = setUpAutoSave({ files: { [A]: "# Theirs" } });
-    await restore([markdown(), draft]);
+  it.each([
+    ["changed meanwhile", { files: { [A]: "# Theirs" } }, markdown()],
+    ["is gone", { files: {} }, markdown()],
+    ["was never saved", {}, draft],
+    ["is a PDF Document", {}, pdf],
+  ])("wait for the user when the Document %s", async (_, options: FakeIpcOptions, tab) => {
+    const { recovery, restore, fake } = setUpAutoSave(options);
+    const before = { ...fake.savedFiles };
+    await restore([tab]);
+    // Longer than Auto-Save waits before it writes.
     await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(fake.savedFiles[A]).toBe("# Theirs");
-    expect(recovery.recoveredTabs).toHaveLength(2);
+    expect(fake.savedFiles).toEqual(before);
+    expect(fake.savedPdfOverlays).toHaveLength(0);
+    expect(recovery.recoveredTabs).toHaveLength(1);
   });
 });
 
@@ -188,6 +194,16 @@ describe("Snapshots for the Recovery Cache", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     expect(fake.recoverySnapshots.at(-1)?.tabs[0]).toMatchObject({ hasUnsavedChanges: true });
+  });
+
+  it("are taken right after an Auto-Save, so that they never hold older changes for long", async () => {
+    const { documents, preferences, fake } = setUp();
+    preferences.use({ theme: "light", reopenLastSession: false, autoSave: true });
+    documents.activate((await documents.load(A))!.id);
+    documents.activeMarkdown!.content = "# Changed";
+    await vi.waitFor(() => expect(isTabDirty(documents.all[0])).toBe(false), { interval: 5 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.recoverySnapshots.at(-1)?.tabs[0]).toMatchObject({ hasUnsavedChanges: false });
   });
 
   it("are not taken before the start is finished, which would replace the last ones", async () => {

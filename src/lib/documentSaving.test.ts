@@ -278,6 +278,9 @@ describe("Auto-Save", () => {
     const tab = await openMarkdown();
     tab.content = "# Mine";
     expect(saving.canAutoSave(tab)).toBe(true);
+    tab.recovered = true;
+    expect(saving.canAutoSave(tab)).toBe(false);
+    tab.recovered = false;
     documents.takeInMarkdownChange({ path: A, content: "# Theirs" });
     expect(saving.canAutoSave(tab)).toBe(false);
 

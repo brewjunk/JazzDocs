@@ -38,7 +38,7 @@ function setUp(options: FakeIpcOptions = {}, commands: Partial<JazzDocsIpc> = {}
     const isRunning = () => false;
     const { host, documents, preferences, recent, opening, saving, closing } =
       createReadingModules(app.host, isRunning);
-    const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
+    const recovery = new DocumentRecovery(host, { documents, preferences, saving, isRunning });
     const startup = new AppStartup(host, {
       documents,
       preferences,

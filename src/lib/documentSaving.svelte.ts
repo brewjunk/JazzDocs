@@ -112,16 +112,14 @@ export class DocumentSaving {
     return documents.find(tab.id) ? tab.session : null;
   }
 
-  /**
-   * Whether Auto-Save can save a Document without a decision by the user. That includes changes
-   * recovered after an unclean exit, unless the Document on disk is a newer one.
-   */
+  /** Whether Auto-Save can save a Document without a decision by the user. */
   canAutoSave(tab: OpenDocumentTab): boolean {
     if (tab.kind === "markdown") {
       return (
         tab.path !== null &&
         tab.content !== tab.diskContent &&
-        tab.externalChangeContent === null
+        tab.externalChangeContent === null &&
+        !tab.recovered
       );
     }
     const s = tab.session;
@@ -130,14 +128,15 @@ export class DocumentSaving {
       s.docId !== null &&
       !s.pageOperationBusy &&
       !s.changedOnDisk &&
+      !s.recovered &&
       s.isDirty &&
       !this.modules.copyQuestion.isDue(tab)
     );
   }
 
-  /** Whether Auto-Save is on and about to save this Document. */
-  willAutoSave(tab: OpenDocumentTab): boolean {
-    return this.modules.preferences.autoSave && this.canAutoSave(tab);
+  /** Changes with every finished Auto-Save. */
+  get lastAutoSave(): number {
+    return this.autoSaveRevision;
   }
 
   /** Auto-Saves a Document now instead of after the usual delay. */

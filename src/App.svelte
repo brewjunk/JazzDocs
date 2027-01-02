@@ -158,7 +158,7 @@
     lastPages,
     holdsWindowOpen: templates.holdsWindowOpen,
   });
-  const recovery = new DocumentRecovery(host, { documents, saving, isRunning });
+  const recovery = new DocumentRecovery(host, { documents, preferences, saving, isRunning });
   const startup: AppStartup = new AppStartup(host, {
     documents,
     preferences,
