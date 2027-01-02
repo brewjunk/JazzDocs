@@ -68,7 +68,7 @@
   // The adapter never changes while the app is running.
   const ipc = withOrderedWrites(untrack(() => props.ipc));
 
-  const APP_VERSION = "1.2.5";
+  const APP_VERSION = "1.2.6";
   const PDF_TIP_STORAGE_KEY = "jazzdocs.seenPdfAnnotateTip";
   /** The keys that, with Ctrl, belong to a text field. */
   const TYPING_KEYS =
