@@ -429,7 +429,7 @@
   data-testid="pdf-viewer-viewport"
   data-zoom={view.zoom}
   onwheel={view.handleWheel}
-  class="relative flex flex-1 flex-col overflow-hidden bg-zinc-100 dark:bg-zinc-900"
+  class="relative flex flex-1 flex-col overflow-hidden bg-desk dark:bg-desk-dark"
 >
   {#if locked}
     <PdfPasswordPrompt {session} {onUnlock} onCancel={onCancelUnlock} />

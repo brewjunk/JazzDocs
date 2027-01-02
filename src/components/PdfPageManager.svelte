@@ -221,7 +221,7 @@
 
 <div
   data-testid="pdf-page-manager"
-  class="flex flex-1 flex-col overflow-hidden bg-zinc-100 dark:bg-zinc-900"
+  class="flex flex-1 flex-col overflow-hidden bg-desk dark:bg-desk-dark"
 >
   <div
     data-testid="pdf-page-manager-toolbar"

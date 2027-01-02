@@ -325,7 +325,7 @@
   {/if}
 
   <div
-    class="flex-1 cursor-text overflow-auto"
+    class="flex-1 cursor-text overflow-auto bg-desk dark:bg-desk-dark"
     onmousedown={(event) => (pressedBelowText = isBelowText(event))}
     onclick={(event) => {
       if (!editor || editor.view.dom.contains(event.target as Node)) return;
@@ -337,7 +337,7 @@
     <div
       data-testid="markdown-editor-canvas"
       style="max-width: calc(54rem * var(--md-zoom, 1));"
-      class="mx-auto flex min-h-full w-full flex-col px-6 py-6"
+      class="mx-auto flex min-h-full w-full flex-col bg-white px-6 py-6 dark:bg-zinc-950"
     >
       <div bind:this={inlineContainer} class="flex flex-1 flex-col"></div>
     </div>

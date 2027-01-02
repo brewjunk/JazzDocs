@@ -2,6 +2,12 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  /* What lies around the pages of a Document, so that its edges show. */
+  --color-desk: #eeeeec;
+  --color-desk-dark: #252529;
+}
+
 @layer base {
   :root {
     color-scheme: light;
