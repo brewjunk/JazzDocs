@@ -77,6 +77,9 @@ export function withOrderedWrites(ipc: JazzDocsIpc): OrderedIpc {
       enqueue("preferences", () => ipc.setReopenLastSession(enabled)),
     setAutoSave: (enabled) => enqueue("preferences", () => ipc.setAutoSave(enabled)),
     saveSession: (session) => enqueue("session", () => ipc.saveSession(session), true),
+    clearRecentDocuments: () => enqueue("recent", () => ipc.clearRecentDocuments()),
+    // A list read before the clear must not arrive after it.
+    listRecentDocuments: () => enqueue("recent", () => ipc.listRecentDocuments()),
     saveLastPage: (path, page) => enqueue("lastPages", () => ipc.saveLastPage(path, page)),
     // A PDF Document that was just closed may still be waiting to have its page stored.
     getLastPage: (path) => enqueue("lastPages", () => ipc.getLastPage(path)),

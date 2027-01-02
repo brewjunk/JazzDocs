@@ -25,7 +25,9 @@ const submenu = () => screen.getByRole("menu", { name: "Open Recent" });
 const paths = () =>
   within(submenu())
     .getAllByRole("menuitem")
-    .map((item) => item.title);
+    .map((item) => item.title)
+    .filter((path) => path !== "");
+const CLEAR = "Clear Recent Documents";
 
 describe("Documents with the same file name", () => {
   it("are told apart by their folder in the recent lists and the tabs", async () => {
@@ -101,5 +103,43 @@ describe("Open Recent", () => {
     const user = setUp([]);
     await user.click(screen.getByRole("button", { name: "File" }));
     expect(trigger()).toBeDisabled();
+  });
+});
+
+describe("Clear Recent Documents", () => {
+  it("empties the list on the Start view", async () => {
+    const user = setUp();
+    await user.click(await screen.findByRole("button", { name: CLEAR }));
+    expect(await screen.findByText("No recent documents yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: CLEAR })).not.toBeInTheDocument();
+  });
+
+  it("is the last entry of Open Recent, and closes the menu", async () => {
+    const user = setUp();
+    await screen.findByRole("button", { name: /a\.md/ });
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(trigger());
+    const last = within(submenu()).getAllByRole("menuitem").at(-1)!;
+    expect(last).toHaveTextContent(CLEAR);
+
+    await user.click(last);
+    expect(await screen.findByText("No recent documents yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "File" }));
+    expect(trigger()).toBeDisabled();
+  });
+
+  it("can be reached when all Recent Documents are open, and leaves them open", async () => {
+    const user = setUp([A]);
+    await user.click(await screen.findByRole("button", { name: /a\.md/ }));
+    await screen.findByRole("tab", { name: /a\.md/ });
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await user.click(trigger());
+    expect(paths()).toEqual([]);
+
+    await user.click(within(submenu()).getByRole("menuitem", { name: CLEAR }));
+    expect(screen.getByRole("tab", { name: /a\.md/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "File" }));
+    await waitFor(() => expect(trigger()).toBeDisabled());
   });
 });

@@ -644,6 +644,9 @@ export function createFakeIpc(options: FakeIpcOptions = {}): FakeIpcController {
     async listRecentDocuments(): Promise<RecentDocument[]> {
       return [...recent];
     },
+    async clearRecentDocuments(): Promise<void> {
+      recent = [];
+    },
     async getLastPage(path: string): Promise<number | null> {
       return lastPages[path] ?? null;
     },

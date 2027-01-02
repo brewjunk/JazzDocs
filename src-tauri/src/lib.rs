@@ -163,6 +163,14 @@ async fn list_recent_documents(core: State<'_, Arc<AppCore>>) -> Result<Vec<Rece
 }
 
 #[tauri::command]
+async fn clear_recent_documents(core: State<'_, Arc<AppCore>>) -> Result<(), String> {
+    run_blocking_core(core, "Clear recent Documents", move |core| {
+        core.clear_recent_documents().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_last_page(
     core: State<'_, Arc<AppCore>>,
     path: String,
@@ -781,6 +789,7 @@ pub fn run() {
             get_session,
             save_session,
             list_recent_documents,
+            clear_recent_documents,
             get_last_page,
             save_last_page,
             create_markdown_document,

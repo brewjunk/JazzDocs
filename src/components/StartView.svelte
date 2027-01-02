@@ -9,6 +9,7 @@
     onNewFromTemplate: () => void;
     onOpenDocument: () => void;
     onOpenRecent: (path: string) => void;
+    onClearRecent: () => void;
   }
 
   let {
@@ -18,6 +19,7 @@
     onNewFromTemplate,
     onOpenDocument,
     onOpenRecent,
+    onClearRecent,
   }: Props = $props();
 </script>
 
@@ -47,9 +49,21 @@
   </div>
 
   <div class="mt-8">
-    <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-      Recent Documents
-    </h2>
+    <div class="flex items-baseline justify-between gap-3">
+      <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+        Recent Documents
+      </h2>
+      {#if recentDocuments.length > 0}
+        <button
+          type="button"
+          disabled={openingPath !== null}
+          onclick={onClearRecent}
+          class="cursor-pointer rounded px-2.5 text-xs text-zinc-500 transition-colors hover:text-zinc-800 hover:underline disabled:cursor-wait disabled:opacity-60 dark:text-zinc-400 dark:hover:text-zinc-200"
+        >
+          Clear Recent Documents
+        </button>
+      {/if}
+    </div>
     {#if recentDocuments.length === 0}
       <p class="mt-2 text-sm text-zinc-400 dark:text-zinc-500">
         No recent documents yet.

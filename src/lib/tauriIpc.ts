@@ -91,6 +91,9 @@ export function createTauriIpc(): JazzDocsIpc {
     listRecentDocuments() {
       return invoke<RecentDocument[]>("list_recent_documents");
     },
+    clearRecentDocuments() {
+      return invoke<void>("clear_recent_documents");
+    },
     getLastPage(path: string) {
       return invoke<number | null>("get_last_page", { path });
     },

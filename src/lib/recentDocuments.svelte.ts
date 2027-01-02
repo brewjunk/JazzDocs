@@ -1,16 +1,17 @@
-import type { JazzDocsIpc, RecentDocument } from "./ipc";
+import { type AppHost, formatError } from "./appHost";
+import type { RecentDocument } from "./ipc";
 
 /** How many Documents Open Recent offers. */
 const OPEN_RECENT_LIMIT = 5;
 
 /** The recent list. It must not make opening, saving or starting fail. */
 export class RecentDocuments {
-  private readonly ipc: JazzDocsIpc;
+  private readonly host: AppHost;
 
   private documents = $state<RecentDocument[]>([]);
 
-  constructor(ipc: JazzDocsIpc) {
-    this.ipc = ipc;
+  constructor(host: AppHost) {
+    this.host = host;
   }
 
   get list(): RecentDocument[] {
@@ -29,9 +30,20 @@ export class RecentDocuments {
 
   async refresh(): Promise<void> {
     try {
-      this.use(await this.ipc.listRecentDocuments());
+      this.use(await this.host.ipc.listRecentDocuments());
     } catch {
       // The list stays as it was.
+    }
+  }
+
+  /** Forgets all of them, also those that are open. The Documents themselves stay. */
+  async clear(): Promise<void> {
+    this.host.closeMenu();
+    try {
+      await this.host.ipc.clearRecentDocuments();
+      this.use([]);
+    } catch (err) {
+      this.host.showError(formatError(err));
     }
   }
 }

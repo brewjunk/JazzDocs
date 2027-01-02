@@ -17,7 +17,7 @@ function setUp(commands: Partial<JazzDocsIpc> = {}) {
     commands,
   );
   const documents = new OpenDocuments(app.host);
-  const recent = new RecentDocuments(app.host.ipc);
+  const recent = new RecentDocuments(app.host);
   const opening = new DocumentOpening(app.host, { documents, recent });
   return { ...app, documents, recent, opening };
 }

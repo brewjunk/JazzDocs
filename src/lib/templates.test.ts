@@ -27,7 +27,7 @@ function setup(commands: Partial<JazzDocsIpc> = {}) {
   const { fake, host, shell } = createFakeAppHost({ markdownTemplates: [builtin, own] }, commands);
   return withEffects(() => {
     const documents = new OpenDocuments(host);
-    const templates = new Templates(host, { documents, recent: new RecentDocuments(host.ipc) });
+    const templates = new Templates(host, { documents, recent: new RecentDocuments(host) });
     const show = (content: string) =>
       documents.activate(
         documents.addMarkdown({ path: "C:/Docs/weekly-plan.md", title: "weekly-plan.md", content }),

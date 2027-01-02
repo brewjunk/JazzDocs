@@ -127,6 +127,22 @@ fn a_locked_recent_list_does_not_fail_opening_or_saving_and_keeps_its_entries() 
 }
 
 #[test]
+fn clearing_the_recent_list_lasts_and_keeps_the_documents() {
+    let data_dir = TempDir::new().expect("temp dir");
+    let core = new_core(&data_dir);
+    core.clear_recent_documents().expect("clear a list that was never stored");
+    let doc_path = data_dir.path().join("note.md");
+    core.save_markdown_document(&doc_path, "text").expect("save");
+
+    core.clear_recent_documents().expect("clear");
+    assert!(new_core(&data_dir).list_recent_documents().expect("recent").is_empty());
+    assert_eq!(fs::read_to_string(&doc_path).expect("read"), "text");
+
+    core.open_markdown_document(&doc_path).expect("open");
+    assert_eq!(core.list_recent_documents().expect("recent").len(), 1);
+}
+
+#[test]
 fn preferences_changed_at_the_same_time_are_all_kept() {
     let data_dir = TempDir::new().expect("temp dir");
     let core = new_core(&data_dir);

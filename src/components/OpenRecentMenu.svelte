@@ -6,10 +6,15 @@
 
   interface Props {
     documents: RecentDocument[];
+    /** Whether there is anything to clear, which may be only Documents that are open. */
+    canClear: boolean;
     onOpen: (path: string) => void;
+    onClear: () => void;
   }
 
-  let { documents, onOpen }: Props = $props();
+  let { documents, canClear, onOpen, onClear }: Props = $props();
+
+  const hasItems = $derived(documents.length > 0 || canClear);
 
   let isOpen = $state(false);
   let trigger = $state<HTMLButtonElement>();
@@ -52,7 +57,7 @@
 <div
   class="relative"
   role="presentation"
-  onmouseenter={() => (isOpen = documents.length > 0)}
+  onmouseenter={() => (isOpen = hasItems)}
   onmouseleave={() => (isOpen = false)}
 >
   <!-- A click only opens, as the pointer has opened the submenu already when it gets here. -->
@@ -62,7 +67,7 @@
     role="menuitem"
     aria-haspopup="menu"
     aria-expanded={isOpen}
-    disabled={documents.length === 0}
+    disabled={!hasItems}
     onclick={() => (isOpen = true)}
     onkeydown={handleTriggerKeydown}
     class="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-200 dark:hover:bg-zinc-800 dark:disabled:hover:bg-transparent"
@@ -98,6 +103,19 @@
           <span class="truncate"><DocumentName title={doc.title} path={doc.path} /></span>
         </button>
       {/each}
+      {#if canClear}
+        {#if documents.length > 0}
+          <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+        {/if}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={onClear}
+          class="flex w-full items-center px-3 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          Clear Recent Documents
+        </button>
+      {/if}
     </div>
   {/if}
 </div>

@@ -375,6 +375,11 @@ impl AppCore {
         self.write_json(&recent_path, &recent)
     }
 
+    pub fn clear_recent_documents(&self) -> Result<(), CoreError> {
+        let _io = lock(&self.support_files_io);
+        self.write_json(&self.recent_documents_path(), &Vec::<RecentDocument>::new())
+    }
+
     /// The page of a **PDF Document** that the user was on last, from 1.
     pub fn get_last_page(&self, path: &Path) -> Option<usize> {
         last_pages::find(&self.app_data_dir, &path.to_string_lossy())

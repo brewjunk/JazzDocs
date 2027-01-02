@@ -45,6 +45,8 @@
     activeTabId: string | null;
     /** What Open Recent offers. */
     recentDocuments: RecentDocument[];
+    /** Whether the recent list has any Document, which may all be open. */
+    canClearRecent: boolean;
     openMenu: MenuId;
     onToggleMenu: (menu: Exclude<MenuId, null>) => void;
     onNewMarkdown: () => void;
@@ -52,6 +54,7 @@
     onNewWindow: () => void;
     onOpenDocument: () => void;
     onOpenRecent: (path: string) => void;
+    onClearRecent: () => void;
     onSave: () => void;
     onSaveToPdfOverlay: () => void;
     onTogglePdfOverlayMode: () => void;
@@ -122,6 +125,7 @@
     tabs,
     activeTabId,
     recentDocuments,
+    canClearRecent,
     openMenu,
     onToggleMenu,
     onNewMarkdown,
@@ -129,6 +133,7 @@
     onNewWindow,
     onOpenDocument,
     onOpenRecent,
+    onClearRecent,
     onSave,
     onSaveToPdfOverlay,
     onTogglePdfOverlayMode,
@@ -334,7 +339,12 @@
             <span>Open…</span>
             <span class="text-zinc-400">Ctrl+O</span>
           </button>
-          <OpenRecentMenu documents={recentDocuments} onOpen={onOpenRecent} />
+          <OpenRecentMenu
+            documents={recentDocuments}
+            canClear={canClearRecent}
+            onOpen={onOpenRecent}
+            onClear={onClearRecent}
+          />
           <button
             type="button"
             role="menuitemcheckbox"

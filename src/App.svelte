@@ -119,7 +119,7 @@
     },
   };
   const defaultAppPrompt = new DefaultAppPrompt(host);
-  const recent = new RecentDocuments(ipc);
+  const recent = new RecentDocuments(host);
   const preferences = new Preferences(host);
   const documents = new OpenDocuments(host);
   const lastPages = new LastPages(host, documents);
@@ -966,6 +966,7 @@
         tabs={titlebarTabs}
         activeTabId={documents.activeId}
         recentDocuments={recent.notOpen((path) => documents.findByPath(path) !== undefined)}
+        canClearRecent={recent.list.length > 0}
         {openMenu}
         onToggleMenu={handleToggleMenu}
         onNewMarkdown={() => void handleNewMarkdown()}
@@ -973,6 +974,7 @@
         onNewWindow={() => void handleNewWindow()}
         onOpenDocument={() => void handleOpenDocument()}
         onOpenRecent={(path) => void opening.open(path)}
+        onClearRecent={() => void recent.clear()}
         onSave={() => void handleSave()}
         onSaveToPdfOverlay={() => void handleSaveToPdfOverlay()}
         onTogglePdfOverlayMode={() => void handleTogglePdfOverlayMode()}
@@ -1338,6 +1340,7 @@
         onNewFromTemplate={() => void templates.openPicker()}
         onOpenDocument={() => void handleOpenDocument()}
         onOpenRecent={(path) => void opening.open(path)}
+        onClearRecent={() => void recent.clear()}
       />
     {/if}
 

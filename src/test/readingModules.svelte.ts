@@ -30,7 +30,7 @@ export function createReadingModules(appHost: AppHost, isRunning: () => boolean 
   };
   const documents = new OpenDocuments(host);
   const preferences = new Preferences(host);
-  const recent = new RecentDocuments(host.ipc);
+  const recent = new RecentDocuments(host);
   const reading = new ReadingMode(host, {
     documents,
     fullscreen: {
